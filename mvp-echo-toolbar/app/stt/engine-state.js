@@ -70,6 +70,12 @@ function createState(overrides = {}) {
      * later would be a second change to the shape.
      */
     progress: null,
+    /**
+     * Counts explicit user model switches (re-selecting the same model too).
+     * The renderer treats a change as "the user asked again" and refills its
+     * init retry budget. Incremented only by EngineManager.switchModel.
+     */
+    userSelectSeq: 0,
     ...overrides,
   };
 }
@@ -224,8 +230,15 @@ function applyDownloadProgress(state, { modelId, loaded, total, pct, at = Date.n
   return { ...next, status: 'downloading', reason: null, progress: { loaded, total, pct, at } };
 }
 
+/** Do two records differ in anything but `rev`? */
+function sameVisibleState(a, b) {
+  const strip = ({ rev, ...rest }) => JSON.stringify(rest);
+  return strip(a) === strip(b);
+}
+
 module.exports = {
   DEFAULT_MODEL,
+  sameVisibleState,
   applyDownloadProgress,
   applyModelReady,
   createState,

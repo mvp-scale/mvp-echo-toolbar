@@ -18,6 +18,7 @@ const path = require('path');
 const { app } = require('electron');
 const fetch = require('node-fetch');
 const { log } = require('../../main/logger');
+const { DEADLINES } = require('../deadlines');
 
 // Read version from package.json so it stays in sync with builds
 const APP_VERSION = (() => {
@@ -60,6 +61,7 @@ class RemoteAdapter {
     this.isConfigured = false;
     this.configPath = path.join(app.getPath('userData'), 'toolbar-endpoint-config.json');
     this.maxRetries = 2;
+    this.retryBaseDelayMs = 1000;
 
     this._loadConfig();
   }
@@ -86,27 +88,28 @@ class RemoteAdapter {
       const audioBuffer = fs.readFileSync(audioFilePath);
 
       const FormData = require('form-data');
-      const formData = new FormData();
-
-      formData.append('file', audioBuffer, {
-        filename: 'recording.webm',
-        contentType: 'audio/webm',
-      });
-
       const model = options.model || this.selectedModel;
-      formData.append('model', model);
-      formData.append('response_format', 'verbose_json');
-      formData.append('language', options.language || this.language || 'en');
 
-      const formHeaders = formData.getHeaders();
-      const headers = this._getRequestHeaders(formHeaders);
+      // A factory, because sending a multipart body consumes it. Re-sending the
+      // same one left the retry waiting for bytes that never came (EN-01).
+      const buildRequest = () => {
+        const formData = new FormData();
+        formData.append('file', audioBuffer, {
+          filename: 'recording.webm',
+          contentType: 'audio/webm',
+        });
+        formData.append('model', model);
+        formData.append('response_format', 'verbose_json');
+        formData.append('language', options.language || this.language || 'en');
+        return {
+          method: 'POST',
+          headers: this._getRequestHeaders(formData.getHeaders()),
+          body: formData,
+          timeout: 120000, // 2 min for large audio
+        };
+      };
 
-      const response = await this._fetchWithRetry(this.endpointUrl, {
-        method: 'POST',
-        headers: headers,
-        body: formData,
-        timeout: 120000, // 2 min for large audio
-      });
+      const response = await this._fetchWithRetry(this.endpointUrl, buildRequest);
 
       if (!response.ok) {
         const errorBody = await response.text().catch(() => '');
@@ -165,16 +168,15 @@ class RemoteAdapter {
 
     try {
       const baseUrl = this._getBaseUrl();
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
+      // Stays armed until the body is read, not just until headers arrive.
+      const deadline = this._queryDeadline();
 
       try {
         const response = await fetch(`${baseUrl}/v1/models`, {
           method: 'GET',
-          signal: controller.signal,
+          signal: deadline.signal,
           headers: this._getRequestHeaders(),
         });
-        clearTimeout(timeoutId);
 
         // The status code is carried out so callers can tell a REJECTION from a
         // failure to reach anything. A 200 here is not proof the key was
@@ -183,7 +185,7 @@ class RemoteAdapter {
         if (response.ok) {
           let modelCount = null;
           try {
-            const body = await response.json();
+            const body = await deadline.guard(response.json());
             if (Array.isArray(body?.data)) modelCount = body.data.length;
           } catch (_e) {
             // A 200 with an unparseable body still means the host answered.
@@ -195,7 +197,6 @@ class RemoteAdapter {
         }
         return { available: false, status: response.status, error: `Server returned HTTP ${response.status}` };
       } catch (fetchError) {
-        clearTimeout(timeoutId);
         if (fetchError.name === 'AbortError') {
           return { available: false, status: null, error: 'Connection timeout' };
         }
@@ -206,6 +207,8 @@ class RemoteAdapter {
           return { available: false, status: null, error: 'Server not found - check the URL' };
         }
         return { available: false, status: null, error: fetchError.message };
+      } finally {
+        deadline.done();
       }
     } catch (_error) {
       return { available: false, status: null, error: _error.message };
@@ -225,8 +228,7 @@ class RemoteAdapter {
 
     try {
       const baseUrl = this._getBaseUrl();
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
+      const deadline = this._queryDeadline();
 
       let healthData = null;
       let modelsData = null;
@@ -234,32 +236,36 @@ class RemoteAdapter {
       try {
         const healthResponse = await fetch(`${baseUrl}/health`, {
           method: 'GET',
-          signal: controller.signal,
+          signal: deadline.signal,
           headers: this._getRequestHeaders(),
         });
-        clearTimeout(timeoutId);
 
         if (!healthResponse.ok) {
           return { adapter: 'remote', state: 'error', model: null };
         }
 
-        healthData = await healthResponse.json();
+        healthData = await deadline.guard(healthResponse.json());
       } catch (fetchError) {
-        clearTimeout(timeoutId);
-        if (fetchError.name === 'AbortError') {
+        if (fetchError.name === 'AbortError' || fetchError.name === 'DeadlineError') {
           return { adapter: 'remote', state: 'unavailable', model: null, error: 'Connection timeout' };
         }
         return { adapter: 'remote', state: 'unavailable', model: null, error: fetchError.message };
+      } finally {
+        deadline.done();
       }
 
       // Fetch models list for additional context
+      const modelsDeadline = this._queryDeadline();
       try {
         const modelsResponse = await fetch(`${baseUrl}/v1/models`, {
+          signal: modelsDeadline.signal,
           headers: this._getRequestHeaders(),
         });
-        modelsData = await modelsResponse.json();
+        modelsData = await modelsDeadline.guard(modelsResponse.json());
       } catch (_e) {
         // Models list is supplementary; health check still succeeds
+      } finally {
+        modelsDeadline.done();
       }
 
       // Two health shapes are in the wild and both must read correctly.
@@ -353,15 +359,17 @@ class RemoteAdapter {
       return [];
     }
 
+    const deadline = this._queryDeadline();
     try {
       const baseUrl = this._getBaseUrl();
       const response = await fetch(`${baseUrl}/v1/models`, {
+        signal: deadline.signal,
         headers: this._getRequestHeaders(),
       });
 
       if (!response.ok) return [];
 
-      const data = await response.json();
+      const data = await deadline.guard(response.json());
       const models = data.data || [];
 
       return models.map((m) => ({
@@ -372,6 +380,8 @@ class RemoteAdapter {
       }));
     } catch (_error) {
       return [];
+    } finally {
+      deadline.done();
     }
   }
 
@@ -436,22 +446,49 @@ class RemoteAdapter {
   }
 
   /**
+   * One REMOTE_QUERY_MS budget for a small request: `signal` aborts the socket,
+   * `guard` bounds a body read, `done` must run once the body has been consumed.
+   * Expiry means "unknown right now"; nothing about the endpoint is saved.
+   */
+  _queryDeadline() {
+    const controller = new AbortController();
+    const ms = DEADLINES.REMOTE_QUERY_MS;
+    let timer;
+    const expired = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        const error = new Error(`remote query timed out after ${ms}ms`);
+        error.name = 'DeadlineError';
+        reject(error);
+      }, ms);
+    });
+    expired.catch(() => {}); // only observed while a guard() is racing it
+    return {
+      signal: controller.signal,
+      guard: (promise) => Promise.race([promise, expired]),
+      done: () => clearTimeout(timer),
+    };
+  }
+
+  /**
    * Fetch with automatic retry on transient errors (500-504, network issues).
    * Uses exponential backoff: 1s, 2s.
    *
    * @param {string} url
-   * @param {Object} options - Standard fetch options.
+   * @param {Object|Function} options - Fetch options, or a function building a
+   *   fresh set per attempt (required for a stream body, which is consumed).
    * @param {number} [retries] - Max retry count (default: this.maxRetries).
    * @returns {Promise<Response>}
    */
   async _fetchWithRetry(url, options, retries = this.maxRetries) {
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
-        const response = await fetch(url, options);
+        const response = await fetch(url, typeof options === 'function' ? options() : options);
 
         // Retry on transient server errors
         if (response.status >= 500 && response.status <= 504 && attempt < retries) {
-          const delay = Math.pow(2, attempt) * 1000;
+          response.body?.resume?.(); // discard, so the socket is released
+          const delay = Math.pow(2, attempt) * this.retryBaseDelayMs;
           log(
             `RemoteAdapter: HTTP ${response.status}, retrying in ${delay}ms (attempt ${attempt + 1}/${retries})`
           );
@@ -466,7 +503,7 @@ class RemoteAdapter {
           attempt < retries &&
           (error.type === 'system' || error.code === 'ECONNRESET' || error.code === 'ETIMEDOUT')
         ) {
-          const delay = Math.pow(2, attempt) * 1000;
+          const delay = Math.pow(2, attempt) * this.retryBaseDelayMs;
           log(
             `RemoteAdapter: Network error (${error.code || error.type}), retrying in ${delay}ms (attempt ${attempt + 1}/${retries})`
           );

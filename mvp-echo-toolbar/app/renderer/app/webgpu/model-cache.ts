@@ -9,6 +9,8 @@
  *   2. Tracks the app version that wrote the cache. On version mismatch the
  *      cached files are wiped so the new build re-downloads cleanly.
  */
+import { withDeadline, PERSIST_DEADLINE_MS } from '../deadlines';
+
 const DB_NAME = 'parakeet-cache-db';
 const STORE_NAME = 'file-store';
 const VERSION_KEY = 'mvp-echo:cache-version';
@@ -34,11 +36,11 @@ export const CACHE_KEYS: Record<EncoderVariant, string> = {
   fp16: 'model:parakeet-tdt-0.6b-v2:fp16:1',
 };
 
-async function requestPersistence(): Promise<boolean> {
+async function requestPersistence(deadlineMs: number): Promise<boolean> {
   if (!navigator.storage?.persist) return false;
+  const ask = async () => (await navigator.storage.persisted()) || navigator.storage.persist();
   try {
-    if (await navigator.storage.persisted()) return true;
-    return await navigator.storage.persist();
+    return await withDeadline(ask(), deadlineMs, 'storage.persist');
   } catch {
     return false;
   }
@@ -69,6 +71,18 @@ async function clearParakeetStore(): Promise<void> {
   db.close();
 }
 
+/**
+ * The one clear in flight, if any. A caller may stop waiting on it, but it can
+ * still complete later, so a retry JOINS it: a second clear, or a worker writing
+ * while one is pending, could have the new download wiped underneath it.
+ */
+let pendingClear: Promise<void> | null = null;
+
+function clearParakeetStoreOnce(): Promise<void> {
+  pendingClear ??= clearParakeetStore().finally(() => { pendingClear = null; });
+  return pendingClear;
+}
+
 export interface CachePrepResult {
   persistent: boolean;
   cleared: boolean;
@@ -84,9 +98,12 @@ export interface CachePrepResult {
  * cache ONLY when the MODEL identity changes — not on app-version bumps, which
  * previously forced a needless ~1.2GB re-download on every update.
  */
-export async function prepareModelCache(variant: EncoderVariant = 'fp32'): Promise<CachePrepResult> {
+export async function prepareModelCache(
+  variant: EncoderVariant = 'fp32',
+  { persistDeadlineMs = PERSIST_DEADLINE_MS }: { persistDeadlineMs?: number } = {},
+): Promise<CachePrepResult> {
   const MODEL_CACHE_VERSION = CACHE_KEYS[variant] ?? CACHE_KEYS.fp32;
-  const persistent = await requestPersistence();
+  const persistent = await requestPersistence(persistDeadlineMs);
   const previousVersion = localStorage.getItem(VERSION_KEY);
   let cleared = false;
 
@@ -97,7 +114,7 @@ export async function prepareModelCache(variant: EncoderVariant = 'fp32'): Promi
   const storedModelKey = previousVersion && previousVersion.startsWith('model:') ? previousVersion : null;
   if (storedModelKey && storedModelKey !== MODEL_CACHE_VERSION) {
     try {
-      await clearParakeetStore();
+      await clearParakeetStoreOnce();
       cleared = true;
       console.log(`[ModelCache] Model changed (${storedModelKey} → ${MODEL_CACHE_VERSION}) — cleared cache`);
     } catch (e) {

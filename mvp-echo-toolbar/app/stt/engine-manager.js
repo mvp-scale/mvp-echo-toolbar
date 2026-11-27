@@ -24,7 +24,9 @@ const { spawn } = require('child_process');
 const { log } = require('../main/logger');
 const {
   createState, restore, select, engineForModel, applyModelReady, applyDownloadProgress,
+  sameVisibleState,
 } = require('./engine-state');
+const { mark, sinceStart } = require('../main/timing');
 
 const RemoteAdapter = require('./adapters/remote-adapter');
 const LocalSidecarAdapter = require('./adapters/local-sidecar-adapter');
@@ -78,6 +80,10 @@ class EngineManager {
      */
     this._switchGen = 0;
 
+    /** Phase 0 marks. A GPU switch is timed until the renderer reports ready. */
+    this._readyMarked = false;
+    this._pendingSwitch = null;
+
     /** Lazy getters for windows; resolved at IPC-call time, not setupIPC time. */
     this._getHiddenWindow = () => null;
     this._getPopupWindow = () => null;
@@ -86,12 +92,15 @@ class EngineManager {
   // ── Lifecycle ──
 
   /**
-   * Probe adapters and select the best available one.
+   * Restore the saved selection, without waiting on any network or GPU answer
+   * that the restore itself does not need.
    *
-   * Selection priority:
-   *   1. Remote adapter (if configured and reachable)
-   *   2. Local sidecar adapter (when implemented)
-   *   3. Remote adapter (even if not configured -- so Settings UI can configure it)
+   * There used to be a webgpu -> remote -> local probe ladder here. Its choice
+   * was always overwritten by the restore below, and it held the ready gate open
+   * on a GPU probe and a remote request whose answers nothing used. The restore
+   * probes the GPU itself, only when the saved engine needs it.
+   *
+   * @returns {Promise<{adapter: string}>}
    */
   async initialize() {
     log('EngineManager: Initializing...');
@@ -99,46 +108,16 @@ class EngineManager {
     // Clean up orphaned temp files from previous sessions / crashes
     this._cleanupOrphanedTempFiles();
 
-    // Probe adapters in priority order, then restore the saved model selection
-    // ONCE, at the end. (It used to be called from each branch, which meant a
-    // branch's already-computed probe result was silently discarded.)
-    let result;
-
-    // Check WebGPU adapter first (best quality, local GPU)
-    const webgpuResult = await this.webgpuAdapter.isAvailable();
-    if (webgpuResult.available) {
-      this.activeAdapter = this.webgpuAdapter;
-      this.activeAdapterName = 'webgpu';
-      log('EngineManager: WebGPU adapter is available and selected');
-      result = { adapter: 'webgpu', available: true };
-    } else {
-      // Check remote adapter
-      const remoteResult = await this.remoteAdapter.isAvailable();
-      if (remoteResult.available) {
-        this.activeAdapter = this.remoteAdapter;
-        this.activeAdapterName = 'remote';
-        log('EngineManager: Remote adapter is available and selected');
-        result = { adapter: 'remote', available: true };
-      } else {
-        // Check local sidecar
-        const localResult = await this.localSidecarAdapter.isAvailable();
-        if (localResult.available || localResult === true) {
-          this.activeAdapter = this.localSidecarAdapter;
-          this.activeAdapterName = 'local-sidecar';
-          log('EngineManager: Local sidecar adapter selected');
-          result = { adapter: 'local-sidecar', available: true };
-        } else {
-          // Fallback: keep remote as active so user can configure it via Settings
-          this.activeAdapter = this.remoteAdapter;
-          this.activeAdapterName = 'remote';
-          log('EngineManager: No adapter available yet; remote selected for configuration');
-          result = { adapter: 'remote', available: false };
-        }
-      }
+    // Not a probe: filesystem checks only. Its side effect is the point -- a
+    // fresh profile adopts the bundled CPU model, which restore does not do.
+    try {
+      await this.localSidecarAdapter.isAvailable();
+    } catch (error) {
+      log('EngineManager: local sidecar check failed:', error.message);
     }
 
     await this._restoreModelSelection();
-    return result;
+    return { adapter: this.activeAdapterName };
   }
 
   /**
@@ -186,6 +165,9 @@ class EngineManager {
       }
     } catch (error) {
       log('EngineManager: could not restore model selection:', error.message);
+      // Run on the CPU floor for this session. Deliberately not persisted: the
+      // saved record is the user's choice and may be readable next time.
+      if (!this.state) this._applyState(createState());
     }
   }
 
@@ -195,7 +177,14 @@ class EngineManager {
    */
   async initializeAndSignalReady() {
     try {
-      return await this.initialize();
+      const result = await this.initialize();
+      // A CPU or remote record never reaches status 'ready', so "ready" for
+      // them means only that initialization finished. A GPU record is marked
+      // when the renderer reports the model loaded (see _markModelReady).
+      if (this.state && this.state.engine !== 'webgpu') {
+        this._markReady(this.state.engine, 'init_complete');
+      }
+      return result;
     } finally {
       this._resolveReady();
     }
@@ -408,6 +397,33 @@ class EngineManager {
     }
   }
 
+  _markReady(engine, meaning) {
+    if (this._readyMarked) return;
+    this._readyMarked = true;
+    mark('t_ready', sinceStart(), { engine, meaning });
+  }
+
+  _markSwitch(pending, meaning) {
+    mark('t_switch', Date.now() - pending.start, { engine: pending.engine, model: pending.modelId, meaning });
+  }
+
+  /** The renderer's readiness report, as it bears on the Phase 0 marks. */
+  _markModelReady(ready) {
+    if (!this.state || this.state.engine !== 'webgpu') return;
+    const pending = this._pendingSwitch;
+    if (!ready) {
+      // This load failed. A later retry would include the wait between them,
+      // which is not how long the switch took.
+      this._pendingSwitch = null;
+      return;
+    }
+    this._markReady('webgpu', 'model_ready');
+    if (pending && pending.modelId === this.state.modelId) {
+      this._pendingSwitch = null;
+      this._markSwitch(pending, 'model_ready');
+    }
+  }
+
   /**
    * Fold observed download progress into the record and rebroadcast.
    *
@@ -577,9 +593,16 @@ class EngineManager {
    * @returns {Promise<{success: boolean, modelId?: string, warning?: string, error?: string}>}
    */
   async switchModel(modelId) {
+    const start = Date.now();
+    const previous = this.state || createState();
     let nextState;
     try {
-      nextState = select(this.state || createState(), modelId);
+      // userSelectSeq makes every explicit switch visibly different, including
+      // re-selecting the current model, which is how the user asks for a retry.
+      nextState = {
+        ...select(previous, modelId),
+        userSelectSeq: (previous.userSelectSeq || 0) + 1,
+      };
     } catch (error) {
       // Only an impossible engine/model pair reaches here, which is a
       // programming error rather than anything the user did.
@@ -602,12 +625,25 @@ class EngineManager {
 
     const isCurrent = () => gen === this._switchGen;
 
+    // Timing only. A newer switch replaces or clears this, so a superseded
+    // switch never reports a value.
+    const timed = { start, modelId, engine: nextState.engine };
+    this._pendingSwitch = null;
+    if (nextState.engine === 'webgpu') {
+      const alreadyLoaded = previous.engine === 'webgpu'
+        && previous.modelId === modelId && previous.status === 'ready';
+      // A loaded orchestrator sends no new report, so there is nothing to wait for.
+      if (alreadyLoaded) this._markSwitch(timed, 'already_ready');
+      else this._pendingSwitch = timed;
+    }
+
     try {
       const done = await this._activateSelection(nextState, isCurrent);
       if (!isCurrent()) {
         log(`EngineManager: ${modelId} was superseded mid-switch; its activation was skipped`);
         return { success: true, modelId, superseded: true };
       }
+      if (timed.engine !== 'webgpu') this._markSwitch(timed, 'activation_complete');
       return { success: true, modelId, ...(done === false ? { superseded: true } : {}) };
     } catch (error) {
       log(`EngineManager: ${modelId} is selected, but the engine reported: ${error.message}`);
@@ -834,7 +870,14 @@ class EngineManager {
       // cannot observe for itself, and without it `status` sat at 'unknown'
       // forever — so planCapture kept falling back to CPU with "GPU model still
       // loading" immediately after the orchestrator reported it was ready.
-      if (this.state) this._applyState(applyModelReady(this.state, ready));
+      if (this.state) {
+        const next = applyModelReady(this.state, ready);
+        // Broadcast only a change someone can see. The renderer re-inits on
+        // broadcasts, so rebroadcasting an identical record after a failed load
+        // made each failure cause the next attempt (CW-01).
+        if (!sameVisibleState(this.state, next)) this._applyState(next);
+        this._markModelReady(ready);
+      }
       return { success: true };
     });
 

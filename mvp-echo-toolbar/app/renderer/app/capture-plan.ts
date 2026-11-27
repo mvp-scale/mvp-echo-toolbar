@@ -43,6 +43,8 @@ export interface EngineStateRecord {
   gpu: 'usable' | 'unusable' | 'indeterminate';
   endpoint?: { url: string | null; verifiedAt: number | null };
   preferredModelId?: string | null;
+  /** Bumped by main on each explicit user model switch. Absent means unchanged. */
+  userSelectSeq?: number;
   /** Bytes in flight for `modelId`. Non-null only while status is 'downloading'. */
   progress?: { loaded: number; total: number; pct: number; at?: number } | null;
 }

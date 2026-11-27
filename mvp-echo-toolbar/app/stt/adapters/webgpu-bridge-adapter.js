@@ -18,6 +18,7 @@ const path = require('path');
 const fs = require('fs');
 const { WebGpuModelManager, MODEL_ID } = require('../webgpu-model-manager');
 const { log } = require('../../main/logger');
+const { DEADLINES, withDeadline } = require('../deadlines');
 
 /**
  * The in-page WebGPU probe, injected into the hidden renderer via
@@ -273,7 +274,13 @@ class WebGpuBridgeAdapter {
     }
 
     try {
-      const result = await hidden.webContents.executeJavaScript(GPU_PROBE_SOURCE);
+      // Bounded: a wedged GPU process leaves requestAdapter() pending forever,
+      // and the startup ready gate waits on this answer.
+      const result = await withDeadline(
+        hidden.webContents.executeJavaScript(GPU_PROBE_SOURCE),
+        DEADLINES.GPU_PROBE_MS,
+        'GPU probe',
+      );
 
       // Only a DETERMINATE answer may be cached. An indeterminate probe that
       // got cached here was the whole failure: a TypeError from a removed API
@@ -285,8 +292,9 @@ class WebGpuBridgeAdapter {
       log('WebGpuBridgeAdapter: GPU probe result:', JSON.stringify(result));
       return result;
     } catch (err) {
-      // executeJavaScript itself failed (renderer navigating, destroyed
-      // mid-call, ...). We never got an answer, so this is indeterminate too.
+      // executeJavaScript itself failed or timed out (renderer navigating,
+      // destroyed mid-call, GPU wedged). We never got an answer, so this is
+      // indeterminate too.
       log('WebGpuBridgeAdapter: GPU probe failed:', err.message);
       return { available: false, indeterminate: true, error: err.message };
     }

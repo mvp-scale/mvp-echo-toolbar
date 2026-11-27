@@ -80,11 +80,11 @@ describe('modelDir — Local, never Roaming', () => {
 
   test('it falls back when LOCALAPPDATA is absent, rather than throwing', () => {
     // macOS and Linux have no LOCALAPPDATA; the app must still run.
-    assert.ok(modelDir({ localAppData: undefined, fallbackDir: '/home/u/.config' }));
+    assert.ok(modelDir({ localAppData: null, fallbackDir: '/home/u/.config' }));
   });
 
   test('with neither, it fails loudly instead of writing somewhere arbitrary', () => {
-    assert.throws(() => modelDir({ localAppData: undefined, fallbackDir: undefined }));
+    assert.throws(() => modelDir({ localAppData: null, fallbackDir: undefined }));
   });
 });
 

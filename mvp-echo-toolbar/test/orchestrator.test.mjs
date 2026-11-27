@@ -21,6 +21,8 @@ import { FakeWorker, stubBrowserStorage } from '../testkit/fake-worker.mjs';
 
 stubBrowserStorage();
 
+const { INIT_STRIKE_COOLDOWN_MS } = await import('../app/renderer/app/deadlines.ts');
+
 const { InferenceOrchestrator, AlreadyLoadingError } = await import(
   '../app/renderer/app/webgpu/inference-orchestrator.ts'
 );
@@ -360,6 +362,44 @@ describe('initialize refuses to thrash after repeated failures', () => {
     await p2;
 
     assert.strictEqual(orch.isReady(), true, 'a recovered machine must not stay locked out');
+  });
+});
+
+describe('CW-07 — the orchestrator refusal is not permanent', () => {
+  async function failThrice(orch, latest) {
+    for (let i = 0; i < 3; i++) {
+      const p = orch.initialize('wasm').catch((e) => e);
+      await flush();
+      latest().emit({ type: 'error', message: 'Failed to fetch' });
+      await p;
+    }
+    await assert.rejects(() => withinMs(orch.initialize('wasm'), 1000), /giving up/);
+  }
+
+  async function expectAccepts(orch, latest) {
+    const p = orch.initialize('wasm');
+    await flush();
+    latest().emit({ type: 'ready' });
+    await p;
+    assert.strictEqual(orch.isReady(), true);
+  }
+
+  test('resetFailures() reopens the budget', async () => {
+    const { orch, latest } = makeOrchestrator(40);
+    await failThrice(orch, latest);
+    orch.resetFailures();
+    await expectAccepts(orch, latest);
+  });
+
+  test('strikes decay after the cooldown', async () => {
+    let now = 0;
+    const workers = [];
+    const orch = new InferenceOrchestrator(() => { const w = new FakeWorker(); workers.push(w); return w; },
+      { now: () => now });
+    const latest = () => workers[workers.length - 1];
+    await failThrice(orch, latest);
+    now += INIT_STRIKE_COOLDOWN_MS;
+    await expectAccepts(orch, latest);
   });
 });
 

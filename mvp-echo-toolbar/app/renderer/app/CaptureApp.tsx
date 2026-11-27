@@ -1,7 +1,14 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { planCapture, type CapturePlan, type EngineStateRecord } from './capture-plan';
 import { createTrayFlasher } from './tray-flash';
-import { singleFlight } from './single-flight';
+import { createBoundedInit } from './init-gate';
+import { initOnEngineState, initOnHotkey, resolveStoreUrls } from './init-wiring';
+import {
+  withDeadline, createActivitySignal, isTransportFailure,
+  INIT_MAX_STRIKES, APP_VERSION_DEADLINE_MS, MODEL_ENSURE_SILENCE_MS,
+} from './deadlines';
+import { probeBackend, type BackendChoice } from './webgpu/backend-probe';
+import { logTiming } from './timing';
 import { AudioCapture } from './audio/AudioCapture';
 import { playCompletionSound } from './audio/completion-sound';
 import { playWarningSound } from './audio/warning-sound';
@@ -61,8 +68,9 @@ export default function CaptureApp() {
   const orchestratorRef = useRef<InferenceOrchestrator>(new InferenceOrchestrator());
   const rawPcmActiveRef = useRef(false); // tracks which recording mode was used
   const requestGenRef = useRef(0);       // generation counter — ignores stale/late transcription results
-  const initFailRef = useRef(0);         // consecutive orchestrator init failures (bounds re-init thrash)
-  const lastInitAtRef = useRef(0);       // timestamp of last init attempt (re-init cooldown)
+  const downloadActivityRef = useRef(createActivitySignal()); // rearms the model:ensure deadline
+  const downloadedBytesRef = useRef<number | null>(null);
+  const hotkeyAtRef = useRef(0);         // t_first_frame start mark
   const recCountRef = useRef(0);         // recording counter for diagnostics line numbering
 
   /**
@@ -112,19 +120,15 @@ export default function CaptureApp() {
   }, []);
 
   /**
-   * SINGLE-FLIGHT. Every `engine:state` broadcast asks for an init, and there
-   * are three call sites; the isLoading() check below cannot bound them because
-   * `loading` does not flip until orchestrator.initialize(), three awaits
-   * later. Measured on Windows: hundreds of inits inside a few milliseconds
-   * once the model-store lookup widened that window.
+   * One real init attempt. It is only ever run through initGate below, which
+   * single-flights it and holds the retry bound. Every await in here must
+   * settle, or the gate stays held and no later caller can init.
    */
-  const initWebGpuOrchestrator = useCallback(singleFlight(async () => {
+  const attemptInit = useCallback(async () => {
     const api = (window as any).electronAPI;
-    if (orchestratorRef.current.isReady() || orchestratorRef.current.isLoading()) return;
     // Declared out here so the catch can record which variant failed.
     let encoderQuant: 'fp32' | 'fp16' = 'fp32';
     try {
-      let backend: 'webgpu-hybrid' | 'wasm' = 'wasm';
       // Which encoder this machine downloads is a CAPABILITY question, answered
       // here, on this machine, every launch — never a build-time constant.
       //
@@ -135,29 +139,21 @@ export default function CaptureApp() {
       // all. It is NOT assumed from having a GPU: plenty of adapters expose
       // WebGPU without shader-f16, and Electron 28 reported false on hardware
       // where Chrome reported true.
-      if ((navigator as any).gpu) {
-        try {
-          const adapter = await (navigator as any).gpu.requestAdapter();
-          if (adapter) {
-            backend = 'webgpu-hybrid';
-            // One bad experience is enough: if fp16 was requested here before and
-            // the session failed to compile, this machine stays on fp32 rather
-            // than re-testing the same failure on every launch.
-            const fp16Broken = localStorage.getItem(FP16_FAILED_KEY) === '1';
-            if (adapter.features?.has?.('shader-f16') && !fp16Broken) encoderQuant = 'fp16';
-            else if (fp16Broken) console.warn('CaptureApp: fp16 previously failed on this machine — using fp32');
-          }
-        } catch { /* wasm fallback */ }
-      }
+      const probed: BackendChoice = await probeBackend((navigator as any).gpu, {
+        fp16Broken: localStorage.getItem(FP16_FAILED_KEY) === '1',
+      });
+      const backend = probed.backend;
+      encoderQuant = probed.encoderQuant;
       let appVersion: string | undefined;
       try {
-        appVersion = await api?.getAppVersion?.();
+        appVersion = await withDeadline<string | undefined>(api?.getAppVersion?.(), APP_VERSION_DEADLINE_MS, 'getAppVersion');
       } catch { /* cache versioning is best-effort */ }
       // Put the model on disk before touching the orchestrator. Returns
       // instantly when the files are already there at the right size — which is
       // the entire point, one download per machine rather than one per cache
       // eviction. A failure here is not fatal: `urls` stays undefined and the
-      // worker falls back to fetching from the hub as before.
+      // worker falls back to fetching from the hub as before. A timeout is the
+      // exception: it fails the attempt (see resolveStoreUrls).
       // OPT-IN until the serving mechanism is proven on Windows.
       //
       // The URL shape is now http://127.0.0.1:<port>/<token>/<file>, served by
@@ -175,16 +171,14 @@ export default function CaptureApp() {
       let urls;
       if (backend === 'webgpu-hybrid' && (window as any).electronAPI?.modelStoreEnabled) {
         const ipc = (window as any).electron?.ipcRenderer;
-        const res = await ipc?.invoke('model:ensure', encoderQuant, engineStateRef.current?.modelId).catch(() => null);
-        // filenames rides along with the urls; fp32 cannot attach its weights without it.
-        if (res?.success) urls = { ...res.urls, filenames: res.filenames };
-        else console.warn('CaptureApp: local model store unavailable, falling back to hub:', res?.error ?? 'no IPC');
+        urls = await resolveStoreUrls(() => withDeadline<any>(
+          ipc?.invoke('model:ensure', encoderQuant, engineStateRef.current?.modelId),
+          MODEL_ENSURE_SILENCE_MS, 'model:ensure', { activity: downloadActivityRef.current },
+        ));
       }
 
       console.log(`CaptureApp: Initializing parakeet.js orchestrator (${backend}, encoder=${encoderQuant}, source=${urls ? 'disk' : 'hub'}, v=${appVersion ?? 'unknown'})...`);
-      lastInitAtRef.current = Date.now();
       await orchestratorRef.current.initialize(backend, appVersion, encoderQuant, urls, reportDownloadProgress);
-      initFailRef.current = 0; // success resets the failure/backoff counter
       // fp16 proved itself on this machine — clear any old failure marker so a
       // one-off failure (a driver since updated) is not remembered forever.
       if (encoderQuant === 'fp16') localStorage.removeItem(FP16_FAILED_KEY);
@@ -193,13 +187,12 @@ export default function CaptureApp() {
       reportReadiness();
     } catch (e) {
       // A duplicate/concurrent init request is not a model-load failure —
-      // it must not consume one of the three strikes below.
+      // the gate does not count it as a strike.
       if (e instanceof AlreadyLoadingError) {
         console.log('CaptureApp: orchestrator init already in flight — ignoring duplicate request');
-        return;
+        throw e;
       }
-      initFailRef.current += 1;
-      console.warn(`CaptureApp: WebGPU orchestrator init failed (attempt ${initFailRef.current}):`, e);
+      console.warn('CaptureApp: WebGPU orchestrator init failed:', e);
       // A capability check said fp16 was supported and the session still would
       // not compile. Record it so the next attempt uses fp32 instead of
       // repeating a failure this machine has already demonstrated. The check is
@@ -212,7 +205,7 @@ export default function CaptureApp() {
       // key, pruned encoder-model.fp16.onnx, and moved the machine to a 2.4GB
       // fp32 download that then failed in exactly the same way.
       const msg = e instanceof Error ? e.message : String(e);
-      const isTransport = /fetch|network|CORS|ERR_|timed out|sent nothing/i.test(msg);
+      const isTransport = isTransportFailure(e);
       if (encoderQuant === 'fp16' && !isTransport) {
         localStorage.setItem(FP16_FAILED_KEY, '1');
         console.warn('CaptureApp: marking fp16 unusable on this machine — next attempt will use fp32');
@@ -226,8 +219,26 @@ export default function CaptureApp() {
       // reported in exactly one direction — true on success, never false on
       // failure — so it could only ever become more optimistic.
       reportReadiness();
+      throw e; // the gate counts the strike and schedules any retry
     }
-  }), []);
+  }, []);
+
+  /**
+   * SINGLE-FLIGHT with the retry bound inside, so all three call sites inherit
+   * it: every `engine:state` broadcast, the init IPC from main, and the hotkey.
+   */
+  const [initGate] = useState(() => createBoundedInit({
+    attempt: attemptInit,
+    isBusy: () => orchestratorRef.current.isReady() || orchestratorRef.current.isLoading(),
+    shouldRetry: () => engineStateRef.current?.engine === 'webgpu',
+    resetResourceBudget: () => orchestratorRef.current.resetFailures(),
+    isNotAFailure: (e) => e instanceof AlreadyLoadingError,
+    onAttempt: ({ n, trigger, strikes }) => logTiming('init_attempts', performance.now(), { n, trigger, strikes }),
+    onGiveUp: () => console.warn(
+      `CaptureApp: init failed ${INIT_MAX_STRIKES}x — automatic retries paused (hotkey, re-selecting the engine, or a cooldown reopens them)`,
+    ),
+  }));
+  const initWebGpuOrchestrator = initGate.init;
 
   // Load saved config on mount.
   // If a WebGPU model was previously selected, auto-init the orchestrator —
@@ -244,6 +255,12 @@ export default function CaptureApp() {
     const applyEngineState = (state: EngineStateRecord | null) => {
       if (!state) return;
       engineStateRef.current = state;
+      // Bytes still moving, so model:ensure is not stalled.
+      const loadedBytes = state.progress?.loaded ?? null;
+      if (state.status === 'downloading' && loadedBytes !== downloadedBytesRef.current) {
+        downloadActivityRef.current.ping();
+      }
+      downloadedBytesRef.current = loadedBytes;
       // The tray follows the record for the DOWNLOAD state only. Recording and
       // processing stay owned by the renderer's own lifecycle — main must not
       // become a second writer, or a progress tick lands on top of 'recording'.
@@ -262,9 +279,7 @@ export default function CaptureApp() {
           (window as any).electronAPI?.updateTrayState(baseline, detail);
         }
       }
-      if (state.engine === 'webgpu' && !orchestratorRef.current.isReady()) {
-        initWebGpuOrchestrator();
-      }
+      initOnEngineState(initGate, state, orchestratorRef.current.isReady());
     };
 
     // preload's on() returns nothing, so the handler is held for removeListener
@@ -306,6 +321,7 @@ export default function CaptureApp() {
 
     return () => {
       ipc.removeListener?.('engine:state', onEngineState);
+      initGate.cancelRetry();
       orchestratorRef.current.dispose();
     };
   }, [initWebGpuOrchestrator]);
@@ -425,6 +441,10 @@ export default function CaptureApp() {
       ilog(`● live in ${latencyMs}ms`);
       sendDiag(`ready: keypress→live ${latencyMs}ms`);
     };
+    audioCapture.current.onFirstFrame = (via) => {
+      if (!isRecordingRef.current) return;
+      logTiming('t_first_frame', performance.now() - hotkeyAtRef.current, { via });
+    };
     const onDeviceChange = () => sendDiag('devicechange — system device list changed');
     navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange);
 
@@ -497,6 +517,7 @@ export default function CaptureApp() {
         return;
       }
 
+      const stoppedAt = performance.now(); // t_text start (hotkey or auto-stop)
       const wasRawPcm = rawPcmActiveRef.current;
       console.log(`CaptureApp: Stopping recording (mode=${wasRawPcm ? 'raw-pcm' : 'webm'})`);
       isRecordingRef.current = false;
@@ -575,6 +596,7 @@ export default function CaptureApp() {
               // Ring the completion bell ONLY when the clipboard write is
               // verified — the bell means "it's on your clipboard", not "done".
               const copied = await electronAPI.copyToClipboard(result.text);
+              logTiming('t_text', performance.now() - stoppedAt, { path: 'webgpu', copied: !!copied?.success });
               if (copied?.success) {
                 playCompletionSound();
                 trayFlashRef.current('done');
@@ -631,6 +653,7 @@ export default function CaptureApp() {
             } else if (result.text?.trim()) {
               // Bell only on a verified clipboard write (see WebGPU path above).
               const copied = await electronAPI.copyToClipboard(result.text);
+              logTiming('t_text', performance.now() - stoppedAt, { path: 'engine', copied: !!copied?.success });
               if (copied?.success) {
                 playCompletionSound();
                 trayFlashRef.current('done');
@@ -683,6 +706,7 @@ export default function CaptureApp() {
     };
 
     const unsubscribe = api.onGlobalShortcutToggle(() => {
+      const pressedAt = performance.now();
       console.log('CaptureApp: Global shortcut toggle received');
 
       // Ignore presses while processing OR while a start is still in flight.
@@ -710,21 +734,12 @@ export default function CaptureApp() {
         // selection is untouched and the next recording uses it.
         //
         // Recovery still runs, just without blocking the user meanwhile.
-        if (engineStateRef.current?.engine === 'webgpu' && !orchestratorRef.current.isReady()
-            && !orchestratorRef.current.isLoading()) {
-          // Bounded: re-init at most once per 15s, give up after 3 consecutive
-          // failures, so a reload that keeps failing on a memory-constrained
-          // machine can't thrash.
-          const sinceLast = Date.now() - lastInitAtRef.current;
-          if (initFailRef.current >= 3) {
-            console.error('CaptureApp: orchestrator init failed 3× — not auto-retrying; app restart needed');
-          } else if (sinceLast > 15000) {
-            console.log('CaptureApp: orchestrator idle — re-initializing');
-            initWebGpuOrchestrator();
-          }
-        }
+        // The gate bounds this: refused within 15s of a failure; once out of
+        // strikes, each press after that gap gets exactly one attempt.
+        initOnHotkey(initGate, engineStateRef.current, orchestratorRef.current);
 
         // ── Start Recording ──
+        hotkeyAtRef.current = pressedAt;
         console.log('CaptureApp: Starting recording');
         isStartingRef.current = true; // in-flight guard ON (cleared in .finally below)
         isRecordingRef.current = true;
@@ -810,6 +825,7 @@ export default function CaptureApp() {
       console.warn = origWarn;
       navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange);
       audioCapture.current.onTrackEvent = undefined;
+      audioCapture.current.onFirstFrame = undefined;
       audioCapture.current.onCaptureLost = undefined;
       if (typeof unsubscribe === 'function') {
         unsubscribe();

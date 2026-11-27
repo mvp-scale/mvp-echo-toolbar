@@ -8,6 +8,8 @@
  */
 
 import { prepareModelCache } from './model-cache';
+import { withDeadline, CACHE_PREP_DEADLINE_MS, INIT_MAX_STRIKES, INIT_STRIKE_COOLDOWN_MS } from '../deadlines';
+import { logTiming } from '../timing';
 import { createProgressAggregator, type AggregateProgress } from './download-progress';
 
 export interface TranscriptionResult {
@@ -36,7 +38,7 @@ export type WorkerFactory = () => Worker;
 
 export class InferenceOrchestrator {
   /** Consecutive init failures tolerated before refusing further attempts. */
-  static readonly MAX_CONSECUTIVE_FAILURES = 3;
+  static readonly MAX_CONSECUTIVE_FAILURES = INIT_MAX_STRIKES;
 
   private worker: Worker | null = null;
   private modelReady = false;
@@ -88,12 +90,26 @@ export class InferenceOrchestrator {
    * for the resource refusing re-entry rather than every caller remembering to.
    */
   private consecutiveFailures = 0;
+  private lastFailureAt = 0;
+  private readonly now: () => number;
+  private readonly cachePrepDeadlineMs: number;
 
-  constructor(createWorker?: WorkerFactory, { initStallMs = 180000 }: { initStallMs?: number } = {}) {
+  constructor(
+    createWorker?: WorkerFactory,
+    { initStallMs = 180000, cachePrepDeadlineMs = CACHE_PREP_DEADLINE_MS, now = () => Date.now() }:
+      { initStallMs?: number; cachePrepDeadlineMs?: number; now?: () => number } = {},
+  ) {
     this.createWorker =
       createWorker ??
       (() => new Worker(new URL('./inference-worker.ts', import.meta.url), { type: 'module' }));
     this.initStallMs = initStallMs;
+    this.cachePrepDeadlineMs = cachePrepDeadlineMs;
+    this.now = now;
+  }
+
+  /** Reopen the failure budget: the user asked again, or the cooldown passed. */
+  resetFailures(): void {
+    this.consecutiveFailures = 0;
   }
 
   isReady(): boolean {
@@ -128,25 +144,33 @@ export class InferenceOrchestrator {
   ): Promise<void> {
     if (this.loading) throw new AlreadyLoadingError();
     if (this.modelReady) return;
+    if (this.consecutiveFailures > 0 && this.now() - this.lastFailureAt >= INIT_STRIKE_COOLDOWN_MS) {
+      this.resetFailures();
+    }
     if (this.consecutiveFailures >= InferenceOrchestrator.MAX_CONSECUTIVE_FAILURES) {
       throw new Error(
-        `Inference worker failed ${this.consecutiveFailures} times in a row — giving up until the app restarts or the selection changes`,
+        `Inference worker failed ${this.consecutiveFailures} times in a row — giving up until a cooldown, a hotkey retry or a new selection`,
       );
     }
 
     this.loading = true;
     const myEpoch = this.teardownEpoch;
+    const loadStartedAt = performance.now();
+    let downloadTicks = 0;
+    const logLoad = (ok: boolean) => logTiming('t_load', performance.now() - loadStartedAt, {
+      ok, backend, quant: encoderQuant, source: urls ? 'disk' : 'hub', download_ticks: downloadTicks,
+    });
 
     // One aggregator per download. parakeet reports a percentage PER FILE, so
     // forwarding raw ticks makes the user watch 0→100% once per file; and a
     // shared aggregator would let a second download open at the first's 100%.
     const aggregate = createProgressAggregator();
-    this.progressSink = onProgress
-      ? (tick) => {
-        const agg = aggregate.push(tick);
-        if (agg) onProgress(agg);
-      }
-      : null;
+    this.progressSink = (tick) => {
+      downloadTicks += 1;
+      if (!onProgress) return;
+      const agg = aggregate.push(tick);
+      if (agg) onProgress(agg);
+    };
 
     try {
       // Always prep the cache: requests persistent storage (so the ~1.2GB blob
@@ -154,7 +178,9 @@ export class InferenceOrchestrator {
       // when appVersion is unknown — persistence must be requested regardless.
       // Keyed on the encoder variant, so switching to fp16 evicts the fp32 blobs
       // it replaces instead of leaving 2.3GB of dead weight behind.
-      await prepareModelCache(encoderQuant);
+      // Bounded: this runs before there is a worker, so the stall timer in
+      // sendMessage() does not cover it.
+      await withDeadline(prepareModelCache(encoderQuant), this.cachePrepDeadlineMs, 'model cache prep');
 
       // A dispose()/abort() landing during the cache prep above had nothing to
       // cancel (no worker, no pending request). Honour it here rather than
@@ -217,6 +243,7 @@ export class InferenceOrchestrator {
 
       this.modelReady = true;
       this.consecutiveFailures = 0;
+      logLoad(true);
       console.log(`[InferenceOrchestrator] Model loaded and ready${appVersion ? ` (app v${appVersion})` : ''}`);
     } catch (err) {
       // Tear the worker down on failure. A half-initialized worker still holds
@@ -226,6 +253,8 @@ export class InferenceOrchestrator {
       // the user/CaptureApp re-triggers init, avoiding a retry storm on an
       // already memory-pressured machine.
       this.consecutiveFailures += 1;
+      this.lastFailureAt = this.now();
+      logLoad(false);
       console.error(`[InferenceOrchestrator] Init failed (${this.consecutiveFailures}) — disposing worker for clean retry:`, err);
       this.disposeSync();
       // RETHROW. Swallowing this made the failure invisible to the caller,

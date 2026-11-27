@@ -8,6 +8,9 @@ const TrayManager = require('./tray-manager');
 const { log, clearLog, getLogPath, flushSync } = require('./logger');
 const { ensureModel, modelDir, isComplete } = require('./model-store');
 const { createModelServer } = require('./model-server');
+const { DEADLINES, withDeadline, ensureFailure } = require('../stt/deadlines');
+const { waitForWindowReady } = require('./window-ready');
+const { mark, sinceStart } = require('./timing');
 
 const engineManager = new EngineManager();
 const trayManager = new TrayManager();
@@ -423,6 +426,9 @@ function createHiddenWindow() {
   // crash-on-load can't spin into an infinite respawn loop.
   hiddenWindow.webContents.on('render-process-gone', (_event, details) => {
     log(`CRITICAL: Hidden window renderer gone! reason=${details.reason}, exitCode=${details.exitCode}`);
+    // Only the dead renderer could end a countdown; left set, it disables the
+    // popup's hide-on-blur for the rest of the session.
+    countdownActive = false;
     // Reset tray so the user isn't stuck on "Recording"/"Processing" forever.
     try { trayManager.setState('ready'); } catch (_e) {}
 
@@ -617,7 +623,7 @@ app.whenReady().then(async () => {
       // Started here rather than at app-ready so a user who never selects the
       // GPU engine never has a listening socket at all. start() is idempotent
       // and single-flight, so a switch, a retry and a restart share one port.
-      const addr = await modelServer.start();
+      const addr = await withDeadline(modelServer.start(), DEADLINES.MODEL_SERVER_START_MS, 'model server start');
       if (isComplete(variant, MODELS_DIR)) log(`ModelStore: ${variant} already on disk — no download`);
       const res = await ensureModel(variant, {
         dir: MODELS_DIR,
@@ -640,7 +646,7 @@ app.whenReady().then(async () => {
       return { success: true, urls: res.urls, filenames: res.filenames };
     } catch (err) {
       log('ModelStore: ensure failed:', err);
-      return { success: false, error: err.message };
+      return ensureFailure(err);
     }
   });
 
@@ -667,7 +673,7 @@ app.whenReady().then(async () => {
     // Fire and forget. ensureModel is single-flight, so a user selecting GPU
     // mid-prefetch joins this download rather than starting a second one.
     prefetchInFlight = true;
-    modelServer.start()
+    withDeadline(modelServer.start(), DEADLINES.MODEL_SERVER_START_MS, 'model server start')
       .then(() => ensureModel(variant, {
         dir: MODELS_DIR,
         urlFor: modelServer.urlFor,
@@ -742,6 +748,7 @@ app.whenReady().then(async () => {
     onQuit: () => app.quit(),
     shortcutLabel,
   });
+  mark('t_tray', sinceStart());
 
   // Welcome window: show unless user dismissed this version's welcome
   const welcomeCfgPath = path.join(app.getPath('userData'), 'welcome-config.json');
@@ -818,6 +825,8 @@ app.whenReady().then(async () => {
       shortcutActive = false;
     }, 500);
   });
+
+  mark('t_hotkey', sinceStart(), { registered: !!ret });
 
   if (!ret) {
     log(`Global shortcut ${shortcutLabel} registration failed`);
@@ -1034,7 +1043,12 @@ ipcMain.handle('countdown:update', async (_event, data) => {
   // Ensure popup exists
   if (!popupWindow || popupWindow.isDestroyed()) {
     createPopupWindow();
-    await new Promise((resolve) => popupWindow.once('ready-to-show', resolve));
+    const ready = await waitForWindowReady(popupWindow, DEADLINES.POPUP_READY_MS);
+    if (!ready.ok) {
+      countdownActive = false;
+      log(`Countdown popup unavailable (${ready.reason})`);
+      return { success: false, error: ready.reason };
+    }
   }
 
   // Force-show popup during countdown

@@ -37,7 +37,7 @@ export function dlog(...args: any[]): void {
  */
 export function ilog(line: string): void {
   try { console.info(line); } catch { /* ok */ }
-  const ipc = (window as any).electron?.ipcRenderer;
+  const ipc = (globalThis as any).window?.electron?.ipcRenderer;
   try { ipc?.invoke('debug:renderer-log', line); } catch { /* best-effort */ }
 }
 

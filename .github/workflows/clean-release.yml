@@ -19,10 +19,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout dev branch
+      # By sha, not branch: dev may have moved since the gate ran.
+      - name: Checkout the tested commit
         uses: actions/checkout@v4
         with:
-          ref: dev
+          ref: ${{ needs.gate.outputs.sha }}
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 

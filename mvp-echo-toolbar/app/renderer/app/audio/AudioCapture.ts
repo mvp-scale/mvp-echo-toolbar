@@ -57,6 +57,11 @@ export class AudioCapture {
    * window where early speech gets lost (captured frames but no voice).
    */
   onCaptureReady?: (latencyMs: number) => void;
+  /**
+   * Timing mark only. 'worklet' = first PCM frame arrived. MediaRecorder gives
+   * no frame until stop, so that path can only report 'recorder-start'.
+   */
+  onFirstFrame?: (via: 'worklet' | 'recorder-start') => void;
 
   /**
    * Fired when the mic being recorded from dies mid-capture. The recording
@@ -201,6 +206,7 @@ export class AudioCapture {
       console.error('[AudioCapture] MediaRecorder error:', event);
     };
 
+    this.mediaRecorder.onstart = () => this.onFirstFrame?.('recorder-start');
     this.mediaRecorder.start();
     console.log('[AudioCapture] Recording started');
   }
@@ -537,6 +543,7 @@ export class AudioCapture {
     this.rawWorklet = new AudioWorkletNode(ctx, 'pcm-capture');
     this.rawWorklet.port.onmessage = (e: MessageEvent) => {
       this.workletMsgCount++;
+      if (this.workletMsgCount === 1) this.onFirstFrame?.('worklet');
       const chunk = e.data as Float32Array;
       this.pcmChunks.push(chunk);
       // Per-chunk RMS for the readiness gate. Cheap (~128 samples/quantum).

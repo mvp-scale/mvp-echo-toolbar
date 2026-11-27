@@ -161,7 +161,7 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
   const [endpointProbe, setEndpointProbe] = useState<EndpointProbe | null>(null);
   const [testingEndpoint, setTestingEndpoint] = useState(false);
   const [configLoaded, setConfigLoaded] = useState(false);
-  const [gpuInfo, setGpuInfo] = useState<{ available: boolean; adapterName?: string; error?: string } | null>(null);
+  const [gpuInfo, setGpuInfo] = useState<{ available: boolean; indeterminate?: boolean; adapterName?: string; error?: string } | null>(null);
   const [micReadinessMode, setMicReadinessMode] = useState<MicReadinessMode>('keep-ready');
   const [micIdleReleaseMs, setMicIdleReleaseMs] = useState<number>(30000);
   const ipcRef = useRef<any>(null);
@@ -656,6 +656,11 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
               {gpuInfo.available ? (
                 <span className="text-[8px] text-green-500">
                   WebGPU: Available
+                </span>
+              ) : gpuInfo.indeterminate ? (
+                // We could not ask (timeout, window not ready). Not a verdict about the GPU.
+                <span className="text-[8px] text-muted-foreground">
+                  WebGPU: Status unknown — could not check
                 </span>
               ) : (
                 <span className="text-[8px] text-muted-foreground">
