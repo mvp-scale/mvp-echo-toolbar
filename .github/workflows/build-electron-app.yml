@@ -7,7 +7,11 @@ permissions:
   contents: write
 
 jobs:
+  gate:
+    uses: ./.github/workflows/test.yml
+
   build-electron-windows:
+    needs: gate
     runs-on: windows-latest
     defaults:
       run:
@@ -44,9 +48,6 @@ jobs:
 
     - name: Install Node dependencies
       run: npm install
-
-    - name: Build Vite frontend
-      run: npm run build
 
     - name: Build Electron app (Windows)
       env:

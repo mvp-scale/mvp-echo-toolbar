@@ -9,7 +9,13 @@ permissions:
   contents: write
 
 jobs:
+  gate:
+    uses: ./.github/workflows/test.yml
+    with:
+      ref: dev
+
   release:
+    needs: gate
     runs-on: ubuntu-latest
 
     steps:

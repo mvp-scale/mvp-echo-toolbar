@@ -1,0 +1,41 @@
+name: Test Gate
+
+# The one definition of "passes". Run it by hand, or let the release and build
+# workflows call it. No push triggers: nothing runs on dev by itself.
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to test (defaults to the ref that triggered the run)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    # Windows is what ships.
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mvp-echo-toolbar
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.ref }}
+
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+
+    - name: Install Node dependencies
+      run: npm install
+
+    - name: Run the gate
+      run: npm run gate
