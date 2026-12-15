@@ -11,7 +11,7 @@
  *     promise is about the real v2 model, found through the registry, never named.
  */
 
-const { test, describe, beforeEach } = require('node:test');
+const { test, describe, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
@@ -28,7 +28,11 @@ const { manifestFromRow, storePath } = require('../app/main/model-store');
 const modelInstalls = require('../app/main/model-installs');
 const { EngineManager } = require('../app/stt/engine-manager');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-mipc-'));
+// Planted model files are real-sized sparse files; NTFS does not keep them sparse, so a test run on
+// Windows CI fills the disk (ENOSPC) unless every temp dir is removed after each test.
+const __dirs = [];
+const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-mipc-')); __dirs.push(d); return d; };
+afterEach(() => { for (const d of __dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
 
 // ── Fixtures ──

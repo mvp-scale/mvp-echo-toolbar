@@ -7,7 +7,7 @@
  * named. A counting fetch stub proves the "zero network" claims.
  */
 
-const { test, describe } = require('node:test');
+const { test, describe, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
@@ -25,7 +25,11 @@ const { createModelIpc } = require('../app/main/model-ipc');
 const { createInstaller, CODES } = require('../app/main/model-installer');
 const { buildLoadSpec } = require('../app/stt/adapters/loaders/webgpu-specs');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-src-'));
+// Planted model files are real-sized sparse files; NTFS does not keep them sparse, so a test run on
+// Windows CI fills the disk (ENOSPC) unless every temp dir is removed after each test.
+const __dirs = [];
+const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-src-')); __dirs.push(d); return d; };
+afterEach(() => { for (const d of __dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 const V2 = shipped.list().find((r) => r.engine === 'webgpu' && r.legacyNames && !r.bundled);
 const clone = (o) => JSON.parse(JSON.stringify(o));
 /** A shipped experimental row as it was before its revision was pinned: no mirror, no source. */

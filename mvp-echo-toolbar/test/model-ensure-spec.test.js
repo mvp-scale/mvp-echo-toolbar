@@ -3,7 +3,7 @@
  * failures say why (code). Uses the shipped registry on purpose: the promise is
  * about the real rows, found through the registry and never named here.
  */
-const { test, describe } = require('node:test');
+const { test, describe, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
@@ -17,7 +17,11 @@ const { createModelIpc } = require('../app/main/model-ipc');
 const shipped = require('../app/stt/model-registry');
 const { WebGpuModelManager } = require('../app/stt/webgpu-model-manager');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-ensure-'));
+// Planted model files are real-sized sparse files; NTFS does not keep them sparse, so a test run on
+// Windows CI fills the disk (ENOSPC) unless every temp dir is removed after each test.
+const __dirs = [];
+const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-ensure-')); __dirs.push(d); return d; };
+afterEach(() => { for (const d of __dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 const v2 = shipped.list().find((r) => r.engine === 'webgpu' && r.legacyNames);
 const stubRow = shipped.list().find((r) => r.engine === 'webgpu' && r.loader === 'whistle-js');
 
