@@ -3,11 +3,18 @@
  * input validation, the WAV the engine path receives, routing by model id, temp
  * file cleanup, structured refusals, sizes-only logs, and live:update to the popup.
  */
-const { test, describe } = require('node:test');
+const { test, describe, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+
+// A private temp dir for this file: the temp-file checks below count files in os.tmpdir(), and other
+// test files run in parallel against the shared OS temp dir. os.tmpdir() reads TMPDIR (POSIX) and
+// TEMP/TMP (Windows) at call time, so the engine writes its chunk WAVs here.
+const ownTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-live-ipc-test-'));
+process.env.TMPDIR = ownTmp; process.env.TEMP = ownTmp; process.env.TMP = ownTmp;
+after(() => fs.rmSync(ownTmp, { recursive: true, force: true }));
 
 const { installElectronStub } = require('../testkit/electron-stub');
 installElectronStub();
@@ -29,6 +36,7 @@ const buf = (n, v) => f32(n, v).buffer;
 const localId = shipped.list().find((r) => r.engine === 'local' && r.bundled).id;
 const localStubId = shipped.list().find((r) => r.engine === 'local' && ['cactus'].includes(r.loader)).id;
 const gpuId = shipped.list().find((r) => r.engine === 'webgpu').id;
+assert.strictEqual(path.resolve(os.tmpdir()), path.resolve(ownTmp), 'the private temp dir is the one the engine uses');
 const liveTmp = () => fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('mvp-echo-audio-live-'));
 
 /** An EngineManager whose adapters are recorders: the engine path, with no sidecar or server. */

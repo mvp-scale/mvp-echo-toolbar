@@ -92,6 +92,9 @@ mvp-echo-toolbar/mvp-sherpa-demo/
 # Test audio files
 *.wav
 *.m4a
+# ...except the small committed test fixtures (LibriSpeech clips, CC-BY-4.0; see their attribution files)
+!mvp-echo-toolbar/test/fixtures/wine-ref/*.wav
+!mvp-echo-toolbar/test/app-e2e/*.wav
 .claude/
 .claude/hooks/aoa-gateway.py
 .claude/hooks/aoa-status-line.sh

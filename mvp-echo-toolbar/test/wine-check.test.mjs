@@ -58,10 +58,11 @@ test('makeWineSpawn runs wine with the exe, mapped args, the given cwd and the w
 });
 
 test('wineEnv and defaultPrefix: the prefix lives under $HOME/.cache and can be overridden', () => {
-  assert.equal(defaultPrefix({}, '/home/u'), '/home/u/.cache/mvp-echo-wine');
+  // native path semantics: the module joins with path.join, so expect the same on every OS
+  assert.equal(defaultPrefix({}, '/home/u'), path.join('/home/u', '.cache', 'mvp-echo-wine'));
   assert.equal(defaultPrefix({ MVP_WINE_PREFIX: '/home/u/x' }, '/home/u'), '/home/u/x');
   assert.equal(wineEnv({ A: '1' }, '/p').A, '1');
-  assert.equal(cacheRoot({}, '/home/u'), '/home/u/.cache/mvp-echo-test-models');
+  assert.equal(cacheRoot({}, '/home/u'), path.join('/home/u', '.cache', 'mvp-echo-test-models'));
   assert.equal(cacheRoot({ MVP_TEST_MODELS_DIR: '/d' }, '/home/u'), '/d');
 });
 
@@ -241,7 +242,7 @@ test('planFiles / fileState use the real registry manifest: store names under cp
   const plan = planFiles(registry.get('local-fluid-speech-pro'), 'int8', '/root');
   assert.ok(plan.ok);
   assert.equal(plan.files.length, 7);
-  assert.ok(plan.files.every((f) => f.dest.startsWith('/root/cpu/fluidpro/') && f.sha256 && f.bytes));
+  assert.ok(plan.files.every((f) => f.dest.startsWith(path.join('/root', 'cpu', 'fluidpro') + path.sep) && f.sha256 && f.bytes));
   assert.equal(fileState({ dest: '/nonexistent/x', bytes: 1 }), 'missing');
   assert.equal(fileState({ dest: 'x', bytes: 5 }, () => ({ size: 4 })), 'wrong-size');
   assert.equal(fileState({ dest: 'x', bytes: 5 }, () => ({ size: 5 })), 'ok');
