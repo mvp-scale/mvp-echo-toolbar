@@ -1,0 +1,26 @@
+Cactus runner (cactus.exe)
+
+This folder holds the Cactus 4.0.0 command-line runner for Windows x64,
+unmodified, as published by Cactus Compute:
+
+  Source:  https://huggingface.co/Cactus-Compute/cactus
+           releases/4.0.0/windows-x86_64/cactus.exe  (repo revision d5ad8824d2f5305114f9b2eceb1e7c682b4edfc1)
+  Project: https://github.com/Cactus-Compute/cactus
+  Size:    1,618,944 bytes
+  SHA-256: 3727bc70f4ad4f5dcf3719b90ec01a3a5cbf7a79da9db8424b8ea64c7c4db1b2
+  Licence: Apache License 2.0 (full text in LICENSE.txt, identical to the
+           release's LICENSE, SHA-256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30)
+
+Copyright Cactus Compute, Inc. Licensed under the Apache License, Version 2.0;
+you may not use this file except in compliance with the License. Unless
+required by applicable law or agreed to in writing, software distributed under
+the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+CONDITIONS OF ANY KIND, either express or implied.
+
+The runner imports only the Windows system libraries WS2_32.dll and
+KERNEL32.dll and the Universal C Runtime (api-ms-win-crt-*), so no DLLs are
+bundled with it.
+
+It runs the Whistle speech model (whistle.cact, Cactus Compute, Apache-2.0,
+https://huggingface.co/Cactus-Compute/whistle), which is downloaded on first use,
+not shipped here.

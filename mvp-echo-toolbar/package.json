@@ -9,8 +9,9 @@
     "dev:electron": "NODE_ENV=development electron --no-sandbox --ozone-platform-hint=auto app/main/main-simple.js",
     "build": "vite build",
     "clean": "rm -rf dist",
-    "dist": "npm run clean && npm run typecheck && npm run build && electron-builder --win --publish=never",
+    "dist": "npm run clean && npm run fetch-engines && npm run typecheck && npm run build && electron-builder --win --publish=never",
     "start": "electron .",
+    "fetch-engines": "node scripts/fetch-engines.mjs",
     "mirror-model": "node scripts/mirror-model.mjs",
     "gen-notice": "node scripts/gen-notice.mjs",
     "eval-models": "node scripts/eval-models.mjs",
@@ -78,6 +79,10 @@
       "package.json"
     ],
     "extraResources": [
+      {
+        "from": "cactus-bin",
+        "to": "cactus-bin"
+      },
       {
         "from": "sherpa-onnx-bin",
         "to": "sherpa-onnx-bin"

@@ -32,7 +32,7 @@ const LOADERS = Object.freeze({
     engine: 'local', runtime: false,
     reason: 'Needs a sherpa-onnx release newer than v2.0.4. Cohere support is merged upstream but not yet released.',
   },
-  cactus: { engine: 'local', runtime: false, reason: 'Needs the Cactus engine, which this version does not include.' },
+  cactus: { engine: 'local', runtime: true, reason: null },
   'remote-http': { engine: 'remote', runtime: true, reason: null },
   'parakeet-js': { engine: 'webgpu', runtime: true, reason: null },
   earshot: {
@@ -115,6 +115,22 @@ function validate(doc) {
     if (!Array.isArray(row.languages) || !row.languages.length) err(`${at}: languages missing`);
     if (!isObj(row.requires)) err(`${at}: requires missing`);
 
+    // Evidence rule (all-models-plan section 6): nothing is "ready" on a CPU row without a record of a real run,
+    // and nothing is "unavailable" without naming the public source of its blocker.
+    if (row.evidence !== undefined && row.evidence !== null) {
+      const e = row.evidence;
+      if (!isObj(e) || !isStr(e.machine) || !/^\d{4}-\d\d-\d\d$/.test(e.date ?? '')
+        || !Number.isFinite(e.wer) || !Number.isFinite(e.rtf) || !Number.isFinite(e.loadMs)) {
+        err(`${at}: evidence needs machine, date (YYYY-MM-DD), wer, rtf and loadMs`);
+      }
+    } else if (row.status === 'ready' && row.engine === 'local') {
+      err(`${at}: a ready CPU row needs an evidence record from a real run`);
+    }
+    if (row.status === 'unavailable') {
+      if (row.blocked !== true) err(`${at}: an unavailable row must say blocked: true`);
+      if (!/^https?:\/\/\S+$/.test(row.blockerSource ?? '')) err(`${at}: an unavailable row needs a blockerSource URL`);
+    }
+
     const l = row.licence;
     if (!isObj(l) || !isStr(l.spdx) || !isStr(l.attribution) || !isStr(l.url) || !isStr(l.notice)) {
       err(`${at}: licence needs spdx, attribution, url and notice`);
@@ -140,6 +156,27 @@ function validate(doc) {
     for (const vName of variantNames) {
       const files = row.variants[vName]?.files;
       if (!Array.isArray(files) || !files.length) { err(`${at}/${vName}: files missing`); continue; }
+      const archive = row.variants[vName].archive;
+      if (archive !== undefined) {
+        const aat = `${at}/${vName}/archive`;
+        if (!isObj(archive)) err(`${aat}: must be an object`);
+        else {
+          if (!/^https:\/\/\S+$/.test(archive.url ?? '')) err(`${aat}: url must be https`);
+          if (!Number.isInteger(archive.bytes) || archive.bytes <= 0) err(`${aat}: bytes must be a positive integer`);
+          if (!HEX64.test(archive.sha256 ?? '')) err(`${aat}: sha256 must be 64 hex chars`);
+          if (archive.format !== 'tar.bz2') err(`${aat}: format must be tar.bz2`);
+          if (!Number.isInteger(archive.strip) || archive.strip < 0 || archive.strip > 4) err(`${aat}: strip must be a whole number from 0 to 4`);
+          if (archive.root !== undefined && archive.root !== '' && !isSafePath(archive.root)) err(`${aat}: root must be plain path segments`);
+          const listed = Array.isArray(archive.files) ? archive.files : [];
+          if (!listed.length || !listed.every(isSafePath)) err(`${aat}: files must list plain file paths`);
+          const names = files.map((f) => f && f.name);
+          if (listed.length !== names.length || !names.every((n) => listed.includes(n))) {
+            err(`${aat}: files must be exactly the variant's files`);
+          }
+          // Each extracted file is checked on its own, so every one needs its size and sha256.
+          for (const f of files) if (f && (f.bytes === null || !HEX64.test(f.sha256 ?? ''))) err(`${aat}: ${f?.name} needs bytes and sha256`);
+        }
+      }
       const names = new Set();
       const rels = new Set();
       for (const file of files) {

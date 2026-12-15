@@ -115,6 +115,30 @@ function manifestFromRow(row) {
 }
 
 /**
+ * The archive a variant is published in, or null when its files are published one
+ * by one. An archive row names one `.tar.bz2` (url, bytes, sha256) and the files
+ * to take out of it (`files`, their names under the archive's top folder `root`,
+ * `strip` leading segments dropped). The registry validates the shape.
+ */
+function archiveFromRow(row, variant) {
+  const a = row?.variants?.[variant]?.archive;
+  if (!a || typeof a !== 'object') return null;
+  return {
+    url: a.url, bytes: a.bytes, sha256: a.sha256 || null, format: a.format, strip: a.strip ?? 0,
+    root: a.root || '', files: Array.isArray(a.files) ? a.files.slice() : [],
+  };
+}
+
+/** Does any variant of this row come as an archive? Returns that archive's url, else null. */
+function archiveUrlOf(row) {
+  for (const v of Object.keys(row?.variants || {})) {
+    const a = archiveFromRow(row, v);
+    if (a && a.url) return a.url;
+  }
+  return null;
+}
+
+/**
  * What each v2 encoder variant needs on disk, read from the registry row (the
  * one place the sizes and names are written). `bytes` is the authority for "is
  * this file already complete": it is checked on every launch, so a truncated or
@@ -146,6 +170,9 @@ const isV2Row = (row) => Boolean(row) && row.id === V2_ROW.id;
  * @returns {{kind: 'mirror'|'huggingface'|'none', base: string|null, reason: string|null}}
  */
 function sourceFor(row) {
+  // A model published as one archive is fetched from that archive, whatever mirror is set.
+  const archiveUrl = archiveUrlOf(row);
+  if (archiveUrl) return { kind: 'archive', base: archiveUrl, reason: 'official sherpa-onnx release archive' };
   const env = process.env.MVP_MODEL_BASE;
   // The v2 row's files are flat under the base, as they always have been. Any other
   // row gets its own folder, so two models' same-named files never collide.
@@ -441,6 +468,6 @@ async function _ensureModel(variant, opts = {}) {
 
 module.exports = {
   MANIFEST, DEFAULT_BASE, RELEASE_ROOT, modelDir, isComplete, pruneOtherVariants, pruneAfterLoad, ensureModel,
-  manifestFromRow, storeName, storePath, baseFor, sourceFor, sourceUrls, sizeOk, sizeOnDisk, NOT_MIRRORED,
+  manifestFromRow, archiveFromRow, archiveUrlOf, storeName, storePath, baseFor, sourceFor, sourceUrls, sizeOk, sizeOnDisk, NOT_MIRRORED,
   recordedNames, throttleProgress, encodePath,
 };

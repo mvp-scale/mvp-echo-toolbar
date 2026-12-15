@@ -63,6 +63,10 @@ export interface ModelEntry {
   diskBytes: number | null;
   licence: Licence | null;
   requiresLine: string | null;
+  /** The real run behind a ready row ("tested 2026-12-15: WER 0.00, ..."); null when none is recorded. */
+  evidenceLine: string | null;
+  /** Public page that backs a blocked row's reason; null when none. */
+  blockerSource: string | null;
   /** Where its files download from; null when main did not say. */
   source: 'mirror' | 'huggingface' | 'none' | null;
   error: string | null;
@@ -172,6 +176,19 @@ function requiresLineOf(raw: WireCatalogEntry): string | null {
   return parts.length ? parts.join('; ') : null;
 }
 
+/** "tested 2026-12-15: WER 0.00, load 9.3 s, 1.19x real time (machine)" from a registry evidence record. */
+export function evidenceLineOf(raw: unknown): string | null {
+  const o = asObject(raw);
+  if (!o) return null;
+  const wer = num(o.wer);
+  const rtf = num(o.rtf);
+  const loadMs = num(o.loadMs);
+  if (wer === null || rtf === null || loadMs === null) return null;
+  const when = str(o.date);
+  const where = str(o.machine);
+  return `${when ? `tested ${when}: ` : 'tested: '}WER ${wer.toFixed(2)}, load ${(loadMs / 1000).toFixed(1)} s, ${rtf.toFixed(2)}x real time${where ? ` (${where})` : ''}`;
+}
+
 const PHASES: readonly string[] = ['queued', 'downloading', 'verifying', 'loading', 'ready', 'failed'];
 
 function normalizeJob(raw: WireJob | null | undefined): Job | null {
@@ -243,6 +260,8 @@ export function normalizeEntry(raw: WireCatalogEntry): ModelEntry | null {
     diskBytes,
     licence: licenceOf(raw),
     requiresLine: requiresLineOf(raw),
+    evidenceLine: evidenceLineOf((raw as { evidence?: unknown }).evidence),
+    blockerSource: str((raw as { blockerSource?: unknown }).blockerSource),
     source: raw.source === 'mirror' || raw.source === 'huggingface' || raw.source === 'none' ? raw.source : null,
     error: str(raw.error) ?? (raw.reachable === false ? 'Server not reachable' : null),
     job: normalizeJob(raw.job),
@@ -308,7 +327,7 @@ export function licenceLine(l: Licence | null): string | null {
 export const NOT_MIRRORED_REASON = 'not published yet';
 const REASON_MAX = 30;
 
-/** One short red phrase from a long reason: first sentence, no "Experimental:", clipped. */
+/** One short red phrase from a long reason: first sentence, clipped. (Legacy "Experimental:" lead-ins are dropped.) */
 export function shortReason(reason: string | null | undefined, fallback = 'unavailable'): string {
   const first = String(reason ?? '').trim().split(/(?<=[.!?])\s/)[0]
     .replace(/^Experimental:\s*/i, '').replace(/[.!?]+$/, '').trim();
@@ -420,6 +439,8 @@ export function detailLogLines(e: ModelEntry, event: 'selected' | 'installed'): 
     ['version', e.version],
     ['licence', licenceLine(e.licence)],
     ['requirements', e.requiresLine],
+    ['evidence', e.evidenceLine],
+    ['blocked by', e.blockerSource],
   ];
   for (const [k, v] of derived) if (v && !has(k)) lines.push(`  ${k}: ${v}`);
   for (const [k, v] of given) lines.push(`  ${k}: ${v}`);

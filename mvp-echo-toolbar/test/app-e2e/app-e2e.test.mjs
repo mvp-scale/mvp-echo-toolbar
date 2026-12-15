@@ -26,6 +26,13 @@ const require = createRequire(import.meta.url);
 const { createFakeRemote } = require('../../testkit/fake-remote.js');
 const REGISTRY = require('../../app/stt/model-registry.json');
 const ROWS = REGISTRY.models.map((m) => m.id); // the 12 registry rows
+// Rows that ship a runtime but no way to get a working model here must fail with one line and change nothing.
+const BLOCKED = REGISTRY.models.filter((m) => ['unavailable', 'retired'].includes(m.status)).map((m) => m.id);
+// The only rows whose load proof can pass on this box: Whistle through the (fake) Cactus runner.
+// Redux installs from its (fake) official archive, but its scaled files are not ONNX, so sherpa
+// refuses them: that is the clean-failure path, like Fluid Pro. GPU rows end the same way.
+const LOADS = ['local-whistle'];
+const ARCHIVE_ROWS = REGISTRY.models.filter((m) => Object.values(m.variants).some((v) => v.archive)).map((m) => m.id);
 const missing = L.prerequisites();
 const SHOTS = process.env.MVP_APPCHECK_SHOTS === '1';
 const SHOT_DIR = path.join(L.ROOT, '_review/full-scan/mockups');
@@ -75,6 +82,15 @@ function invariants(s, where) {
   assert.ok(!s.rows.some((r) => r.pending), `${where}: no row may stay pending`);
   assert.ok(!s.sel.pending, `${where}: no pending selection may remain`);
   for (const r of s.rows) assert.ok(r.status.length <= 80, `${where}: ${r.id} status is one short line (${r.status.length} chars)`);
+}
+
+/** The invariants every row click must leave behind: nothing partial, nothing off loopback. */
+async function noStrayState(app, fh, where) {
+  const left = fs.existsSync(app.modelsDir) ? fs.readdirSync(app.modelsDir).filter((n) => /^\.archive-|\.part$|\.tmp$/i.test(n)) : [];
+  assert.deepStrictEqual(left, [], `${where}: no temp folder or partial file left in the models root`);
+  assert.deepStrictEqual(await app.violations(), [], `${where}: no request may leave loopback`);
+  const off = fh.host.requests.filter((q) => !q.url.startsWith('http://127.0.0.1:'));
+  assert.deepStrictEqual(off, [], `${where}: the fake host saw only loopback URLs`);
 }
 
 /** Click a row, wait for the outcome, return what happened. */
@@ -196,22 +212,45 @@ launchSuite('app check (CPU start): real Electron app, real popup DOM', { remote
     assert.ok(overlap >= 0.8, `transcript matches the reference (word overlap ${(overlap * 100).toFixed(0)}%)`);
   });
 
-  test('click each of the 12 rows: a selection is active only after a load proof; a failure changes nothing', async () => {
-    const { app } = ctx;
+  test('click each of the 12 rows: ready rows install and load, blocked rows fail with one line and change nothing', async () => {
+    const { app, fh } = ctx;
     for (const id of ROWS) {
+      const getsBefore = fh.host.requestsFor(id).filter((q) => q.method === 'GET').length;
       const r = await clickAndSettle(app, id);
       invariants(r.snapshot, `cpu-start click ${id}`);
-      if (r.outcome === 'unchanged') {
+      if (LOADS.includes(id)) {
+        assert.strictEqual(r.outcome, 'became-active', `${id}: a ready CPU row installs, loads and becomes active (job ${r.jobPhase}: ${r.jobReason})`);
+        assert.strictEqual(r.jobPhase, 'ready', `${id}: the load proof passed`);
+      } else if (r.outcome === 'unchanged') {
         assert.strictEqual(r.after, 'local-fast', `${id}: a failed switch must leave the previous model active`);
         assert.ok(r.status.length > 0, `${id}: the row says why (one short line)`);
+      }
+      if (BLOCKED.includes(id)) {
+        assert.strictEqual(r.outcome, 'unchanged', `${id}: a blocked row changes nothing`);
+        assert.strictEqual(fh.host.requestsFor(id).filter((q) => q.method === 'GET').length, getsBefore, `${id}: a blocked row downloads nothing`);
       }
       report.matrix.push({ start: 'cpu', row: id, outcome: r.outcome, activeAfter: r.after, ms: r.ms, line: r.status, phase: r.jobPhase, reason: r.jobReason });
       if (id === 'webgpu-fluid-speech-pro') await shot(app, 'row-failed-gpu', id);
       if (id === 'local-fluid-speech-pro') await shot(app, 'row-failed-cpu', id);
       if (r.after !== 'local-fast') await clickAndSettle(app, 'local-fast');
     }
-    const became = report.matrix.filter((m) => m.start === 'cpu' && m.row !== 'local-fast' && m.outcome === 'became-active');
-    assert.strictEqual(became.length, 0, `with scaled fake files no downloaded model may become active: ${became.map((m) => m.row)}`);
+    const became = report.matrix.filter((m) => m.start === 'cpu' && m.row !== 'local-fast' && m.outcome === 'became-active').map((m) => m.row);
+    assert.deepStrictEqual(became, LOADS, 'only the rows that can pass a real load proof here become active');
+    await noStrayState(app, fh, 'after the cpu-start matrix');
+  });
+
+  test('an archive row installs from its (generated) archive over loopback: listed files only, nothing else left', async () => {
+    const { app, fh } = ctx;
+    assert.ok(ARCHIVE_ROWS.length > 0, 'the registry has at least one archive row');
+    for (const id of ARCHIVE_ROWS) {
+      const gets = fh.host.requestsFor(id).filter((q) => q.method === 'GET' && q.file === 'archive');
+      assert.ok(gets.length > 0, `${id}: the archive was fetched from the fake host (loopback), not the network`);
+      assert.ok(gets.every((q) => q.url.startsWith(`${fh.base}/archive/`)), `${id}: archive URL is the loopback one`);
+      const row = REGISTRY.models.find((m) => m.id === id);
+      const spec = Object.values(row.variants).find((v) => v.archive);
+      const have = fs.readdirSync(path.join(app.modelsDir, 'cpu', row.storeKey)).sort();
+      assert.deepStrictEqual(have, spec.files.map((f) => f.name).sort(), `${id}: exactly the listed files were extracted (the decoy member was not)`);
+    }
   });
 
   test('a downloaded model is reused: clicking it again downloads nothing', async () => {
@@ -255,6 +294,10 @@ launchSuite('app check (CPU start): real Electron app, real popup DOM', { remote
     assert.ok(!/UNCAUGHT EXCEPTION|UNHANDLED REJECTION/.test(log), 'no uncaught exception / unhandled rejection in the app log');
     assert.ok(!/nightfall|squalid|brothels/i.test(log), 'no dictated text in the app log');
   });
+
+  test('nothing left loopback: no non-loopback request was attempted by main, renderers or net.fetch', async () => {
+    await noStrayState(ctx.app, ctx.fh, 'whole cpu-start run');
+  });
 });
 
 launchSuite('app check (remote start): a saved server is the starting selection', { remoteStart: true }, (ctx) => {
@@ -267,12 +310,21 @@ launchSuite('app check (remote start): a saved server is the starting selection'
     invariants(s0, 'remote initial');
     await shot(app, 'remote-active', 'srv-a');
     for (const id of ROWS) {
+      const getsBefore = ctx.fh.host.requestsFor(id).filter((q) => q.method === 'GET').length;
       const r = await clickAndSettle(app, id);
       invariants(r.snapshot, `remote-start click ${id}`);
-      if (r.outcome === 'unchanged') assert.strictEqual(r.after, 'srv-a', `${id}: a failed switch returns to the remote server`);
+      if (LOADS.includes(id)) {
+        assert.strictEqual(r.outcome, 'became-active', `${id}: a ready CPU row installs, loads and becomes active (job ${r.jobPhase}: ${r.jobReason})`);
+        assert.strictEqual(r.jobPhase, 'ready', `${id}: the load proof passed`);
+      } else if (r.outcome === 'unchanged') assert.strictEqual(r.after, 'srv-a', `${id}: a failed switch returns to the remote server`);
+      if (BLOCKED.includes(id)) {
+        assert.strictEqual(r.outcome, 'unchanged', `${id}: a blocked row changes nothing`);
+        assert.strictEqual(ctx.fh.host.requestsFor(id).filter((q) => q.method === 'GET').length, getsBefore, `${id}: a blocked row downloads nothing`);
+      }
       report.matrix.push({ start: 'remote', row: id, outcome: r.outcome, activeAfter: r.after, ms: r.ms, line: r.status, phase: r.jobPhase, reason: r.jobReason });
       if (r.after !== 'srv-a') await clickAndSettle(app, 'srv-a');
     }
+    await noStrayState(app, ctx.fh, 'after the remote-start matrix');
   });
 
   test('the user can always switch back to the bundled model', async () => {
@@ -284,6 +336,10 @@ launchSuite('app check (remote start): a saved server is the starting selection'
       assert.strictEqual(r.success, true, `transcribe after switching back: ${r.error}`);
       assert.ok(wordOverlap(r.text) >= 0.8, 'the bundled CPU model transcribes after leaving the server');
     }
+  });
+
+  test('nothing left loopback during the remote-start run either', async () => {
+    await noStrayState(ctx.app, ctx.fh, 'whole remote-start run');
   });
 });
 
@@ -307,6 +363,7 @@ describe('app check: model list stays fast with an unresponsive configured serve
       const ms = Date.now() - t0;
       report.timings.listWithUnresponsiveServerMs = ms;
       assert.ok(ms < 500, `the list took ${ms} ms to appear behind an unresponsive server`);
+      assert.deepStrictEqual(await app.violations(), [], 'no request may leave loopback');
     } finally {
       try { fs.writeFileSync(REPORT, JSON.stringify(report, null, 2)); } catch { /* best effort */ }
       await app.quit(); await fh.close(); hang.close();
@@ -328,9 +385,30 @@ describe('app check: no usable GPU at all', { skip: missing.length ? 'prerequisi
       assert.strictEqual(r.after, 'local-fast');
       assert.ok(r.status.length > 0, `the row says why: "${r.status}"`);
       report.gpu.noGpuLine = r.status;
+      assert.deepStrictEqual(await app.violations(), [], 'no request may leave loopback');
       await shot(app, 'no-gpu', 'webgpu-parakeet-0.6b');
     } finally {
       try { fs.writeFileSync(REPORT, JSON.stringify(report, null, 2)); } catch { /* best effort */ }
+      await app.quit(); await fh.close();
+    }
+  });
+});
+
+describe('app check: the network guard really blocks and records non-loopback requests', { skip: missing.length ? 'prerequisites missing' : false, timeout: 120000 }, () => {
+  test('a fetch from main and from a renderer to a public host is refused and listed as a violation', async () => {
+    const fh = await L.startFakeHost();
+    const app = await L.launchApp({ modelBase: fh.base });
+    try {
+      await app.openPopup();
+      const main = await app.mainEval(`fetch('https://example.invalid/x').then(() => 'reached', (e) => String(e.code))`);
+      assert.strictEqual(main, 'APPCHECK_NO_NETWORK', 'main-process fetch is refused');
+      const page = await app.popup.eval(`fetch('https://example.invalid/y').then(() => 'reached', () => 'refused')`);
+      assert.strictEqual(page, 'refused', 'renderer fetch is refused');
+      await L.sleep(200);
+      const v = await app.violations();
+      assert.ok(v.some((x) => x.via === 'fetch'), `main fetch recorded: ${JSON.stringify(v)}`);
+      assert.ok(v.some((x) => x.via.startsWith('chromium:')), `renderer request recorded: ${JSON.stringify(v)}`);
+    } finally {
       await app.quit(); await fh.close();
     }
   });

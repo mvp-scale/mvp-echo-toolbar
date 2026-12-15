@@ -12,8 +12,9 @@
  * Per row: ensure model files (cache, sha256) -> load proof (1 s of silence, the
  * same as LocalSidecarAdapter.probe) -> real dictation on the reference clip ->
  * WER. One line per row, a summary, non-zero exit on any FAIL. Sidecar rows also
- * run once with the WRONG cwd (the bin folder): that must fail, or the harness
- * could not have seen the Windows bug. Dictated text is never printed or logged.
+ * run once with the WRONG cwd (the bin folder), a version-aware control: on sherpa
+ * < 2.0.4 that must fail (or the harness could not see the Windows cwd bug); on
+ * >= 2.0.4 `.data` is resolved relative to the model, so it must still load. Dictated text is never printed or logged.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,6 +23,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { cacheRoot, ensureModel } from './lib/test-models.mjs';
+import { useBundledCactusExe } from './lib/wine-cactus.mjs';
 
 const require = createRequire(import.meta.url);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -139,10 +141,46 @@ export function formatRow(r) {
   return `${r.pass ? 'PASS' : 'FAIL'} ${r.id} load=${load} rtf=${fx(r.rtf)} wer=${fx(r.wer)} words=${r.words ?? 0} reason=${r.reason}`;
 }
 
-/** Negative-control verdict: for a sidecar row the wrong cwd must make the load fail. */
-export function decideControl(row, loadResult) {
+/** First sherpa release that resolves a model's external `.data` against the model file, not the process cwd. */
+export const RELATIVE_DATA_MIN = '2.0.4';
+
+/** Version string of a sherpa-onnx-c-api.dll buffer (a NUL-delimited `x.y.z` literal), or null. */
+export function parseSherpaVersion(buf) {
+  const m = /\0(\d+\.\d+\.\d+)\0/.exec(Buffer.from(buf).toString('latin1'));
+  return m ? m[1] : null;
+}
+
+/** Version of the bundled sherpa, read from the sherpa-onnx-c-api.dll shipped beside the exe (null if unreadable). */
+export function bundledSherpaVersion(binDir) {
+  try { return parseSherpaVersion(fs.readFileSync(path.join(binDir, 'sherpa-onnx-c-api.dll'))); } catch { return null; }
+}
+
+/** -1 / 0 / 1 for dotted numeric versions. */
+export function compareVersions(a, b) {
+  const pa = String(a).split('.').map(Number); const pb = String(b).split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Negative-control verdict, aware of the bundled sherpa version.
+ *  - sherpa < 2.0.4 (or version unknown): a sidecar row with the WRONG cwd (the bin folder) must FAIL to
+ *    load, otherwise the harness could not have seen the Windows 0xc0000409 cwd bug.
+ *  - sherpa >= 2.0.4: `.data` is resolved against the model file, so the wrong cwd must NOT crash:
+ *    the load must still succeed (a failure is a regression). The app keeps cwd = model folder regardless.
+ */
+export function decideControl(row, loadResult, sherpaVersion = null) {
   const sidecar = ((row.variants?.[row.defaultVariant]?.files) || []).some((f) => f && f.sidecarOf);
   if (!sidecar) return { id: row.id, applicable: false, ok: true, text: `CONTROL ${row.id} wrong-cwd skipped (row has no external-data files)` };
+  if (sherpaVersion && compareVersions(sherpaVersion, RELATIVE_DATA_MIN) >= 0) {
+    if (loadResult.success) {
+      return { id: row.id, applicable: true, ok: true, text: `CONTROL-OK ${row.id} wrong-cwd tolerated: sherpa ${sherpaVersion} reads .data relative to the model (cwd bug class gone; the app still runs with cwd = model folder)` };
+    }
+    return { id: row.id, applicable: true, ok: false, text: `CONTROL-FAIL ${row.id} wrong-cwd load failed on sherpa ${sherpaVersion} (expected: no crash) reason=${pickReason(loadResult.error)}` };
+  }
   if (loadResult.success) {
     return { id: row.id, applicable: true, ok: false, text: `CONTROL-FAIL ${row.id} wrong-cwd load PASSED: the harness cannot see the Windows cwd bug` };
   }
@@ -237,7 +275,7 @@ async function checkRow(row, ctx) {
     const load = await run(silence, runDir);
     m.loadMs = Date.now() - t0; m.loadOk = !!load.success; m.loadReason = load.error;
     // 3. negative control: the same proof with the wrong cwd (the bin folder)
-    if (opts.control) control = decideControl(row, await run(silence, binDir));
+    if (opts.control) control = decideControl(row, await run(silence, binDir), ctx.sherpaVersion);
   } finally {
     try { fs.unlinkSync(silence); } catch { /* already gone */ }
   }
@@ -259,6 +297,7 @@ export async function main(argv = process.argv.slice(2), out = (s) => console.lo
   if (opts.error) { out(`wine-check: ${opts.error}`); return 2; }
   if (opts.help) { out('usage: npm run wine-check [-- --row <id>] [--max-wer 0.3] [--seed-dir <dir>] [--timeout-ms N] [--no-control]'); return 0; }
 
+  useBundledCactusExe(REPO);
   const registry = require('../app/stt/model-registry');
   const loaders = require('../app/stt/adapters/loaders');
   const { LocalModelManager } = require('../app/stt/local-model-manager');
@@ -276,10 +315,11 @@ export async function main(argv = process.argv.slice(2), out = (s) => console.lo
   const rows = selectRows(registry, opts.row);
   if (!rows.length) { out('wine-check: no matching CPU rows'); return 2; }
 
+  const sherpaVersion = bundledSherpaVersion(binDir);
   const manager = new LocalModelManager({ registry, modelsRoot: cache });
   const wineSpawn = makeWineSpawn({ prefix });
   const log = (s) => out(`  . ${s}`);
-  out(`wine-check: wine prefix ${prefix}; model cache ${cache}; ref clip ${audioSec.toFixed(1)}s`);
+  out(`wine-check: wine prefix ${prefix}; model cache ${cache}; ref clip ${audioSec.toFixed(1)}s; sherpa ${sherpaVersion || 'version unknown'}`);
 
   const results = []; const controls = [];
   for (const row of rows) {
@@ -289,7 +329,7 @@ export async function main(argv = process.argv.slice(2), out = (s) => console.lo
       out(formatRow(results[results.length - 1]));
       continue;
     }
-    const { m, control } = await checkRow(row, { manager, loader, wineSpawn, binDir, exe, wav, refText, audioSec, opts, log, cache });
+    const { m, control } = await checkRow(row, { manager, loader, wineSpawn, binDir, exe, wav, refText, audioSec, opts, log, cache, sherpaVersion });
     const r = decideRow(m);
     results.push(r); out(formatRow(r));
     if (control) { controls.push(control); out(control.text); }

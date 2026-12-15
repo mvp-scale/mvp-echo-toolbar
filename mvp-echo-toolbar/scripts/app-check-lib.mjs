@@ -20,6 +20,12 @@ export const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const ELECTRON = path.join(ROOT, 'node_modules/electron/dist/electron');
 const MAIN = path.join(ROOT, 'scripts/app-check-main.js');
+/** Linux stand-in for the bundled Windows Cactus runner (the real cactus.exe cannot run natively here). */
+export const FAKE_CACTUS = path.join(ROOT, 'testkit/fake-cactus.sh');
+/** Chromium switch: every host except loopback fails DNS, so no renderer or net.fetch call can leave the box. */
+const NO_NETWORK = '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1';
+/** fake-host base URL -> the scaled registry document file the app process loads. */
+const registryFiles = new Map();
 
 /** Is the headless launch possible at all (electron binary + built renderer)? */
 export function prerequisites() {
@@ -78,6 +84,11 @@ async function waitFor(fn, { timeout = 15000, every = 100, what = 'condition' } 
  * The fake model host (testkit/fake-model-host.js) behind a real loopback HTTP
  * server, so the real app's `net.fetch` downloads real (scaled-down) bytes. Sets
  * MVP_MODEL_BASE in THIS process too: the store builds its URLs from it.
+ *
+ * A model published as one archive (registry `archive` descriptor) is served as a tiny
+ * generated tar.bz2 (testkit/fake-archive.js) at `<base>/archive/<file name>`; the scaled
+ * registry the app loads carries that archive's real size and sha256, and the app's fetch
+ * seam (scripts/app-check-main.js) routes the row's official https URL there.
  */
 export async function startFakeHost() {
   const server = http.createServer();
@@ -88,9 +99,18 @@ export async function startFakeHost() {
   const { createRegistry } = require(path.join(ROOT, 'app/stt/model-registry.js'));
   const { scaleDoc, createFakeModelHost } = require(path.join(ROOT, 'testkit/fake-model-host.js'));
   const store = require(path.join(ROOT, 'app/main/model-store.js'));
+  const { scaleArchives } = require(path.join(ROOT, 'testkit/fake-archive.js'));
   const doc = scaleDoc(require(path.join(ROOT, 'app/stt/model-registry.json')));
+  const { blobs } = scaleArchives(doc);
   const registry = createRegistry(doc);
   const host = createFakeModelHost({ registry, store });
+  for (const [name, b] of blobs) {
+    host.index.set(`${base}/archive/${name}`, { rowId: b.rowId, rowIds: new Set([b.rowId]), variant: b.variant, file: 'archive', content: b.content });
+  }
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-app-check-reg-'));
+  const registryFile = path.join(workDir, 'model-registry.scaled.json');
+  fs.writeFileSync(registryFile, JSON.stringify(doc));
+  registryFiles.set(base, registryFile);
   server.on('request', async (req, res) => {
     try {
       const r = await host.fetch(`http://127.0.0.1:${port}${req.url}`, { method: req.method, headers: req.headers.range ? { Range: req.headers.range } : {} });
@@ -98,7 +118,10 @@ export async function startFakeHost() {
       res.end(Buffer.from(await r.arrayBuffer()));
     } catch (e) { res.statusCode = 500; res.end(String(e && e.message)); }
   });
-  return { host, registry, base, port, close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }) };
+  return {
+    host, registry, base, port, registryFile,
+    close: () => new Promise((r) => { server.closeAllConnections?.(); registryFiles.delete(base); fs.rmSync(workDir, { recursive: true, force: true }); server.close(r); }),
+  };
 }
 
 // ───────────────────────── launching the app ─────────────────────────
@@ -128,12 +151,13 @@ export async function launchApp({ modelBase, electronArgs = [], env = {}, binDir
   const inspect = nextPort++;
   const proc = spawn(ELECTRON, [
     '--ozone-platform=headless', '--no-sandbox', ...(gpu ? [] : ['--disable-gpu']), '--disable-dev-shm-usage',
-    `--remote-debugging-port=${cdp}`, `--inspect=${inspect}`, ...electronArgs, MAIN, ...appArgs,
+    `--remote-debugging-port=${cdp}`, `--inspect=${inspect}`, NO_NETWORK, ...electronArgs, MAIN, ...appArgs,
   ], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env, MVP_APPCHECK_OSR: '1', MVP_APPCHECK_USERDATA: userData, LOCALAPPDATA: localAppData, TMPDIR: tmp,
-      ...(modelBase ? { MVP_MODEL_BASE: modelBase, MVP_APPCHECK_SCALED: '1' } : {}),
+      MVP_CACTUS_BIN: FAKE_CACTUS,
+      ...(modelBase ? { MVP_MODEL_BASE: modelBase, MVP_APPCHECK_SCALED: '1', ...(registryFiles.has(modelBase) ? { MVP_APPCHECK_REGISTRY: registryFiles.get(modelBase) } : {}) } : {}),
       ...(binDir ? { MVP_APPCHECK_RESOURCES: binDir } : {}),
       ...env,
     },
@@ -148,6 +172,8 @@ export async function launchApp({ modelBase, electronArgs = [], env = {}, binDir
   const app = {
     dir, userData, localAppData, tmp, proc, cdpPort: cdp, logFile,
     exited: () => exited,
+    /** Non-loopback requests the app tried (net.fetch, fetch, node http(s), any Chromium session): must be []. */
+    violations: async () => JSON.parse(await app.mainEval('JSON.stringify(globalThis.__appCheck.violations())')),
     stdout: () => stdout,
     log: () => { try { return fs.readFileSync(logFile, 'utf8'); } catch { return ''; } },
     modelsDir: path.join(localAppData, 'mvp-echo-toolbar', 'models'),

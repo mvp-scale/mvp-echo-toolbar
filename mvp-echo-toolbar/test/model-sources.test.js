@@ -34,9 +34,12 @@ const V2 = shipped.list().find((r) => r.engine === 'webgpu' && r.legacyNames && 
 const clone = (o) => JSON.parse(JSON.stringify(o));
 /** A shipped experimental row as it was before its revision was pinned: no mirror, no source. */
 const noSource = (row) => ({ ...clone(row), mirror: null, upstream: { ...row.upstream, revision: null } });
-const unmirrored = (engine) => shipped.list().filter((r) => r.engine === engine && r.status === 'experimental').map(noSource);
-/** The shipped registry with every experimental row's revision unpinned (the "no source" case). */
-const noSourceRegistry = createRegistry({ models: shipped.list().map((r) => (r.status === 'experimental' ? noSource(r) : r)) });
+/** Installable rows whose files come from a pinned Hugging Face revision (no mirror, not an archive). */
+const isPinnedRow = (r) => !r.bundled && !r.mirror && !store.archiveUrlOf(r) && ['experimental', 'ready'].includes(r.status)
+  && Object.keys(r.variants).length > 0;
+const unmirrored = (engine) => shipped.list().filter((r) => r.engine === engine && isPinnedRow(r)).map(noSource);
+/** The shipped registry with every such row's revision unpinned (the "no source" case). */
+const noSourceRegistry = createRegistry({ models: shipped.list().map((r) => (isPinnedRow(r) ? noSource(r) : r)) });
 const hasNullBytes = (row) => Object.values(row.variants).some((v) => v.files.some((f) => f.bytes === null));
 /** A row whose first file has an unknown size (what an unmeasured upstream looks like). */
 function withNullBytes(row) {
@@ -81,10 +84,10 @@ function ipcFor({ root = tmp(), registry = shipped, selected, download } = {}) {
 // ── M1 ──
 
 describe('M1: a row with no source is never downloaded from the v2 release', () => {
-  test('the shipped file has experimental rows to test with, and each one is pinned to a revision (no row is source-less)', () => {
+  test('the shipped file has pinned-revision rows to test with, and each one is pinned to a revision (no row is source-less)', () => {
     assert.ok(unmirrored('webgpu').length > 0);
     assert.ok(unmirrored('local').length > 0);
-    for (const row of shipped.list().filter((r) => r.status === 'experimental')) {
+    for (const row of shipped.list().filter(isPinnedRow)) {
       assert.match(row.upstream.revision, /^[0-9a-f]{40}$/, `${row.id} revision`);
       assert.strictEqual(store.sourceFor(row).kind, 'huggingface', row.id);
       assert.ok(store.sourceFor(row).base.endsWith(`/resolve/${row.upstream.revision}`), row.id);
@@ -231,7 +234,7 @@ describe('M2: a file with bytes:null is accepted when it exists and is not empty
   // null-size behaviour is tested on shipped rows with one size blanked.
   const gpuNull = withNullBytes(shipped.list().find((r) => r.engine === 'webgpu' && r.status === 'experimental'));
   const nullVariant = Object.keys(gpuNull.variants).find((v) => gpuNull.variants[v].files.some((f) => f.bytes === null));
-  const cpuNull = withNullBytes(shipped.list().find((r) => r.engine === 'local' && r.status === 'experimental'));
+  const cpuNull = withNullBytes(shipped.list().find((r) => r.engine === 'local' && isPinnedRow(r)));
   const cpuVariant = Object.keys(cpuNull.variants)[0];
   const gpuReg = createRegistry({ models: [gpuNull] });
   const cpuReg = createRegistry({ models: [cpuNull] });

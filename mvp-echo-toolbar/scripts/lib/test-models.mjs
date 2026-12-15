@@ -26,7 +26,10 @@ export function cacheRoot(env = process.env, home = os.homedir()) {
 function appDeps() {
   const store = require('../../app/main/model-store');
   const dl = require('../../app/main/model-downloader');
+  const arch = require('../../app/main/model-archive');
   return {
+    archiveFromRow: store.archiveFromRow,
+    installFromArchive: arch.installFromArchive,
     manifestFromRow: store.manifestFromRow,
     sourceFor: store.sourceFor,
     sourceUrls: store.sourceUrls,
@@ -73,7 +76,7 @@ export function fileState(entry, statImpl = fs.statSync) {
  * @param {string} [o.seedDir]              a folder with the same upstream file names; copied only when the sha256 matches
  * @param {Function} [o.fetchImpl]          default: global fetch
  * @param {Function} [o.log]                progress lines (file names and sizes only)
- * @param {object} [o.deps]                 fakes for tests: manifestFromRow, sourceFor, sourceUrls, downloadFile, sha256File
+ * @param {object} [o.deps]                 fakes for tests: manifestFromRow, sourceFor, sourceUrls, downloadFile, sha256File, archiveFromRow, installFromArchive, extract
  * @returns {Promise<{ok: true, fetched: string[], seeded: string[], reused: string[]} | {ok: false, reason: string}>}
  */
 export async function ensureModel(row, o = {}) {
@@ -90,6 +93,24 @@ export async function ensureModel(row, o = {}) {
   const missing = plan.files.filter((f) => fileState(f) !== 'ok');
   const out = { ok: true, fetched: [], seeded: [], reused: plan.files.filter((f) => !missing.includes(f)).map((f) => f.upstream) };
   if (!missing.length) return out;
+
+  // A row published as one archive goes through the app's own archive installer (download, sha256,
+  // extract only the listed files, verify each, move into place): the same code path as a user install.
+  const archive = deps.archiveFromRow ? deps.archiveFromRow(row, variant) : null;
+  if (archive) {
+    const files = plan.files.map((f) => ({ name: f.store, upstream: f.upstream, bytes: f.bytes, sha256: f.sha256 }));
+    log(`install ${row.id} from its archive (${archive.bytes} bytes)`);
+    try {
+      await deps.installFromArchive({
+        root, row, files, archive, download: deps.downloadFile, fetchImpl, log,
+        ...(deps.extract ? { extract: deps.extract } : {}),
+      });
+    } catch (err) {
+      return { ok: false, reason: `archive install of ${row.id} failed: ${String(err && err.message).slice(0, 160)}` };
+    }
+    for (const f of plan.files) if (fileState(f) !== 'ok') return { ok: false, reason: `${f.upstream}: wrong size after the archive install` };
+    return { ok: true, fetched: plan.files.map((f) => f.upstream), seeded: [], reused: [] };
+  }
 
   const source = deps.sourceFor(row);
   if (!source || source.kind === 'none' || !source.base) {

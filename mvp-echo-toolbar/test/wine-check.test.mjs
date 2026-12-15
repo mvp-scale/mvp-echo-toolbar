@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import {
   mapArg, mapArgs, wineEnv, defaultPrefix, normalizeText, wer, wavSeconds, shortReason, pickReason,
-  decideRow, formatRow, decideControl, summarize, selectRows, parseArgs, makeWineSpawn, REF_DIR,
+  decideRow, formatRow, decideControl, parseSherpaVersion, bundledSherpaVersion, compareVersions, RELATIVE_DATA_MIN, summarize, selectRows, parseArgs, makeWineSpawn, REF_DIR,
 } from '../scripts/wine-check.mjs';
 import { cacheRoot, planFiles, fileState, ensureModel } from '../scripts/lib/test-models.mjs';
 
@@ -121,17 +121,41 @@ test('formatRow prints the one-line contract, with no transcript text', () => {
   assert.match(formatRow(decideRow({ id: 'x', setupReason: 'r', maxWer: 0.3 })), /^FAIL x load=n\/a rtf=n\/a wer=n\/a words=0 reason=r$/);
 });
 
-test('decideControl: a sidecar row must fail with the wrong cwd; a flat row is skipped', () => {
+test('decideControl (sherpa < 2.0.4 or unknown): a sidecar row must fail with the wrong cwd; a flat row is skipped', () => {
   const sidecar = registry.get('local-fluid-speech-pro');
   const flat = registry.get('local-fast');
-  assert.equal(decideControl(sidecar, { success: false, error: 'Exception during initialization' }).ok, true);
-  assert.match(decideControl(sidecar, { success: false, error: 'x' }).text, /^CONTROL-OK /);
-  const blind = decideControl(sidecar, { success: true });
-  assert.equal(blind.ok, false);
-  assert.match(blind.text, /^CONTROL-FAIL /);
-  const skipped = decideControl(flat, { success: true });
+  for (const v of [null, '1.12.23']) {
+    assert.equal(decideControl(sidecar, { success: false, error: 'Exception during initialization' }, v).ok, true);
+    assert.match(decideControl(sidecar, { success: false, error: 'x' }, v).text, /^CONTROL-OK .*failed as expected/);
+    const blind = decideControl(sidecar, { success: true }, v);
+    assert.equal(blind.ok, false);
+    assert.match(blind.text, /^CONTROL-FAIL /);
+  }
+  const skipped = decideControl(flat, { success: true }, '2.0.4');
   assert.equal(skipped.applicable, false);
   assert.equal(skipped.ok, true);
+});
+
+test('decideControl (sherpa >= 2.0.4): .data is read relative to the model, so the wrong cwd must still load', () => {
+  const sidecar = registry.get('local-fluid-speech-pro');
+  for (const v of ['2.0.4', '2.0.5', '2.1.0']) {
+    const ok = decideControl(sidecar, { success: true }, v);
+    assert.equal(ok.ok, true);
+    assert.match(ok.text, /^CONTROL-OK .*tolerated/);
+    const bad = decideControl(sidecar, { success: false, error: 'boom' }, v);
+    assert.equal(bad.ok, false);
+    assert.match(bad.text, /^CONTROL-FAIL .*expected: no crash/);
+  }
+});
+
+test('sherpa version: parsed from the c-api dll literal, compared numerically', () => {
+  assert.equal(parseSherpaVersion(Buffer.from('abc\x001.12.23\x00def')), '1.12.23');
+  assert.equal(parseSherpaVersion(Buffer.from('no version here')), null);
+  assert.equal(bundledSherpaVersion(path.join(os.tmpdir(), 'no-such-dir-for-wine-check')), null);
+  assert.equal(compareVersions('2.0.4', '2.0.4'), 0);
+  assert.equal(compareVersions('1.12.23', RELATIVE_DATA_MIN), -1);
+  assert.equal(compareVersions('2.0.10', '2.0.4'), 1);
+  assert.equal(compareVersions('2.1', '2.0.4'), 1);
 });
 
 test('summarize: non-zero exit on any FAIL, on a blind control, and on zero rows', () => {
@@ -246,4 +270,61 @@ test('planFiles / fileState use the real registry manifest: store names under cp
   assert.equal(fileState({ dest: '/nonexistent/x', bytes: 1 }), 'missing');
   assert.equal(fileState({ dest: 'x', bytes: 5 }, () => ({ size: 4 })), 'wrong-size');
   assert.equal(fileState({ dest: 'x', bytes: 5 }, () => ({ size: 5 })), 'ok');
+});
+
+// ── archive rows go through the app's archive installer ──────────────────────
+
+test('ensureModel installs an archive row through installFromArchive, then reuses the files', async () => {
+  const root = tmp();
+  try {
+    const seen = [];
+    const archive = { url: 'https://h/pack.tar.bz2', bytes: 99, sha256: sha('p'), strip: 1, root: 'top', files: ['a.bin', 'b.bin'] };
+    const deps = {
+      ...fakeDeps(),
+      archiveFromRow: () => archive,
+      sourceFor: () => { throw new Error('an archive row must not look up a file source'); },
+      downloadFile: 'the-app-downloader',
+      installFromArchive: async (o) => {
+        seen.push({ files: o.files.map((f) => [f.name, f.upstream, f.bytes, f.sha256]), archive: o.archive, download: o.download, root: o.root });
+        for (const f of o.files) {
+          fs.mkdirSync(path.dirname(path.join(o.root, f.name)), { recursive: true });
+          fs.writeFileSync(path.join(o.root, f.name), f.upstream === 'a.bin' ? A : B);
+        }
+        return { moved: o.files.map((f) => f.name) };
+      },
+    };
+    const first = await ensureModel(fakeRow, { root, deps });
+    assert.equal(first.ok, true);
+    assert.equal(seen.length, 1);
+    assert.deepEqual(seen[0].files, [
+      ['cpu/fake/a.bin', 'a.bin', A.length, sha(A)], ['cpu/fake/b.bin', 'b.bin', B.length, sha(B)],
+    ]);
+    assert.equal(seen[0].archive, archive);
+    assert.equal(seen[0].download, 'the-app-downloader');
+    const second = await ensureModel(fakeRow, { root, deps });
+    assert.deepEqual([second.ok, second.fetched], [true, []]);
+    assert.equal(seen.length, 1, 'present files are not fetched again');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('ensureModel reports a failed archive install without throwing', async () => {
+  const root = tmp();
+  try {
+    const deps = {
+      ...fakeDeps(), archiveFromRow: () => ({ url: 'https://h/p', bytes: 1, sha256: sha('p'), strip: 1, root: '', files: [] }),
+      installFromArchive: async () => { throw new Error('tar exited with code 2'); },
+    };
+    const r = await ensureModel(fakeRow, { root, deps });
+    assert.equal(r.ok, false);
+    assert.match(r.reason, /archive install of fake-row failed: tar exited with code 2/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the shipped Redux-style archive row plans its four files under cpu/<storeKey>/ with the archive file names', () => {
+  const row = registry.list().find((r) => r.variants && r.variants.int8 && r.variants.int8.archive);
+  assert.ok(row, 'a shipped row has an archive');
+  const plan = planFiles(row, 'int8', '/root');
+  assert.equal(plan.ok, true);
+  assert.deepEqual(plan.files.map((f) => f.upstream), row.variants.int8.archive.files);
+  assert.ok(plan.files.every((f) => f.dest.startsWith(path.join('/root', 'cpu', row.storeKey))));
 });

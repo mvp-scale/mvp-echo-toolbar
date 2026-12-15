@@ -748,3 +748,35 @@ describe('picker: reads what main really sends', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 });
+
+describe('evidence and blocker wording (never "experimental")', () => {
+  test('a ready row shows the real run; the line is in the log details', () => {
+    const e = view.normalizeEntry({
+      id: 'local-x', label: 'X', status: 'ready',
+      evidence: { machine: 'dev box', date: '2026-12-15', wer: 0, rtf: 1.19, loadMs: 9317 },
+      blockerSource: 'https://example.org/why',
+    });
+    assert.strictEqual(e.evidenceLine, 'tested 2026-12-15: WER 0.00, load 9.3 s, 1.19x real time (dev box)');
+    assert.strictEqual(e.blockerSource, 'https://example.org/why');
+    const lines = view.detailLogLines(e, 'selected').join('\n');
+    assert.match(lines, /evidence: tested 2026-12-15/);
+    assert.match(lines, /blocked by: https:\/\/example\.org\/why/);
+  });
+
+  test('no record, no line; a bad record, no line', () => {
+    assert.strictEqual(view.evidenceLineOf(undefined), null);
+    assert.strictEqual(view.evidenceLineOf({ wer: 'x', rtf: 1, loadMs: 2 }), null);
+    assert.strictEqual(view.normalizeEntry({ id: 'a', label: 'A' }).evidenceLine, null);
+  });
+
+  test('a blocked row shows its true short reason in red, with the full reason as the tooltip', () => {
+    const e = view.normalizeEntry({
+      id: 'local-y', label: 'Y', status: 'unavailable',
+      statusReason: 'The model runs on ONNX Runtime CPU, but its published files are not in the layout our CPU engine reads.',
+      shortReason: 'needs conversion + hosting',
+    });
+    const s = view.rowStatus(e);
+    assert.deepStrictEqual([s.text, s.tone], ['needs conversion + hosting', 'error']);
+    assert.match(s.title, /ONNX Runtime CPU/);
+  });
+});

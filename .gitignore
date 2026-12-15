@@ -85,6 +85,8 @@ sherpa-onnx-bin/
 sherpa_onnx_models/
 mvp-echo-toolbar/sherpa-onnx-bin/
 mvp-echo-toolbar/sherpa_onnx_models/
+# Cactus runner is fetched + sha-pinned by scripts/fetch-engines.mjs (engines.lock.json); LICENSE/NOTICE stay tracked
+mvp-echo-toolbar/cactus-bin/cactus.exe
 mvp-echo-toolbar/ffmpeg-essentials.zip
 mvp-echo-toolbar/ffmpeg-master-latest-win64-lgpl/
 mvp-echo-toolbar/mvp-sherpa-demo/

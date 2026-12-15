@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "note": "Pinned third-party engine binaries, fetched from their official public sources by scripts/fetch-engines.mjs (npm run fetch-engines). Nothing here is hosted by us. ffmpeg.exe and cargs.dll in sherpa-onnx-bin/ and the 110m model still come from the build-deps zip.",
+  "engines": [
+    {
+      "name": "sherpa-onnx",
+      "version": "2.0.4",
+      "platform": "win32-x64",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MD-Release.tar.bz2",
+      "sha256": "5a1ad01f99cc4ccb4dfd2078d55bd96a3b22b369e9c55d293202f5851919a84a",
+      "size": 28718737,
+      "archive": "tar.bz2",
+      "license": { "spdx": "Apache-2.0", "url": "https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.4/LICENSE", "note": "onnxruntime.dll is Microsoft ONNX Runtime, MIT" },
+      "extract": [
+        {
+          "from": "sherpa-onnx-v2.0.4-win-x64-shared-MD-Release/bin/sherpa-onnx-offline.exe",
+          "to": "sherpa-onnx-bin/MVP-Echo CPU Engine (sherpa-onnx).exe",
+          "sha256": "22925519ca8b0b6f8281a36740bfe8e5cdd24242bc854d275d8a2e9b02f38620",
+          "size": 3552768
+        },
+        {
+          "from": "sherpa-onnx-v2.0.4-win-x64-shared-MD-Release/bin/onnxruntime.dll",
+          "to": "sherpa-onnx-bin/onnxruntime.dll",
+          "sha256": "422d776ab0e3218260f7f628fcb84606aaa5c21116f720c8619a6da5e0b2e0f9",
+          "size": 17136128
+        },
+        {
+          "from": "sherpa-onnx-v2.0.4-win-x64-shared-MD-Release/bin/onnxruntime_providers_shared.dll",
+          "to": "sherpa-onnx-bin/onnxruntime_providers_shared.dll",
+          "sha256": "0190137dee4933261c065c5d030c3568a68c7aa43cad942b4726a07011738bc2",
+          "size": 10752
+        },
+        {
+          "from": "sherpa-onnx-v2.0.4-win-x64-shared-MD-Release/lib/sherpa-onnx-c-api.dll",
+          "to": "sherpa-onnx-bin/sherpa-onnx-c-api.dll",
+          "sha256": "f14df8688ed285bc9c006c3c1272eacd2e02a4840bac956517ab5d7b69ec26ba",
+          "size": 5487616
+        }
+      ]
+    },
+    {
+      "name": "cactus",
+      "version": "4.0.0",
+      "platform": "win32-x64",
+      "url": "https://huggingface.co/Cactus-Compute/cactus/resolve/d5ad8824d2f5305114f9b2eceb1e7c682b4edfc1/releases/4.0.0/windows-x86_64/cactus.exe",
+      "sha256": "3727bc70f4ad4f5dcf3719b90ec01a3a5cbf7a79da9db8424b8ea64c7c4db1b2",
+      "size": 1618944,
+      "archive": "none",
+      "license": { "spdx": "Apache-2.0", "url": "https://github.com/Cactus-Compute/cactus/blob/main/LICENSE", "note": "text kept in cactus-bin/LICENSE.txt, notice in cactus-bin/NOTICE.txt" },
+      "extract": [
+        {
+          "to": "cactus-bin/cactus.exe",
+          "sha256": "3727bc70f4ad4f5dcf3719b90ec01a3a5cbf7a79da9db8424b8ea64c7c4db1b2",
+          "size": 1618944
+        }
+      ]
+    }
+  ]
+}

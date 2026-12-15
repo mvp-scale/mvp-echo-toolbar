@@ -37,8 +37,8 @@ const ROWS = [
     ] } } },
   { id: 'local-fx-cohere', engine: 'local', loader: 'sherpa-cohere', status: 'unavailable', statusReason: 'Needs a newer sherpa.',
     storeKey: 'fxc', label: 'C', defaultVariant: 'int8', variants: { int8: { files: [] } } },
-  // Demoted-later case: status still says experimental but the loader is a stub.
-  { id: 'local-fx-cactus', engine: 'local', loader: 'cactus', status: 'experimental', statusReason: null,
+  // Demoted-later case: status still says experimental but the loader is a stub (the cactus loader is real now).
+  { id: 'local-fx-cactus', engine: 'local', loader: 'sherpa-cohere', status: 'experimental', statusReason: null,
     storeKey: 'fxk', label: 'K', defaultVariant: 'int8', variants: { int8: { files: [] } } },
 ];
 const registry = createRegistry({ models: ROWS });
@@ -141,7 +141,7 @@ describe('args builders', () => {
 });
 
 describe('stub loaders', () => {
-  for (const name of ['sherpa-cohere', 'cactus']) {
+  for (const name of ['sherpa-cohere']) {
     test(`${name}: unavailable shapes, never spawns, never throws`, async () => {
       const loader = getLoader(name);
       const calls = [];
@@ -269,7 +269,7 @@ describe('LocalSidecarAdapter through the loaders', posix, () => {
     const a = adapterWith(null, { active: 'local-fx-cactus' });
     await assert.rejects(a.transcribe('/rec.wav'), (e) => {
       assert.strictEqual(e.code, 'loader-unavailable');
-      assert.match(e.message, /^unavailable: Needs the Cactus engine/);
+      assert.match(e.message, /^unavailable: Needs a sherpa-onnx release newer/);
       return true;
     });
   });

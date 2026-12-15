@@ -24,6 +24,11 @@
  *  - Remove is refused for the selected and the bundled model, and deletes only
  *    files no other record lists.
  *
+ * A variant published as one archive (the registry's `archive` descriptor) is
+ * fetched as that archive, sha256-checked, and only its listed files are extracted
+ * (model-archive.js: temp folder, every file proven, then renamed into place); the
+ * rest of the rules are the same.
+ *
  * Everything with side effects is injected (see createInstaller), so the fault
  * cases (cancel, disk full, sha mismatch, offline, kill, remove-active) are
  * tests of this logic, not of the network.
@@ -33,9 +38,10 @@ const fs = require('fs');
 const path = require('path');
 const { downloadFile, downloadParts, sha256File } = require('./model-downloader');
 const {
-  manifestFromRow, storePath, sourceFor, sourceUrls, sizeOk, sizeOnDisk, recordedNames, throttleProgress,
+  manifestFromRow, archiveFromRow, storePath, sourceFor, sourceUrls, sizeOk, sizeOnDisk, recordedNames, throttleProgress,
 } = require('./model-store');
 const { insideRoot } = require('./model-installs');
+const { installFromArchive, extractWithTar } = require('./model-archive');
 
 const MB = 1024 * 1024;
 /** Headroom on top of the missing bytes: 10% plus a flat 200 MB. */
@@ -56,6 +62,7 @@ const CODES = Object.freeze({
   DISK_SPACE: 'DISK_SPACE',
   DISK_FULL: 'DISK_FULL',
   SHA_MISMATCH: 'SHA_MISMATCH',
+  EXTRACT_FAILED: 'EXTRACT_FAILED',
   TRANSPORT: 'TRANSPORT',
   CANCELLED: 'CANCELLED',
   BUSY: 'BUSY',
@@ -131,6 +138,7 @@ function createInstaller(deps) {
     download = downloadFile,
     downloadMulti = downloadParts,
     hashFile = sha256File,
+    extract = extractWithTar,
     sleep = defaultSleep,
     now = () => new Date(),
     nowMs = Date.now,
@@ -176,13 +184,14 @@ function createInstaller(deps) {
     if (force && isSelected(modelId, variant)) {
       return { error: { code: CODES.SELECTED, error: 'This model is selected and may be in use. Switch to another model first, then re-download it.' } };
     }
-    if (!baseOverride && files.some((f) => force || !sizeMatches(f))) {
+    const archive = archiveFromRow(row, variant);
+    if (!baseOverride && !archive && files.some((f) => force || !sizeMatches(f))) {
       const source = sourceFor(row);
       if (source.kind === 'none') {
         return { error: { code: CODES.NOT_MIRRORED, error: `${modelId} cannot be downloaded: ${source.reason}` } };
       }
     }
-    return { row, manifest, files };
+    return { row, manifest, files, archive };
   }
 
   /** Present at its recorded size; with no size recorded, present and not empty. */
@@ -201,9 +210,11 @@ function createInstaller(deps) {
   };
 
   /** Preflight. Returns null when there is room (or room cannot be measured). */
-  function preflight(files, force = false) {
-    const missing = files.filter((f) => force || !sizeMatches(f)).reduce((n, f) => n + (f.bytes || 0), 0);
+  function preflight(files, force = false, archive = null) {
+    let missing = files.filter((f) => force || !sizeMatches(f)).reduce((n, f) => n + (f.bytes || 0), 0);
     if (missing === 0) return null;
+    // An archive is downloaded next to the files it is unpacked into.
+    if (archive) missing += archive.bytes || 0;
     const needed = missing + Math.ceil(missing * PREFLIGHT_PERCENT) + PREFLIGHT_FLAT_BYTES;
     let free;
     try {
@@ -255,8 +266,19 @@ function createInstaller(deps) {
     }
   }
 
+  /** One automatic retry of `fn` on a transport error (never a bad hash, a full disk or a bad archive). */
+  async function withRetry(signal, label, fn) {
+    for (let attempt = 0; ; attempt++) {
+      try { return await fn(); } catch (error) {
+        if (isAbort(error, signal) || attempt >= 1 || !isRetryable(error) || error?.code === 'EXTRACT_FAILED') throw error;
+        log(`ModelInstaller: ${label} failed (${error.message}); retrying once`);
+        await sleep(retryDelayMs, signal);
+      }
+    }
+  }
+
   async function run(item) {
-    const { modelId, variant, key, controller, row, files, force } = item;
+    const { modelId, variant, key, controller, row, files, force, archive } = item;
     const signal = controller.signal;
     const total = files.reduce((n, f) => n + (f.bytes || 0), 0);
     const emit = throttleProgress((p) => {
@@ -273,13 +295,35 @@ function createInstaller(deps) {
       return result;
     };
 
-    const refusal = preflight(files, force);
+    const refusal = preflight(files, force, archive);
     if (refusal) return fail(refusal.code, refusal.error, { neededBytes: refusal.neededBytes, freeBytes: refusal.freeBytes });
 
     fs.mkdirSync(root, { recursive: true });
     let done = 0;
     let downloadedAll = true;
-    for (const f of files) {
+    const needArchive = Boolean(archive) && (force || !files.every(sizeMatches));
+    // Everything already here: nothing was checked now. A file with no recorded hash was not proven either.
+    if (archive && (!needArchive || !files.every((f) => f.sha256))) downloadedAll = false;
+    if (needArchive) {
+      const report = ({ loaded }) => emit({
+        file: path.posix.basename(new URL(archive.url).pathname), loaded: Math.floor(loaded * 0.95), total: archive.bytes,
+        pct: archive.bytes ? Math.min(95, Math.round((loaded / archive.bytes) * 95)) : 0,
+      });
+      try {
+        await withRetry(signal, `${modelId} archive`, () => installFromArchive({
+          root, row, files, archive, download, extract, hashFile, fetchImpl, onProgress: report, connections, signal, log,
+        }));
+      } catch (error) {
+        if (isAbort(error, signal)) return fail(CODES.CANCELLED, 'cancelled', { cancelled: true, state: 'cancelled' });
+        const code = error?.code === 'SHA_MISMATCH' ? CODES.SHA_MISMATCH
+          : error?.code === 'EXTRACT_FAILED' ? CODES.EXTRACT_FAILED
+            : (error?.code === 'ENOSPC' ? CODES.DISK_FULL : CODES.TRANSPORT);
+        return fail(code, error?.message || String(error));
+      }
+      emit({ file: 'unpacked', loaded: archive.bytes, total: archive.bytes, pct: 100 });
+      done = total;
+    }
+    for (const f of needArchive ? [] : files) {
       if (signal.aborted) return fail(CODES.CANCELLED, 'cancelled', { cancelled: true, state: 'cancelled' });
       if (!force && sizeMatches(f)) {
         done += f.bytes || 0;
@@ -307,7 +351,7 @@ function createInstaller(deps) {
 
     const previous = await installs.get(key);
     const stamp = now().toISOString();
-    const source = baseOverride ? { kind: 'mirror', base: baseOverride } : sourceFor(row);
+    const source = !archive && baseOverride ? { kind: 'mirror', base: baseOverride } : sourceFor(row);
     await installs.set(key, {
       version: row.version ?? null,
       // A file whose size the registry does not know is recorded at the size now on
