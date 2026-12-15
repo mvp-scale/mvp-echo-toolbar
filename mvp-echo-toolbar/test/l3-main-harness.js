@@ -61,8 +61,8 @@ async function loadMain({ t, cleanups, argv = [], files = {}, welcome = false })
   const tmp = path.join(root, 'tmp');
   fs.mkdirSync(userData);
   fs.mkdirSync(tmp);
-  const env = { TMPDIR: process.env.TMPDIR, LOCALAPPDATA: process.env.LOCALAPPDATA };
-  process.env.TMPDIR = tmp;
+  const env = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP, LOCALAPPDATA: process.env.LOCALAPPDATA };
+  process.env.TMPDIR = tmp; process.env.TEMP = tmp; process.env.TMP = tmp; // os.tmpdir() reads TEMP/TMP on Windows
   delete process.env.LOCALAPPDATA;
   const savedArgv = process.argv;
   process.argv = [...savedArgv, ...argv];

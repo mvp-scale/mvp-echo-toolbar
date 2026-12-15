@@ -32,8 +32,8 @@ async function loadMain({ t, files = {}, register, boot = true } = {}) {
   const userData = path.join(root, 'userData');
   const tmp = path.join(root, 'tmp');
   fs.mkdirSync(userData); fs.mkdirSync(tmp);
-  const env = { TMPDIR: process.env.TMPDIR, LOCALAPPDATA: process.env.LOCALAPPDATA };
-  process.env.TMPDIR = tmp;
+  const env = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP, LOCALAPPDATA: process.env.LOCALAPPDATA };
+  process.env.TMPDIR = tmp; process.env.TEMP = tmp; process.env.TMP = tmp; // os.tmpdir() reads TEMP/TMP on Windows
   delete process.env.LOCALAPPDATA;
   fs.writeFileSync(path.join(userData, 'welcome-config.json'), JSON.stringify({ dismissedVersion: '9.9.9' }));
   for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(userData, name), text);

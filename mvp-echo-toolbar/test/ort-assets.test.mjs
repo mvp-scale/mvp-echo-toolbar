@@ -14,7 +14,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { findOrtPackage, ortCopyPlan, copyOrtAssets, ortAlias } = await import('../vite-ort-assets.ts');
 const { ORT_ASSET_DIR, ORT_WASM_FILES, ortWasmPaths, applyOrtWasmPaths } = await import('../app/renderer/app/webgpu/ort-wasm.ts');
 
-const NESTED = path.join(ROOT, 'node_modules', 'parakeet.js', 'node_modules', 'onnxruntime-web');
+// npm may nest ORT under parakeet.js or hoist it (CI's unpinned install hoists): use whichever the code finds.
+const NESTED = findOrtPackage(ROOT).dir;
 const nestedPkg = JSON.parse(fs.readFileSync(path.join(NESTED, 'package.json'), 'utf8'));
 
 function fakeRoot(withTop, withNested) {

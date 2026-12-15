@@ -41,8 +41,8 @@ async function loadMain({ t, argv = [], gotLock = true, files = {}, register, tm
   const tmp = path.join(root, 'tmp');
   fs.mkdirSync(userData);
   fs.mkdirSync(tmp);
-  const env = { TMPDIR: process.env.TMPDIR, LOCALAPPDATA: process.env.LOCALAPPDATA };
-  process.env.TMPDIR = tmp;
+  const env = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP, LOCALAPPDATA: process.env.LOCALAPPDATA };
+  process.env.TMPDIR = tmp; process.env.TEMP = tmp; process.env.TMP = tmp; // os.tmpdir() reads TEMP/TMP on Windows
   delete process.env.LOCALAPPDATA;
   // The models directory main will use (no LOCALAPPDATA, so under userData).
   const modelsDir = path.join(userData, 'mvp-echo-toolbar', 'models');
