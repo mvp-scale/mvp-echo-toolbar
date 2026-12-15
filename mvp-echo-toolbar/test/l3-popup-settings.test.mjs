@@ -54,9 +54,9 @@ async function render(Component, { ipc = {}, api = {}, props = {} } = {}) {
 
 const urlField = (ui) => ui.input((p) => String(p.placeholder).startsWith('http'));
 const keyField = (ui) => ui.input((p) => p.type === 'password');
-/** A card's button by its label. */
-const cardButton = (ui, id, label) =>
-  ui.all((n) => n.tag === 'button' && ui.text(n) === label, ui.one((n) => n.props?.['data-model-id'] === id, id))[0];
+/** A model row (one line; the click is the whole interaction). */
+const modelRow = (ui, id) => ui.one((n) => n.props?.['data-model-id'] === id, id);
+const serverRow = (ui) => modelRow(ui, 'server-url');
 
 describe('PopupApp — hotkey banner', () => {
   test('an unregistered hotkey is said, asked again on focus, and the listener is removed', async (t) => {
@@ -120,7 +120,7 @@ describe('SettingsPanel — endpoint', () => {
         'cloud:configure': () => ({ success: false, error: 'Not a web address' }),
       },
     });
-    await ui.click(ui.button('Set server address'));
+    await ui.click(serverRow(ui));
     await ui.type(urlField(ui), 'ftp://x');
     await advance(t, 700);
     assert.deepStrictEqual(page.asked('cloud:configure'), [[{ endpointUrl: 'ftp://x', apiKey: '' }]]);
@@ -140,7 +140,7 @@ describe('SettingsPanel — endpoint', () => {
       },
     });
     await advance(t, 120_000); // the wait expires; the panel carries on
-    await ui.click(ui.button('Set server address'));
+    await ui.click(serverRow(ui));
     await ui.type(urlField(ui), 'http://typed');
     await advance(t, 700);
     assert.deepStrictEqual(page.asked('cloud:configure'), [], 'an unloaded key must not be saved as blank');
@@ -161,19 +161,21 @@ describe('SettingsPanel — endpoint', () => {
         'cloud:configure': () => ({ success: false, error: 'Not a web address' }),
       },
     });
-    await ui.click(ui.button('Set server address'));
+    await ui.click(serverRow(ui));
     await ui.click(ui.button('Test Connection'));
     assert.deepStrictEqual(page.asked('cloud:test-connection'), []);
     assert.match(ui.text(), /Not a web address/);
   });
 
-  test('a model switch main never answers says so on the card', async (t) => {
+  test('a model switch main never answers says so on the row', async (t) => {
     clock(t);
     const { ui } = await render(SettingsPanel, { ipc: { 'engine:switch-model': never } });
-    const clicked = ui.click(cardButton(ui, 'hosted-fixture', 'Use'));
+    const clicked = ui.click(modelRow(ui, 'hosted-fixture'));
     await advance(t, 180_000);
     await clicked;
-    assert.ok(ui.text().includes(NO_REPLY_MESSAGE), ui.text());
+    // The row shows a short red phrase; the full message is its title.
+    const said = ui.all((n) => n.tag === 'span' && n.props.title === NO_REPLY_MESSAGE, modelRow(ui, 'hosted-fixture'));
+    assert.strictEqual(said.length, 1, ui.text());
   });
 });
 
@@ -182,103 +184,65 @@ describe('SettingsPanel — GPU status and failed loads', () => {
     clock(t);
     const silent = await render(SettingsPanel, { ipc: { 'webgpu:check-availability': never } });
     await advance(t, 60_000);
-    assert.doesNotMatch(silent.ui.text(), /WebGPU:/);
+    assert.doesNotMatch(silent.ui.text(), /not available/i);
     silent.ui.unmount();
 
     const failed = await render(SettingsPanel, {
       ipc: { 'webgpu:check-availability': () => { throw new Error('boom'); } },
     });
-    assert.match(failed.ui.text(), /WebGPU: Not available/);
+    assert.match(failed.ui.text(), /GPU \(WebGPU\) · not available/);
   });
 
-  test('a failed load says so on the card, nothing polls, and the card still takes a click', async (t) => {
+  test('a failed load says so on the row, nothing polls, and the row still takes a click', async (t) => {
     clock(t);
     const { ui, page } = await render(SettingsPanel, {
-      ipc: { 'engine:switch-model': () => ({ success: true }), 'webgpu:model-status': () => ({ downloaded: false }) },
+      ipc: { 'engine:switch-model': () => ({ success: true }) },
     });
-    await ui.click(cardButton(ui, GPU_ID, 'Use'));
+    await ui.click(modelRow(ui, GPU_ID));
     await advance(t, 2000);
-    assert.deepStrictEqual(page.asked('webgpu:model-status'), [], 'no 2 s poll waits on the download any more');
 
     await ui.update({ engineState: { engine: 'webgpu', modelId: GPU_ID, status: 'failed' } });
     await advance(t, 2000);
-    assert.match(ui.text(), /Failed to load/);
-    await ui.click(cardButton(ui, GPU_ID, 'Retry'));
+    assert.match(ui.text(), /failed to load/);
+    await ui.click(modelRow(ui, GPU_ID));
     assert.strictEqual(page.asked('engine:switch-model').length, 2);
-    assert.deepStrictEqual(page.asked('webgpu:model-status'), []);
   });
 });
 
-describe('SettingsPanel — sounds (UX-12)', () => {
-  const MUTE = 'Mute done & countdown';
-  const pressed = (ui) => ui.all((n) => n.tag === 'button' && n.props['aria-pressed'] === true).map((n) => ui.text(n));
+describe('SettingsPanel — no volume control', () => {
+  const MIC_SAVE = (ui) => ui.all((n) => n.tag === 'button' && /^Release after each/.test(ui.text(n)))[0];
 
-  test('full volume is shown by default', async (t) => {
-    clock(t);
-    const { ui } = await render(SettingsPanel, { ipc: { 'app-config:get': () => ({}) } });
-    assert.deepStrictEqual(pressed(ui), ['100%']);
-  });
-
-  for (const [saved, shown] of [
-    [{ soundVolume: 50, soundMuted: false }, ['50%']],
-    [{ soundVolume: 50, soundMuted: true }, [MUTE]],
-  ]) {
-    test(`the saved setting ${JSON.stringify(saved)} is shown`, async (t) => {
-      clock(t);
-      const { ui } = await render(SettingsPanel, { ipc: { 'app-config:get': () => saved } });
-      assert.deepStrictEqual(pressed(ui), shown);
-    });
-  }
-
-  test('mute and volume are each saved with one write', async (t) => {
+  test('there is no volume or mute control, whatever an old config saved', async (t) => {
     clock(t);
     const { ui, page } = await render(SettingsPanel, {
-      ipc: { 'app-config:get': () => ({}), 'app-config:set': () => ({ success: true }) },
+      ipc: { 'app-config:get': () => ({ soundVolume: 25, soundMuted: true, micIdleReleaseMs: 60000 }) },
     });
-    await ui.click(ui.button(MUTE));
-    assert.deepStrictEqual(pressed(ui), [MUTE]);
-    await ui.click(ui.button('25%'));
-    assert.deepStrictEqual(pressed(ui), ['25%']);
-    assert.deepStrictEqual(page.asked('app-config:set'), [
-      [{ soundMuted: true }],
-      [{ soundVolume: 25, soundMuted: false }],
-    ]);
+    assert.doesNotMatch(ui.text(), /Sound volume|Mute|volume/i);
+    assert.strictEqual(ui.all((n) => n.props?.['aria-pressed'] !== undefined).length, 0);
+    assert.deepStrictEqual(page.asked('app-config:set'), [], 'an old value is never written back');
   });
 
-  test('the control says what Mute and volume each affect', async (t) => {
+  test('a refused microphone save is said, and the next good one clears it', async (t) => {
     clock(t);
-    const { ui } = await render(SettingsPanel, { ipc: { 'app-config:get': () => ({}) } });
-    assert.ok(ui.button(MUTE));
-    assert.ok(ui.text().includes(
-      'Volume applies to every sound. Mute silences only the done sound and the countdown warning '
-      + '(the popup still counts down). The start chirp and problem sounds still play at your last volume.'), ui.text());
+    let answer = { success: false, error: 'The settings file cannot be read right now; try again' };
+    const { ui } = await render(SettingsPanel, {
+      ipc: { 'app-config:get': () => ({}), 'app-config:set': () => answer },
+    });
+    await ui.click(MIC_SAVE(ui));
+    await settle();
+    assert.match(ui.text(), /Not saved\. The settings file cannot be read/);
+    answer = { success: true };
+    await ui.click(MIC_SAVE(ui));
+    await settle();
+    assert.doesNotMatch(ui.text(), /Not saved/);
   });
 
-  const SOUND_SAVE = (ui) => ui.button(MUTE);
-  const MIC_SAVE = (ui) => ui.all((n) => n.tag === 'button' && /^Release after each/.test(ui.text(n)))[0];
-  for (const [what, pick] of [['sound', SOUND_SAVE], ['microphone', MIC_SAVE]]) {
-    test(`a refused ${what} save is said, and the next good one clears it`, async (t) => {
-      clock(t);
-      let answer = { success: false, error: 'The settings file cannot be read right now; try again' };
-      const { ui } = await render(SettingsPanel, {
-        ipc: { 'app-config:get': () => ({}), 'app-config:set': () => answer },
-      });
-      await ui.click(pick(ui));
-      await settle();
-      assert.match(ui.text(), /Not saved\. The settings file cannot be read/);
-      answer = { success: true };
-      await ui.click(pick(ui));
-      await settle();
-      assert.doesNotMatch(ui.text(), /Not saved/);
-    });
-  }
-
-  test('a save that gets no reply is not shown as saved', async (t) => {
+  test('a microphone save that gets no reply is not shown as saved', async (t) => {
     clock(t);
     const { ui } = await render(SettingsPanel, {
       ipc: { 'app-config:get': () => ({}), 'app-config:set': never },
     });
-    await ui.click(ui.button(MUTE));
+    await ui.click(MIC_SAVE(ui));
     await advance(t, 30_000);
     assert.match(ui.text(), /Not saved\. No reply from the app/);
   });

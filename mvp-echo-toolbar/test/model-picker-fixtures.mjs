@@ -1,5 +1,5 @@
 /**
- * Shared by the picker tests: a catalog row, and a fake `window.electron.model`
+ * Shared by the picker tests (the one-line-per-model picker): a catalog row, and a fake `window.electron.model`
  * whose every call is recorded and whose slow calls the test can finish by hand.
  * Not a test file (the glob only runs *.test.mjs).
  */
@@ -9,6 +9,9 @@ export function row(id, over = {}) {
   return {
     id,
     label: `Model ${id}`,
+    short: null,
+    details: null,
+    loaderAvailable: true,
     publisher: 'Acme Labs',
     languages: ['en'],
     group: 'cpu',
@@ -34,7 +37,7 @@ export function deferred() {
 
 /**
  * @param entries  the catalog; mutate it (or `bridge.entries`) to change what the next catalog() says
- * @param handlers per-method overrides: install, cancel, remove, verify
+ * @param handlers per-method overrides: install, cancel, remove
  */
 export function fakeModelBridge(entries, handlers = {}) {
   const changed = [];
@@ -50,7 +53,6 @@ export function fakeModelBridge(entries, handlers = {}) {
     install: async (...a) => { bridge.calls.push(['install', ...a]); return handlers.install ? handlers.install(...a) : { success: true, data: { state: 'installed' } }; },
     cancel: async (...a) => { bridge.calls.push(['cancel', ...a]); return handlers.cancel ? handlers.cancel(...a) : { success: true }; },
     remove: async (...a) => { bridge.calls.push(['remove', ...a]); return handlers.remove ? handlers.remove(...a) : { success: true, data: { freedBytes: 220 * MB } }; },
-    verify: async (...a) => { bridge.calls.push(['verify', ...a]); return handlers.verify ? handlers.verify(...a) : { success: true, data: { ok: true, damaged: [] } }; },
     onCatalogChanged: (cb) => { changed.push(cb); return () => { changed.splice(changed.indexOf(cb), 1); }; },
     onInstallProgress: (cb) => { progress.push(cb); return () => { progress.splice(progress.indexOf(cb), 1); }; },
     listenerCount: () => changed.length + progress.length,

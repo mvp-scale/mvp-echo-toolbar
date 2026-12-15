@@ -50,13 +50,25 @@ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = (v) => typeof v === 'string' && v.length > 0;
 /** A name that stays one path segment: no separators, no "..", no NUL. */
 const isSafeName = (v) => isStr(v) && !/[\\/\0]/.test(v) && v !== '..' && v !== '.';
+/**
+ * An upstream file path: one or more `/`-separated plain segments (a file in a
+ * subfolder of the repo). Every segment must itself be a safe name, so `..`, empty
+ * segments, backslashes and NUL are still refused.
+ */
+const isSafePath = (v) => isStr(v) && v.split('/').every(isSafeName);
 
-/** Relative path of a stored file under the models root. null for bundled rows. */
+/**
+ * Relative path of a stored file under the models root. null for bundled rows.
+ * A CPU model keeps an upstream subfolder (its graphs name their weight files
+ * relative to themselves); a GPU model is served flat, so a subfolder is folded
+ * into the name with `__`.
+ */
 function storeRelative(row, file) {
   if (row.bundled) return null;
   const name = typeof file === 'string' ? file : file.name;
-  if (row.engine === 'local') return path.join('cpu', row.storeKey, name);
-  return row.storeKey ? `${row.storeKey}__${name}` : name;
+  if (row.engine === 'local') return path.join('cpu', row.storeKey, ...name.split('/'));
+  const flat = name.split('/').join('__');
+  return row.storeKey ? `${row.storeKey}__${flat}` : flat;
 }
 
 /**
@@ -96,7 +108,10 @@ function validate(doc) {
     if (['unavailable', 'experimental'].includes(row.status) && !isStr(row.statusReason)) {
       err(`${at}: ${row.status} rows need a statusReason`);
     }
-    for (const f of ['label', 'publisher', 'version']) if (!isStr(row[f])) err(`${at}: ${f} missing`);
+    if (row.shortReason !== undefined && row.shortReason !== null) {
+      if (!isStr(row.shortReason) || row.shortReason.length > 30) err(`${at}: shortReason must be text of at most 30 characters`);
+    }
+    for (const f of ['label', 'short', 'publisher', 'version']) if (!isStr(row[f])) err(`${at}: ${f} missing`);
     if (!Array.isArray(row.languages) || !row.languages.length) err(`${at}: languages missing`);
     if (!isObj(row.requires)) err(`${at}: requires missing`);
 
@@ -126,12 +141,13 @@ function validate(doc) {
       const files = row.variants[vName]?.files;
       if (!Array.isArray(files) || !files.length) { err(`${at}/${vName}: files missing`); continue; }
       const names = new Set();
+      const rels = new Set();
       for (const file of files) {
         const fat = `${at}/${vName}/${file?.name}`;
         if (!isObj(file) || !isStr(file.name)) { err(`${at}/${vName}: file without a name`); continue; }
         if (names.has(file.name)) err(`${fat}: duplicate file name in variant`);
         names.add(file.name);
-        if (!isSafeName(file.name)) err(`${fat}: file name must be one plain path segment (no separators or "..")`);
+        if (!isSafePath(file.name)) err(`${fat}: file name must be plain path segments (no "..", empty segment, backslash or NUL)`);
         if (!isStr(file.key) && !isStr(file.arg) && !isStr(file.sidecarOf)) err(`${fat}: needs key, arg or sidecarOf`);
         if (file.bytes === null) {
           if (!isStr(file.note)) err(`${fat}: null bytes needs a note`);
@@ -141,7 +157,9 @@ function validate(doc) {
         if (file.parts !== undefined && (!Array.isArray(file.parts) || !file.parts.every(isStr))) err(`${fat}: parts must be a string array`);
         else if (Array.isArray(file.parts) && !file.parts.every(isSafeName)) err(`${fat}: a part name must be one plain path segment`);
         // Two variants of one row may share a file name (same file); two rows may not.
-        const rel = storeRelative({ ...row, bundled: false }, file);
+        const rel = isSafePath(file.name) ? storeRelative({ ...row, bundled: false }, file) : null;
+        if (rel !== null && rels.has(rel)) err(`${fat}: two files of one variant would be stored as ${rel}`);
+        if (rel !== null) rels.add(rel);
         if (!row.bundled && rel !== null) {
           const owner = stored.get(rel);
           if (owner && owner !== row.id) err(`${fat}: store name ${rel} also used by ${owner}`);
@@ -228,6 +246,7 @@ module.exports = {
   LOADERS,
   PREFIX,
   STATUSES,
+  isSafePath,
   /** Result of validating the shipped file at load time; the test suite requires `ok`. */
   validation: shipped,
 };

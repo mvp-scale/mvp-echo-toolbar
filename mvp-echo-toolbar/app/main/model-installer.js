@@ -17,6 +17,10 @@
  *    Only a `.part` is removed, and only the downloader's own abort/failure path
  *    does that (this module sweeps again on cancel as a belt).
  *  - The record is written once, after every file, and only then.
+ *  - `force` (the Re-download action) fetches every file again, each to its own
+ *    temporary name (checked, then renamed over the old one). The working file is
+ *    never deleted first, so a failed or cancelled re-download leaves the model
+ *    exactly as it was.
  *  - Remove is refused for the selected and the bundled model, and deletes only
  *    files no other record lists.
  *
@@ -39,6 +43,9 @@ const PREFLIGHT_PERCENT = 0.1;
 const PREFLIGHT_FLAT_BYTES = 200 * MB;
 /** Pause before a file's one automatic retry. */
 const RETRY_DELAY_MS = 1500;
+
+/** Temporary name a re-downloaded file gets before it is renamed over the working one. */
+const REDOWNLOAD_SUFFIX = '.redl';
 
 /** Error codes the installer reports (also `code` on every failed result). */
 const CODES = Object.freeze({
@@ -147,7 +154,7 @@ function createInstaller(deps) {
   };
 
   /** Resolve a request to everything an install needs, or a structured refusal. */
-  function prepare(modelId, variant) {
+  function prepare(modelId, variant, force = false) {
     const row = registry.get(modelId);
     if (!row) return { error: { code: CODES.UNKNOWN_MODEL, error: `unknown model: ${modelId}` } };
     const facts = rowFacts(row);
@@ -166,7 +173,10 @@ function createInstaller(deps) {
     if (!files) return { error: { code: CODES.UNKNOWN_VARIANT, error: `${modelId} has no variant ${variant}` } };
     // A row with no download source cannot be fetched (never the v2 release). Only
     // refused when something is actually missing: a complete one has nothing to fetch.
-    if (!baseOverride && files.some((f) => !sizeMatches(f))) {
+    if (force && isSelected(modelId, variant)) {
+      return { error: { code: CODES.SELECTED, error: 'This model is selected and may be in use. Switch to another model first, then re-download it.' } };
+    }
+    if (!baseOverride && files.some((f) => force || !sizeMatches(f))) {
       const source = sourceFor(row);
       if (source.kind === 'none') {
         return { error: { code: CODES.NOT_MIRRORED, error: `${modelId} cannot be downloaded: ${source.reason}` } };
@@ -184,12 +194,15 @@ function createInstaller(deps) {
   const sweepParts = (files) => {
     for (const f of files) {
       try { fs.rmSync(`${storePath(root, f.name)}.part`, { force: true }); } catch { /* best effort */ }
+      // Only a re-download's own temporary file: never the model's working file.
+      try { fs.rmSync(`${storePath(root, f.name)}${REDOWNLOAD_SUFFIX}`, { force: true }); } catch { /* best effort */ }
+      try { fs.rmSync(`${storePath(root, f.name)}${REDOWNLOAD_SUFFIX}.part`, { force: true }); } catch { /* best effort */ }
     }
   };
 
   /** Preflight. Returns null when there is room (or room cannot be measured). */
-  function preflight(files) {
-    const missing = files.filter((f) => !sizeMatches(f)).reduce((n, f) => n + (f.bytes || 0), 0);
+  function preflight(files, force = false) {
+    const missing = files.filter((f) => force || !sizeMatches(f)).reduce((n, f) => n + (f.bytes || 0), 0);
     if (missing === 0) return null;
     const needed = missing + Math.ceil(missing * PREFLIGHT_PERCENT) + PREFLIGHT_FLAT_BYTES;
     let free;
@@ -216,9 +229,13 @@ function createInstaller(deps) {
 
   /** One file, with its single automatic retry. */
   async function fetchFile(ctx, f, report) {
-    const { row, signal } = ctx;
+    const { row, signal, force } = ctx;
     const source = baseOverride ? { kind: 'mirror', base: baseOverride } : sourceFor(row);
-    const dest = storePath(root, f.name);
+    const final = storePath(root, f.name);
+    // A re-download lands beside the working file and replaces it by rename; the
+    // downloader would otherwise treat the right-sized working file as "already here".
+    const dest = force ? `${final}${REDOWNLOAD_SUFFIX}` : final;
+    if (force) fs.rmSync(dest, { force: true }); // our own leftover temp, never the model
     const common = {
       fetchImpl, onProgress: report, expectedBytes: f.bytes, connections, sha256: f.sha256 || null, signal,
     };
@@ -227,6 +244,7 @@ function createInstaller(deps) {
         const where = sourceUrls(row, f, source);
         if (where.parts) await downloadMulti(where.parts, dest, common);
         else await download(where.url, dest, common);
+        if (force) fs.renameSync(dest, final);
         return;
       } catch (error) {
         if (isAbort(error, signal)) throw error;
@@ -238,7 +256,7 @@ function createInstaller(deps) {
   }
 
   async function run(item) {
-    const { modelId, variant, key, controller, row, files } = item;
+    const { modelId, variant, key, controller, row, files, force } = item;
     const signal = controller.signal;
     const total = files.reduce((n, f) => n + (f.bytes || 0), 0);
     const emit = throttleProgress((p) => {
@@ -248,13 +266,14 @@ function createInstaller(deps) {
       const completed = files.filter(sizeMatches).length;
       const result = {
         success: false, modelId, variant, code, error,
-        state: completed > 0 && code !== CODES.DISK_SPACE ? 'partial' : 'failed',
+        // A failed re-download leaves a complete model, not a partial one.
+        state: !force && completed > 0 && code !== CODES.DISK_SPACE ? 'partial' : 'failed',
         completed, total: files.length, ...extra,
       };
       return result;
     };
 
-    const refusal = preflight(files);
+    const refusal = preflight(files, force);
     if (refusal) return fail(refusal.code, refusal.error, { neededBytes: refusal.neededBytes, freeBytes: refusal.freeBytes });
 
     fs.mkdirSync(root, { recursive: true });
@@ -262,7 +281,7 @@ function createInstaller(deps) {
     let downloadedAll = true;
     for (const f of files) {
       if (signal.aborted) return fail(CODES.CANCELLED, 'cancelled', { cancelled: true, state: 'cancelled' });
-      if (sizeMatches(f)) {
+      if (!force && sizeMatches(f)) {
         done += f.bytes || 0;
         downloadedAll = false; // present before this run: its hash was not checked now
         continue;
@@ -272,7 +291,7 @@ function createInstaller(deps) {
       });
       if (!f.sha256) downloadedAll = false;
       try {
-        await fetchFile({ row, signal }, f, report);
+        await fetchFile({ row, signal, force }, f, report);
       } catch (error) {
         if (isAbort(error, signal)) {
           sweepParts(files);
@@ -325,20 +344,23 @@ function createInstaller(deps) {
 
   /**
    * Install (or repair: only the files that fail their size check are fetched).
+   * With `{force: true}` every file is fetched again (Re-download), never deleting
+   * the working file first.
    * Resolves with `{success, state, ...}` when it finishes; never rejects.
    */
-  function install(modelId, variant) {
+  function install(modelId, variant, opts = {}) {
+    const force = Boolean(opts && opts.force);
     const key = keyOf(modelId, variant);
     if (active?.key === key) return active.promise;
     const waiting = queue.find((q) => q.key === key);
     if (waiting) return waiting.promise;
 
-    const prepared = prepare(modelId, variant);
+    const prepared = prepare(modelId, variant, force);
     if (prepared.error) {
       return Promise.resolve({ success: false, modelId, variant, state: 'failed', ...prepared.error });
     }
     const item = {
-      key, modelId, variant, ...prepared, controller: new AbortController(), resolve: null, promise: null,
+      key, modelId, variant, force, ...prepared, controller: new AbortController(), resolve: null, promise: null,
     };
     item.promise = new Promise((resolve) => { item.resolve = resolve; });
     settled.delete(key);
@@ -536,5 +558,5 @@ function installsFor(modelsRoot, mod = require('./model-installs')) {
 }
 
 module.exports = {
-  createInstaller, installsFor, CODES, PREFLIGHT_PERCENT, PREFLIGHT_FLAT_BYTES, RETRY_DELAY_MS, formatBytes,
+  createInstaller, installsFor, CODES, REDOWNLOAD_SUFFIX, PREFLIGHT_PERCENT, PREFLIGHT_FLAT_BYTES, RETRY_DELAY_MS, formatBytes,
 };

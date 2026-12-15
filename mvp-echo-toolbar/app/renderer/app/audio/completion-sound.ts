@@ -1,11 +1,8 @@
-import { cueOutput, optionalCuesOff } from './sound-volume';
-
 /**
  * Soft completion sound - gentle synthesized chime
  * Plays when transcription is complete and copied to clipboard
  */
 export const playCompletionSound = () => {
-  if (optionalCuesOff()) return false;
   try {
     const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
 
@@ -13,7 +10,7 @@ export const playCompletionSound = () => {
     const gainNode = audioContext.createGain();
 
     oscillator.connect(gainNode);
-    gainNode.connect(cueOutput(audioContext, true));
+    gainNode.connect(audioContext.destination);
 
     // Soft sine wave at A5 (880 Hz)
     oscillator.type = 'sine';

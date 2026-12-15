@@ -248,23 +248,23 @@ export default function PopupApp() {
         </div>
       )}
 
-      {/* Scrollable content area — countdown replaces transcription when active */}
+      {/* Scrollable body (title and status bar stay pinned). The countdown or live text replaces it; with Settings open the model list is the body. */}
       <div className="flex-1 overflow-y-auto min-h-0">
         {countdown?.active ? (
           <CountdownDisplay remaining={countdown.remaining} />
         ) : livePartial?.active ? (
           <LiveTranscript partial={livePartial} />
         ) : (
-          <>
+          showSettings ? (
+            // The model list is the body at this size; the transcript is back when Settings closes.
+            <SettingsPanel engineState={engineState} />
+          ) : (
             <TranscriptionDisplay
               text={transcription.text}
               processingTime={transcription.processingTime}
               onCopy={handleCopy}
             />
-
-            {/* Collapsible settings */}
-            {showSettings && <SettingsPanel engineState={engineState} />}
-          </>
+          )
         )}
       </div>
 

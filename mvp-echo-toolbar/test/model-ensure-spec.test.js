@@ -119,13 +119,12 @@ describe('model:ensure failures carry a code', () => {
     assert.ok(h.fetches.length > 0, 'the fetch stub was the only way out');
   });
 
-  test('a verified-damaged model whose repair fails: damaged', async () => {
+  test('a damaged model (marked by the launch check) whose repair fails: damaged', async () => {
     const h = harness();
     h.m.adopt();
     const victim = shipped.filesFor(v2.id, 'fp16')[0];
     fs.truncateSync(path.join(h.root, victim.store), Math.max(1, victim.bytes - 1));
-    const v = await h.m.verify(v2.id, 'fp16', { wait: true });
-    assert.strictEqual(v.success, true);
+    assert.strictEqual(h.m.launchCheck().ok, false, 'the launch check marks it damaged');
     const r = await h.m.ensure('fp16', v2.id);
     assert.strictEqual(r.success, false);
     assert.strictEqual(r.code, 'damaged');

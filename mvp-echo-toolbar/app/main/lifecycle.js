@@ -40,8 +40,6 @@ const APP_CONFIG_RULES = {
   liveShortcut: (v) => typeof v === 'string' && v.trim() !== '',
   micReadinessMode: (v) => v === 'keep-ready' || v === 'release-each',
   micIdleReleaseMs: (v) => Number.isFinite(v) && v > 0,
-  soundVolume: (v) => Number.isFinite(v) && v >= 0 && v <= 100,
-  soundMuted: (v) => typeof v === 'boolean',
 };
 
 /** @returns {string[]} the known keys in `config` whose values are unusable. */
@@ -50,9 +48,13 @@ function invalidConfigKeys(config) {
     .filter((key) => Object.hasOwn(config, key) && !APP_CONFIG_RULES[key](config[key]));
 }
 
-/** Merge over the defaults, dropping unusable values. */
+/** Keys of the removed volume/mute control: never read, dropped from a loaded config. */
+const LEGACY_SOUND_KEYS = ['soundVolume', 'soundMuted'];
+
+/** Merge over the defaults, dropping unusable values and the retired sound keys. */
 function sanitizeAppConfig(parsed, defaults) {
   const config = { ...defaults, ...parsed };
+  for (const key of LEGACY_SOUND_KEYS) delete config[key];
   const invalid = invalidConfigKeys(config);
   for (const key of invalid) config[key] = defaults[key];
   return { config, invalid };

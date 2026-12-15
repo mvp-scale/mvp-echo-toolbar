@@ -942,9 +942,9 @@ describe('WP4 - the model channels through the real main', () => {
     }
   };
 
-  test('the five model channels and model:ensure are registered, and the catalog answers {success, data}', async (t) => {
+  test('the four model channels and model:ensure are registered, and the catalog answers {success, data}', async (t) => {
     const h = await loadMain({ t });
-    for (const c of ['model:catalog', 'model:install', 'model:cancel', 'model:remove', 'model:verify', 'model:ensure']) {
+    for (const c of ['model:catalog', 'model:install', 'model:cancel', 'model:remove', 'model:ensure']) {
       assert.ok(h.handlers.has(c), c);
     }
     const r = await h.invoke('model:catalog');

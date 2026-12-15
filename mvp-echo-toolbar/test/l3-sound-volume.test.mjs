@@ -1,5 +1,7 @@
 /**
- * UX-12 — sound volume and mute, as the REAL cue modules build their audio graph.
+ * The cues, as the REAL cue modules build their audio graph. The volume/mute control
+ * is gone: every cue plays, straight to the speakers, at its fixed level, whatever an
+ * old config or an old push says.
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
@@ -36,16 +38,15 @@ class FakeAudioContext {
   close() {}
 }
 
-/** The page as the preload leaves it: set BEFORE the modules load. */
-let push = null;
-let answerConfig;
+/** The page as the preload leaves it, with an OLD saved mute at zero volume waiting to be read. */
+const subscribed = [];
 const asked = [];
 globalThis.window = {
   AudioContext: FakeAudioContext,
-  electronAPI: { onSoundSettings: (fn) => { push = fn; return () => {}; } },
+  electronAPI: { onSoundSettings: (fn) => { subscribed.push(fn); return () => {}; } },
   electron: {
     ipcRenderer: {
-      invoke: (channel) => { asked.push(channel); return new Promise((r) => { answerConfig = r; }); },
+      invoke: (channel) => { asked.push(channel); return Promise.resolve({ soundVolume: 0, soundMuted: true }); },
     },
   },
 };
@@ -77,12 +78,7 @@ function play(fn) {
 const toSpeakers = (ctx) => ctx.nodes.filter((n) => n.to.includes(ctx.destination));
 const settle = () => new Promise((r) => setImmediate(r));
 
-/** Timing and shape of a cue: everything except how loud the master is. */
-const shape = (ctx) => JSON.stringify(ctx.events);
-
-let todays = {};
-
-/** [level, time] of every gain step, as the app sounded before volume existed. */
+/** [level, time] of every gain step: the cues as they have always sounded. */
 const ORIGINAL_LEVELS = {
   start: [[0.0001, 0], [0.07, 0.012], [0.02, 0.085], [0.07, 0.092], [0.0001, 0.2]],
   done: [[0.08, 0], [0.001, 0.5]],
@@ -92,116 +88,32 @@ const ORIGINAL_LEVELS = {
 };
 const levels = (ctx) => ctx.events.filter(([n]) => n === 'gain').map(([, , v, t]) => [v, t]);
 
-describe('UX-12 — sound volume and mute', () => {
-  test('before anything is known, every cue is wired as it always was', () => {
+describe('cues: no volume or mute control', () => {
+  test('every cue plays, wired straight to the speakers, at its original levels and times', async () => {
+    await settle();
     for (const [name, fn] of Object.entries(CUES)) {
       const [ctx] = play(fn);
       assert.ok(ctx, `${name} plays`);
       const out = toSpeakers(ctx);
       assert.ok(out.length > 0, name);
-      // No master node: nothing that reaches the speakers is fed by another gain.
       const fedByGain = ctx.nodes.some((n) => n.kind === 'gain' && n.to.some((t) => out.includes(t)));
-      assert.strictEqual(fedByGain, false, `${name} has no extra gain stage by default`);
-      assert.deepStrictEqual(levels(ctx), ORIGINAL_LEVELS[name], `${name}: today's levels and times`);
-      todays[name] = { shape: shape(ctx), nodes: ctx.nodes.length };
+      assert.strictEqual(fedByGain, false, `${name} has no master gain stage`);
+      assert.deepStrictEqual(levels(ctx), ORIGINAL_LEVELS[name], `${name}: levels and times`);
     }
   });
 
-  test('the saved setting is asked for once, as the page loads', () => {
-    assert.deepStrictEqual(asked, ['app-config:get']);
-  });
-
-  test('half volume adds one master gain of 0.5 and leaves timing and envelopes alone', () => {
-    push({ soundVolume: 50, soundMuted: false });
-    for (const [name, fn] of Object.entries(CUES)) {
-      const [ctx] = play(fn);
-      const out = toSpeakers(ctx);
-      assert.ok(out.length > 0, name);
-      for (const master of out) {
-        assert.strictEqual(master.kind, 'gain', name);
-        assert.strictEqual(master.gain.value, 0.5, name);
-      }
-      assert.strictEqual(shape(ctx), todays[name].shape, `${name}: same notes, times and levels before the master`);
-    }
-  });
-
-  /** The master level, or 1 when the cue is wired straight to the speakers. */
-  const loudness = (ctx) => {
-    const out = toSpeakers(ctx);
-    return out[0].kind === 'gain' && ctx.nodes.some((n) => n.to.includes(out[0])) && out.length === 1
-      && out[0].gain.value !== 1 ? out[0].gain.value : 1;
-  };
-  /** Cues that are the only sign of something. */
-  const ESSENTIAL = ['start', 'warn', 'refused', 'nothing'];
-  const OPTIONAL = { done: playCompletionSound, countdown: () => warning.playWarningSound(true) };
-
-  test('mute silences only the done sound and the countdown warning', () => {
-    push({ soundVolume: 50, soundMuted: true });
-    for (const [name, fn] of Object.entries(OPTIONAL)) assert.strictEqual(play(fn).length, 0, name);
-    for (const name of ESSENTIAL) {
-      const [ctx] = play(CUES[name]);
-      assert.ok(ctx, `${name} still plays while muted`);
-      assert.strictEqual(loudness(ctx), 0.5, `${name} at the kept volume`);
-      assert.strictEqual(shape(ctx), todays[name].shape, name);
-    }
-  });
-
-  test('muted at full volume, the start chirp is exactly today\'s', () => {
-    push({ soundVolume: 100, soundMuted: true });
-    const [ctx] = play(playStartSound);
-    assert.strictEqual(ctx.nodes.length, todays.start.nodes);
-    assert.strictEqual(shape(ctx), todays.start.shape);
-  });
-
-  test('volume never takes an essential cue below the minimum; the extras follow it down', () => {
-    for (const [saved, expected] of [[0, 0.25], [10, 0.25], [25, 0.25], [75, 0.75]]) {
-      push({ soundVolume: saved, soundMuted: false });
-      for (const name of ESSENTIAL) {
-        const [ctx] = play(CUES[name]);
-        assert.ok(ctx, `${name} at ${saved}`);
-        assert.strictEqual(loudness(ctx), expected, `${name} at ${saved}`);
-      }
-      for (const [name, fn] of Object.entries(OPTIONAL)) {
-        const made = play(fn);
-        if (saved === 0) assert.strictEqual(made.length, 0, `${name} at 0`);
-        else assert.strictEqual(loudness(made[0]), saved / 100, `${name} at ${saved}`);
-      }
-    }
-  });
-
-  test('full volume is exactly the original graph again', () => {
-    push({ soundVolume: 100, soundMuted: false });
-    for (const [name, fn] of Object.entries(CUES)) {
-      const [ctx] = play(fn);
-      assert.strictEqual(ctx.nodes.length, todays[name].nodes, name);
-      assert.strictEqual(shape(ctx), todays[name].shape, name);
-    }
-  });
-
-  test('a slow first answer does not undo a newer change', async () => {
-    push({ soundVolume: 100, soundMuted: true });
-    answerConfig({ soundVolume: 100, soundMuted: false });
+  test('a previously saved volume of 0 and mute cannot silence or attenuate: nothing is read or subscribed', async () => {
     await settle();
-    assert.strictEqual(play(playCompletionSound).length, 0, 'still muted');
+    assert.deepStrictEqual(subscribed, [], 'no sound-settings subscription');
+    assert.deepStrictEqual(asked, [], 'the cue modules never ask for a saved volume');
+    assert.strictEqual(play(playCompletionSound).length, 1, 'the done sound still plays');
+    assert.strictEqual(play(() => warning.playWarningSound()).length, 1, 'the countdown warning still plays');
   });
 
-  test('unusable values are ignored', () => {
-    push({ soundVolume: 50, soundMuted: false });
-    for (const bad of [null, undefined, {}, { soundVolume: 'loud' }, { soundVolume: 900 }, { soundVolume: -1 }, { soundMuted: 'yes' }]) {
-      push(bad);
-      const [ctx] = play(playStartSound);
-      assert.strictEqual(toSpeakers(ctx)[0].gain.value, 0.5, JSON.stringify(bad));
-    }
-  });
-
-  test('the first answer applies when nothing newer arrived (a fresh page)', async () => {
-    const fresh = await import('../app/renderer/app/audio/sound-volume.ts');
-    let answer;
-    fresh.subscribeSoundSettings({
-      electron: { ipcRenderer: { invoke: () => new Promise((r) => { answer = r; }) } },
-    });
-    answer({ soundVolume: 100, soundMuted: true });
-    await settle();
-    assert.strictEqual(play(playCompletionSound).length, 0);
+  test('the volume module and the old Settings control are gone', async () => {
+    const { existsSync, readFileSync } = await import('node:fs');
+    assert.strictEqual(existsSync(new URL('../app/renderer/app/audio/sound-volume.ts', import.meta.url)), false);
+    const panel = readFileSync(new URL('../app/renderer/app/components/SettingsPanel.tsx', import.meta.url), 'utf8');
+    assert.doesNotMatch(panel, /soundVolume|soundMuted|Sound volume|Mute done/);
   });
 });

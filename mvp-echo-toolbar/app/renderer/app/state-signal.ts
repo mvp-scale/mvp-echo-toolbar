@@ -13,7 +13,7 @@ export type TrayName =
   | 'ready' | 'starting' | 'recording' | 'processing' | 'done' | 'error'
   | 'downloading' | 'loading' | 'failed' | 'unavailable' | 'empty';
 
-/** Mute silences 'done' and 'countdown' only (audio/sound-volume.ts). */
+/** Every cue always plays at its fixed level. */
 export type CueName = 'live' | 'done' | 'countdown' | 'warn' | 'refused' | 'nothing';
 
 export interface Signal {

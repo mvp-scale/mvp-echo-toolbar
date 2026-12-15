@@ -182,7 +182,7 @@ describe('the product never tells a user to open a console', () => {
 
 describe('IPC contract - the model picker channels', () => {
   const { CATALOG_CHANGED, INSTALL_PROGRESS } = require('../app/main/model-ipc');
-  const PICKER = ['model:catalog', 'model:install', 'model:cancel', 'model:remove', 'model:verify'];
+  const PICKER = ['model:catalog', 'model:install', 'model:cancel', 'model:remove'];
 
   test('every picker channel has a handler, an allowlist entry and a renderer caller', () => {
     const rendererSrc = walk('app/renderer', ['.ts', '.tsx']).map(read).join('\n');
@@ -192,7 +192,7 @@ describe('IPC contract - the model picker channels', () => {
       // The picker reaches them through window.electron.model.<verb>.
       assert.match(preloadSrc, new RegExp(`ipcRenderer\\.invoke\\('${c}'`), `${c} is not behind a preload method`);
     }
-    for (const verb of ['catalog', 'install', 'cancel', 'remove', 'verify']) {
+    for (const verb of ['catalog', 'install', 'cancel', 'remove']) {
       assert.match(rendererSrc, new RegExp(`\\.${verb}\\(`), `the renderer never calls model.${verb}`);
     }
   });

@@ -27,8 +27,23 @@ const { buildLoadSpec } = require('../app/stt/adapters/loaders/webgpu-specs');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-src-'));
 const V2 = shipped.list().find((r) => r.engine === 'webgpu' && r.legacyNames && !r.bundled);
-const unmirrored = (engine) => shipped.list().filter((r) => r.engine === engine && r.status === 'experimental' && !r.mirror);
+const clone = (o) => JSON.parse(JSON.stringify(o));
+/** A shipped experimental row as it was before its revision was pinned: no mirror, no source. */
+const noSource = (row) => ({ ...clone(row), mirror: null, upstream: { ...row.upstream, revision: null } });
+const unmirrored = (engine) => shipped.list().filter((r) => r.engine === engine && r.status === 'experimental').map(noSource);
+/** The shipped registry with every experimental row's revision unpinned (the "no source" case). */
+const noSourceRegistry = createRegistry({ models: shipped.list().map((r) => (r.status === 'experimental' ? noSource(r) : r)) });
 const hasNullBytes = (row) => Object.values(row.variants).some((v) => v.files.some((f) => f.bytes === null));
+/** A row whose first file has an unknown size (what an unmeasured upstream looks like). */
+function withNullBytes(row) {
+  const r = clone(row);
+  const v = Object.values(r.variants)[0];
+  // Hashes cleared too: the fake downloader writes filler bytes, which cannot match a real sha256.
+  for (const f of v.files) f.sha256 = null;
+  v.files[0].bytes = null;
+  v.files[0].note = 'exact bytes not recorded';
+  return r;
+}
 
 /** Plant every file of a variant: exact size when known, 1234 bytes otherwise (sparse). */
 function plant(root, row, variant) {
@@ -62,9 +77,20 @@ function ipcFor({ root = tmp(), registry = shipped, selected, download } = {}) {
 // ── M1 ──
 
 describe('M1: a row with no source is never downloaded from the v2 release', () => {
-  test('the shipped file has unmirrored experimental rows to test with', () => {
+  test('the shipped file has experimental rows to test with, and each one is pinned to a revision (no row is source-less)', () => {
     assert.ok(unmirrored('webgpu').length > 0);
     assert.ok(unmirrored('local').length > 0);
+    for (const row of shipped.list().filter((r) => r.status === 'experimental')) {
+      assert.match(row.upstream.revision, /^[0-9a-f]{40}$/, `${row.id} revision`);
+      assert.strictEqual(store.sourceFor(row).kind, 'huggingface', row.id);
+      assert.ok(store.sourceFor(row).base.endsWith(`/resolve/${row.upstream.revision}`), row.id);
+      for (const v of Object.values(row.variants)) {
+        for (const f of v.files) {
+          assert.ok(Number.isInteger(f.bytes) && f.bytes > 0, `${row.id}/${f.name} bytes`);
+          assert.match(f.sha256, /^[0-9a-f]{64}$/, `${row.id}/${f.name} sha256`);
+        }
+      }
+    }
   });
 
   test('baseFor / sourceFor: v2 keeps its mirror; every other row without one has none', () => {
@@ -99,7 +125,7 @@ describe('M1: a row with no source is never downloaded from the v2 release', () 
 
   test('install of every unmirrored experimental row is refused with the reason and zero requests', async () => {
     for (const row of [...unmirrored('webgpu'), ...unmirrored('local')]) {
-      const h = ipcFor();
+      const h = ipcFor({ registry: noSourceRegistry });
       for (const variant of Object.keys(row.variants)) {
         const r = await h.m.install(row.id, variant, { wait: true });
         assert.strictEqual(r.success, false, `${row.id}/${variant}`);
@@ -112,7 +138,7 @@ describe('M1: a row with no source is never downloaded from the v2 release', () 
 
   test('ensure of an unmirrored GPU row with nothing installed is refused: no v2 URL is ever requested', async () => {
     for (const row of unmirrored('webgpu')) {
-      const h = ipcFor({ selected: { engine: 'webgpu', modelId: row.id } });
+      const h = ipcFor({ registry: noSourceRegistry, selected: { engine: 'webgpu', modelId: row.id } });
       for (const variant of Object.keys(row.variants)) {
         const r = await h.m.ensure(variant, row.id);
         assert.strictEqual(r.success, false, `${row.id}/${variant}`);
@@ -123,11 +149,11 @@ describe('M1: a row with no source is never downloaded from the v2 release', () 
   });
 
   test('ensure repairs an unmirrored row that has a record: refused with the reason, v2 files untouched', async () => {
-    const row = unmirrored('webgpu').find((r) => !hasNullBytes(r) || true);
+    const row = unmirrored('webgpu')[0];
     const variant = Object.keys(row.variants)[0];
     const root = tmp();
     plant(root, row, variant);
-    const h = ipcFor({ root, selected: { engine: 'webgpu', modelId: row.id } });
+    const h = ipcFor({ root, registry: noSourceRegistry, selected: { engine: 'webgpu', modelId: row.id } });
     const first = await h.m.ensure(variant, row.id); // complete on disk: records, no network
     assert.strictEqual(first.success, true);
     const victim = store.manifestFromRow(row)[variant].find((f) => typeof f.bytes === 'number');
@@ -176,11 +202,16 @@ describe('M1: a row with no source is never downloaded from the v2 release', () 
   });
 
   test('the catalog entry says where the files come from', async () => {
-    const h = ipcFor();
+    const h = ipcFor({ registry: noSourceRegistry });
     const cat = await h.m.catalog();
     const byId = (id) => cat.models.find((e) => e.id === id);
     assert.strictEqual(byId(V2.id).source, 'mirror');
     for (const row of unmirrored('webgpu')) assert.strictEqual(byId(row.id).source, 'none');
+    // The shipped file: every experimental row is now downloadable from its pinned revision.
+    const shippedCat = await ipcFor().m.catalog();
+    for (const row of shipped.list().filter((r) => r.status === 'experimental')) {
+      assert.strictEqual(shippedCat.models.find((e) => e.id === row.id).source, 'huggingface', row.id);
+    }
     const pinned = {
       models: [{ ...unmirrored('webgpu')[0], id: 'webgpu-pinned-fx', storeKey: 'pinfx', upstream: { repo: 'a/b', revision: 'rev1' } }],
     };
@@ -192,20 +223,24 @@ describe('M1: a row with no source is never downloaded from the v2 release', () 
 // ── M2 ──
 
 describe('M2: a file with bytes:null is accepted when it exists and is not empty', () => {
-  const gpuNull = shipped.list().find((r) => r.engine === 'webgpu' && r.status === 'experimental' && hasNullBytes(r));
+  // No shipped row has an unknown size any more (the real sizes are pinned), so the
+  // null-size behaviour is tested on shipped rows with one size blanked.
+  const gpuNull = withNullBytes(shipped.list().find((r) => r.engine === 'webgpu' && r.status === 'experimental'));
   const nullVariant = Object.keys(gpuNull.variants).find((v) => gpuNull.variants[v].files.some((f) => f.bytes === null));
-  const cpuNull = shipped.list().find((r) => r.engine === 'local' && r.status === 'experimental' && hasNullBytes(r));
+  const cpuNull = withNullBytes(shipped.list().find((r) => r.engine === 'local' && r.status === 'experimental'));
   const cpuVariant = Object.keys(cpuNull.variants)[0];
+  const gpuReg = createRegistry({ models: [gpuNull] });
+  const cpuReg = createRegistry({ models: [cpuNull] });
 
   test('GPU relaunch: every file on disk, a null-size file included, makes zero fetches', async () => {
     const root = tmp();
     plant(root, gpuNull, nullVariant);
-    const h = ipcFor({ root, selected: { engine: 'webgpu', modelId: gpuNull.id } });
+    const h = ipcFor({ root, registry: gpuReg, selected: { engine: 'webgpu', modelId: gpuNull.id } });
     const r = await h.m.ensure(nullVariant, gpuNull.id);
     assert.strictEqual(r.success, true, r.error);
     assert.strictEqual(h.fetches.length + h.downloads.length, 0);
     // and again, as the next launch does
-    const again = await ipcFor({ root, selected: { engine: 'webgpu', modelId: gpuNull.id } }).m.ensure(nullVariant, gpuNull.id);
+    const again = await ipcFor({ root, registry: gpuReg, selected: { engine: 'webgpu', modelId: gpuNull.id } }).m.ensure(nullVariant, gpuNull.id);
     assert.strictEqual(again.success, true);
   });
 
@@ -224,7 +259,7 @@ describe('M2: a file with bytes:null is accepted when it exists and is not empty
     plant(root, cpuNull, cpuVariant);
     assert.strictEqual(store.isComplete(cpuVariant, root, store.manifestFromRow(cpuNull)), true);
     const { LocalModelManager } = require('../app/stt/local-model-manager');
-    const mgr = new LocalModelManager({ registry: shipped, modelsRoot: root });
+    const mgr = new LocalModelManager({ registry: cpuReg, modelsRoot: root });
     assert.strictEqual(mgr.isModelDownloaded(cpuNull.id), true);
   });
 
@@ -242,7 +277,7 @@ describe('M2: a file with bytes:null is accepted when it exists and is not empty
     assert.deepStrictEqual(modelInstalls.launchCheck(record, root).missing, [nullFile.store]);
   });
 
-  test('CPU: install, relaunch, the card is NOT damaged, repair fetches nothing, verify is not a failure', async () => {
+  test('CPU: install, relaunch, the card is NOT damaged, repair fetches nothing, a sha256 check is not a failure', async () => {
     const root = tmp();
     const mirrored = { models: [{ ...cpuNull, id: 'local-null-fx', storeKey: 'nullfx', mirror: { base: 'http://mirror.test/nullfx' } }] };
     const reg = createRegistry(mirrored);
@@ -260,8 +295,8 @@ describe('M2: a file with bytes:null is accepted when it exists and is not empty
     const again = await h2.m.install('local-null-fx', cpuVariant, { wait: true });
     assert.strictEqual(again.success, true);
     assert.strictEqual(h2.downloads.length, 0, 'every file is present: nothing is re-downloaded');
-    const v = await h2.m.verify('local-null-fx', cpuVariant, { wait: true });
-    assert.strictEqual(v.data.ok, true);
+    const v = await h2.m.installer.verify('local-null-fx', cpuVariant);
+    assert.strictEqual(v.ok, true);
   });
 
   test('a fresh install records the real size seen on disk for a null-size file', async () => {
@@ -344,9 +379,55 @@ describe('S5: nothing outside the models root can be deleted', () => {
     };
     for (const evil of ['../x', 'a/b', 'a\\b', '..']) {
       assert.strictEqual(bad((r) => { r.storeKey = evil; }).ok, false, `storeKey ${evil}`);
-      assert.strictEqual(bad((r) => { Object.values(r.variants)[0].files[0].name = evil; }).ok, false, `name ${evil}`);
       assert.strictEqual(bad((r) => { Object.values(r.variants)[0].files[0].parts = [evil]; }).ok, false, `part ${evil}`);
     }
+    // A file name may be a repo subfolder path, but never an escape.
+    for (const evil of ['../x', 'a/../b', '/abs', 'a//b', 'a/', 'a\\b', '..', '.', 'a/./b', 'a\0b']) {
+      assert.strictEqual(bad((r) => { Object.values(r.variants)[0].files[0].name = evil; }).ok, false, `name ${evil}`);
+    }
+  });
+
+  test('a file in a repo subfolder is valid, stored flat for a GPU row and in a subfolder for a CPU row', () => {
+    const base = clone(require('../app/stt/model-registry.json'));
+    const gpu = base.models.find((r) => r.id === unmirrored('webgpu')[0].id);
+    const gf = Object.values(gpu.variants)[0].files[0];
+    gf.name = `onnx/${gf.name}`;
+    assert.strictEqual(shipped.validate(base).ok, true, shipped.validate(base).errors.join('; '));
+    const reg = createRegistry(base);
+    assert.strictEqual(reg.storePath(gpu.id, Object.keys(gpu.variants)[0], gf.name), `${gpu.storeKey}__onnx__${gf.name.slice(5)}`);
+    assert.strictEqual(store.manifestFromRow(reg.get(gpu.id))[Object.keys(gpu.variants)[0]][0].name, `${gpu.storeKey}__onnx__${gf.name.slice(5)}`);
+    const cpu = base.models.find((r) => r.id === unmirrored('local')[0].id);
+    const cf = Object.values(cpu.variants)[0].files[0];
+    cf.name = `sub/${cf.name}`;
+    assert.strictEqual(shipped.validate(base).ok, true);
+    assert.strictEqual(store.manifestFromRow(createRegistry(base).get(cpu.id))[Object.keys(cpu.variants)[0]][0].name, `cpu/${cpu.storeKey}/${cf.name}`);
+    // two names that would fold to one store name are refused
+    const twin = clone(gf);
+    twin.name = `onnx__${gf.name.slice(5)}`;
+    Object.values(gpu.variants)[0].files.push(twin);
+    assert.match(shipped.validate(base).errors.join('\n'), /would be stored as/);
+  });
+
+  test('URLs percent-encode each segment and keep subfolders; sidecar .data files get their own URL', () => {
+    const src = { kind: 'huggingface', base: 'https://huggingface.co/o/r/resolve/abc' };
+    assert.strictEqual(store.sourceUrls(null, { upstream: 'onnx/a b#1.onnx' }, src).url,
+      'https://huggingface.co/o/r/resolve/abc/onnx/a%20b%231.onnx');
+    assert.strictEqual(store.sourceUrls(null, { upstream: 'dec.onnx.data' }, src).url, 'https://huggingface.co/o/r/resolve/abc/dec.onnx.data');
+    assert.strictEqual(store.sourceUrls(null, { upstream: 'x', parts: ['x.part0'] }, { kind: 'mirror', base: 'http://m' }).parts[0], 'http://m/x.part0');
+    // the real GPU Fluid row: the decoder's .data sidecar is a file of its own under its own key
+    const fluid = shipped.list().find((r) => r.engine === 'webgpu' && r.status === 'experimental' && Object.values(r.variants).some((v) => v.files.some((f) => f.key === 'decoderDataUrl')));
+    assert.ok(fluid, 'a shipped GPU row lists a decoder .data sidecar');
+    const files = store.manifestFromRow(fluid)[fluid.defaultVariant];
+    const dec = files.find((f) => f.key === 'decoderUrl');
+    const decData = files.find((f) => f.key === 'decoderDataUrl');
+    assert.strictEqual(decData.upstream, `${dec.upstream}.data`);
+    assert.strictEqual(store.sourceUrls(fluid, decData, store.sourceFor(fluid)).url,
+      `https://huggingface.co/${fluid.upstream.repo}/resolve/${fluid.upstream.revision}/${decData.upstream}`);
+  });
+
+  test('a record entry or a hostile row with ".." in a file name is refused by the store', () => {
+    assert.throws(() => store.storeName({ id: 'x', engine: 'local', storeKey: 'k' }, '../x'), /unsafe file name/);
+    assert.throws(() => store.storeName({ id: 'x', engine: 'webgpu', storeKey: 'k' }, 'a/../b'), /unsafe file name/);
   });
 
   test('remove skips a record entry that points outside the root', async () => {

@@ -974,14 +974,6 @@ class EngineManager {
       return this.webgpuAdapter.refreshGpuCapability();
     });
 
-    ipcMain.handle('webgpu:model-status', async () => {
-      const modelManager = this.webgpuAdapter.modelManager;
-      return {
-        downloaded: modelManager.isModelDownloaded(),
-        gpu: this.webgpuAdapter.getGpuCapability(),
-      };
-    });
-
     // Notify main that parakeet.js model is loaded in renderer
     ipcMain.handle('webgpu:model-ready', async (_event, report) => {
       // A bare boolean (today) or `{ready, modelId}`. Without a model id, the

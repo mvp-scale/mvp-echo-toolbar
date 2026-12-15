@@ -1,10 +1,8 @@
-import { cueOutput } from './sound-volume';
-
 /** Two quiet notices, deliberately unlike the completion bell and the warble. */
 function tones(notes: Array<{ hz: number; at: number; length: number }>, gain: number): void {
   try {
     const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
-    const out = cueOutput(ctx);
+    const out = ctx.destination;
     notes.forEach(({ hz, at, length }, i) => {
       const osc = ctx.createOscillator();
       const vol = ctx.createGain();

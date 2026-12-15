@@ -91,13 +91,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // App info
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
 
-  // Main -> capture window: the sound volume or mute setting was saved.
-  onSoundSettings: (callback) => {
-    ipcRenderer.removeAllListeners('sound:settings');
-    ipcRenderer.on('sound:settings', (_event, data) => callback(data));
-    return () => ipcRenderer.removeAllListeners('sound:settings');
-  },
-
   // Main -> capture window: the machine woke or was unlocked.
   onSystemResume: (callback) => {
     ipcRenderer.removeAllListeners('capture:system-resume');
@@ -152,7 +145,6 @@ contextBridge.exposeInMainWorld('electron', {
     install: (modelId, variant, opts) => ipcRenderer.invoke('model:install', modelId, variant, opts),
     cancel: (modelId, variant) => ipcRenderer.invoke('model:cancel', modelId, variant),
     remove: (modelId, variant) => ipcRenderer.invoke('model:remove', modelId, variant),
-    verify: (modelId, variant, opts) => ipcRenderer.invoke('model:verify', modelId, variant, opts),
     onCatalogChanged: (callback) => {
       const listener = (_event, data) => callback(data);
       ipcRenderer.on('model:catalog-changed', listener);
@@ -170,9 +162,9 @@ contextBridge.exposeInMainWorld('electron', {
         'cloud:configure', 'cloud:test-connection', 'cloud:get-config',
         'engine:switch-model', 'engine:get-state',
         'model:ensure',
-        'model:catalog', 'model:install', 'model:cancel', 'model:remove', 'model:verify',
+        'model:catalog', 'model:install', 'model:cancel', 'model:remove',
         'debug:open-devtools', 'debug:renderer-log',
-        'webgpu:check-availability', 'webgpu:model-status',
+        'webgpu:check-availability',
         'webgpu:model-ready', 'webgpu:download-progress',
         'webgpu:model-failed', 'webgpu:model-loaded', 'webgpu:backend',
         'diag:enabled', 'diag:record', 'diag:save-audio',

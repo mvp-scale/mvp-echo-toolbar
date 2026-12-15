@@ -121,7 +121,6 @@ function readAppConfig() {
   const configPath = path.join(app.getPath('userData'), 'app-config.json');
   const defaults = {
     shortcut: DEFAULT_SHORTCUT, liveShortcut: DEFAULT_LIVE_SHORTCUT, micReadinessMode: 'keep-ready', micIdleReleaseMs: 30000,
-    soundVolume: 100, soundMuted: false,
   };
 
   // A damaged file is copied aside first: the next save replaces it.
@@ -1530,10 +1529,6 @@ ipcMain.handle('app-config:set', async (_event, updates) => {
     const next = { ...current, ...updates };
     writeJsonAtomic(configPath, next);
     log('App config updated: ' + JSON.stringify(next));
-    // The cues play in the capture window, which does not ask again by itself.
-    if (('soundVolume' in updates || 'soundMuted' in updates) && isAlive(hiddenWindow)) {
-      hiddenWindow.webContents.send('sound:settings', { soundVolume: next.soundVolume, soundMuted: next.soundMuted });
-    }
     return { success: true };
   } catch (e) {
     log('Failed to write app-config.json: ' + (e && e.message ? e.message : e));

@@ -25,6 +25,13 @@ export interface ModelReply<T = unknown> {
 export interface WireCatalogEntry {
   id: string;
   label?: string;
+  /** Compact name for the one-line row (the row shows `short || label`). */
+  short?: string | null;
+  /** Facts for the log only: path, installed date, version... */
+  details?: Record<string, unknown> | null;
+  version?: string | null;
+  /** False when the runtime that would run the model is not in this build. */
+  loaderAvailable?: boolean;
   publisher?: string | null;
   languages?: string[] | null;
   /** 'cpu' | 'webgpu' | 'server' (older spellings 'local' / 'gpu' / 'remote' are mapped). */
@@ -33,6 +40,8 @@ export interface WireCatalogEntry {
   /** Registry status: ready | experimental | unavailable | retired. */
   status?: string;
   statusReason?: string | null;
+  /** Hand-written short reason (<=30 chars) for an unavailable row. */
+  shortReason?: string | null;
   variant?: string | null;
   bundled?: boolean;
   selected?: boolean;
@@ -45,6 +54,7 @@ export interface WireCatalogEntry {
   licence?: unknown;
   requires?: unknown;
   measured?: unknown;
+  lastUsedAt?: string | null;
   /** Where the files come from: 'mirror' (GitHub release) | 'huggingface' (pinned revision) | 'none' (not published yet). */
   source?: string | null;
   actions?: string[];
@@ -64,11 +74,10 @@ type Unsubscribe = (() => void) | void;
 
 export interface ModelBridge {
   catalog(): PromiseLike<ModelReply>;
-  install(modelId: string, variant?: string | null): PromiseLike<ModelReply>;
+  /** `force: true` fetches every file again (Re-download). */
+  install(modelId: string, variant?: string | null, opts?: { force?: boolean }): PromiseLike<ModelReply>;
   cancel(modelId: string, variant?: string | null): PromiseLike<ModelReply>;
   remove(modelId: string, variant?: string | null): PromiseLike<ModelReply>;
-  /** `{wait:true}`: answer with the result (main otherwise answers at once and pushes it). */
-  verify(modelId: string, variant?: string | null, opts?: { wait?: boolean }): PromiseLike<ModelReply>;
   onCatalogChanged(callback: (event?: unknown) => void): Unsubscribe;
   onInstallProgress(callback: (event: InstallProgressEvent) => void): Unsubscribe;
 }

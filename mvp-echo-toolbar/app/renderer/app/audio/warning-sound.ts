@@ -1,5 +1,3 @@
-import { cueOutput, optionalCuesOff } from './sound-volume';
-
 /**
  * Warning sound variations for recording countdown.
  * All use Web Audio API oscillators — no external files needed.
@@ -13,7 +11,7 @@ export const playWarningV1 = () => {
     const osc1 = ctx.createOscillator();
     const gain1 = ctx.createGain();
     osc1.connect(gain1);
-    gain1.connect(cueOutput(ctx));
+    gain1.connect(ctx.destination);
     osc1.type = 'sine';
     osc1.frequency.setValueAtTime(440, ctx.currentTime);
     gain1.gain.setValueAtTime(0.12, ctx.currentTime);
@@ -24,7 +22,7 @@ export const playWarningV1 = () => {
     const osc2 = ctx.createOscillator();
     const gain2 = ctx.createGain();
     osc2.connect(gain2);
-    gain2.connect(cueOutput(ctx));
+    gain2.connect(ctx.destination);
     osc2.type = 'sine';
     osc2.frequency.setValueAtTime(523, ctx.currentTime + 0.28);
     gain2.gain.setValueAtTime(0.001, ctx.currentTime);
@@ -49,7 +47,7 @@ export const playWarningV2 = () => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.connect(gain);
-      gain.connect(cueOutput(ctx));
+      gain.connect(ctx.destination);
       osc.type = 'sine';
       osc.frequency.setValueAtTime(660, t + i * 0.18);
       gain.gain.setValueAtTime(0.001, t);
@@ -75,7 +73,7 @@ export const playWarningV2b = () => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.connect(gain);
-      gain.connect(cueOutput(ctx));
+      gain.connect(ctx.destination);
       osc.type = 'sine';
       osc.frequency.setValueAtTime(freqs[i], t + i * 0.18);
       gain.gain.setValueAtTime(0.001, t);
@@ -103,7 +101,7 @@ export const playWarningV2c = () => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.connect(gain);
-      gain.connect(cueOutput(ctx));
+      gain.connect(ctx.destination);
       osc.type = 'sine';
       osc.frequency.setValueAtTime(freqs[i], t + timings[i]);
       gain.gain.setValueAtTime(0.001, t);
@@ -127,7 +125,7 @@ export const playWarningV3 = () => {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.connect(gain);
-    gain.connect(cueOutput(ctx));
+    gain.connect(ctx.destination);
     osc.type = 'sine';
     osc.frequency.setValueAtTime(1200, t);
     osc.frequency.exponentialRampToValueAtTime(400, t + 0.8);
@@ -152,7 +150,7 @@ export const playWarningV4 = () => {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.connect(gain);
-    gain.connect(cueOutput(ctx));
+    gain.connect(ctx.destination);
     osc.type = 'sine';
     osc.frequency.setValueAtTime(500, t);
     osc.frequency.exponentialRampToValueAtTime(1000, t + 0.4);
@@ -183,7 +181,7 @@ export const playWarningV5 = () => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.connect(gain);
-      gain.connect(cueOutput(ctx));
+      gain.connect(ctx.destination);
       osc.type = 'sine';
       osc.frequency.setValueAtTime(freq, t);
       gain.gain.setValueAtTime(volumes[i], t);
@@ -198,8 +196,7 @@ export const playWarningV5 = () => {
 };
 
 /** V6: Warble — vibrato ring, like a soft phone alert */
-export const playWarningV6 = (optional = false) => {
-  if (optional && optionalCuesOff()) return false;
+export const playWarningV6 = () => {
   try {
     const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
     const t = ctx.currentTime;
@@ -208,7 +205,7 @@ export const playWarningV6 = (optional = false) => {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.connect(gain);
-    gain.connect(cueOutput(ctx, optional));
+    gain.connect(ctx.destination);
     osc.type = 'sine';
     osc.frequency.setValueAtTime(660, t);
 
@@ -238,6 +235,5 @@ export const playWarningV6 = (optional = false) => {
 
 /**
  * Default — warble (V6) chosen as the production warning sound.
- * `optional`: true only for the countdown warning, which Mute silences.
  */
 export const playWarningSound = playWarningV6;

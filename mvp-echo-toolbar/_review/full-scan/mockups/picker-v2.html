@@ -1,0 +1,48 @@
+<!doctype html><meta charset="utf-8"><style>
+:root{--bg:#fff;--fg:#252525;--muted:#f2f2f2;--mfg:#8e8e8e;--border:#e5e5e5;--primary:#1a43ff;--ok:#16a34a;--warn:#d97706;--bad:#dc2626}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:380px;height:300px;overflow:hidden;font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+.win{display:flex;flex-direction:column;width:380px;height:300px;border:1px solid var(--border)}
+.title{height:30px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 10px;border-bottom:1px solid var(--border);font-size:12px;font-weight:600}
+.body{flex:1;min-height:0;overflow-y:auto;padding:6px 10px}
+.grp{font-size:9px;letter-spacing:.06em;text-transform:uppercase;color:var(--mfg);margin:8px 0 3px}
+.grp:first-child{margin-top:2px}
+.row{display:flex;align-items:center;gap:8px;height:26px;padding:0 6px;border-radius:5px;font-size:12px;cursor:pointer}
+.row:hover{background:var(--muted)}
+.dot{width:12px;height:12px;border-radius:50%;border:1.5px solid #b5b5b5;flex:none;position:relative}
+.sel .dot{border-color:var(--primary)}.sel .dot:after{content:"";position:absolute;inset:2px;border-radius:50%;background:var(--primary)}
+.name{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.size{font-size:10px;color:var(--mfg);font-variant-numeric:tabular-nums}
+.tag{font-size:8px;font-weight:600;letter-spacing:.04em;padding:1px 4px;border-radius:3px;background:#fff4e0;color:var(--warn)}
+.prog{font-size:10px;color:var(--primary);font-variant-numeric:tabular-nums;width:64px;text-align:right}
+.bar{position:relative}.bar:after{content:"";position:absolute;left:6px;bottom:2px;height:2px;width:calc(47% - 6px);background:var(--primary);border-radius:2px}
+.fail .size{color:var(--bad)}.retry{font-size:10px;color:var(--primary);text-decoration:underline}
+.menu{font-size:12px;color:var(--mfg);letter-spacing:1px;padding:0 4px}.err{font-size:10px;color:var(--bad)}.pop{position:fixed;right:14px;background:#fff;border:1px solid var(--border);border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.12);font-size:11px;padding:3px 0;z-index:5}.pop div{padding:4px 12px}.pop div:hover{background:var(--muted)}.more{font-size:10px;color:var(--mfg);padding:4px 6px}
+.url{display:flex;gap:6px;padding:2px 6px 4px}.url input{flex:1;height:22px;border:1px solid var(--border);border-radius:4px;padding:0 6px;font-size:11px;background:var(--muted)}
+.status{height:26px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 10px;border-top:1px solid var(--border);background:#f7f7f7;font-size:10px}
+.st{display:flex;gap:6px;align-items:center}.led{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.btns span{padding:2px 8px;font-size:9px;font-weight:500;color:var(--mfg);border:1px solid transparent;border-radius:4px;margin-left:4px}
+.btns .on{background:#e2e8f0;color:#0f172a;border-color:#cbd5e1}
+</style>
+<div class="win"><div class="title"><span>MVP-Echo Toolbar</span><span style="color:#999">✕</span></div>
+<div class="body" id="b">
+<div class="grp">CPU</div>
+<div class="row sel"><span class="dot"></span><span class="name">Parakeet 110m</span><span class="size">built in</span></div>
+<div class="row"><span class="dot"></span><span class="name">Fluid Speech Pro</span><span class="size">0.80 GB</span></div>
+<div class="row"><span class="dot"></span><span class="name">Parakeet Redux</span><span class="size">0.67 GB</span></div>
+<div class="row"><span class="dot"></span><span class="name">Cohere Transcribe 2 Nano</span><span class="err">needs a newer runtime</span></div>
+<div class="row"><span class="dot"></span><span class="name">Phonon 2.5</span><span class="size">0.16 GB</span></div>
+<div class="row"><span class="dot"></span><span class="name">Whistle</span><span class="size">17 MB</span></div>
+<div class="grp">GPU (WebGPU)</div>
+<div class="row"><span class="dot"></span><span class="name">Parakeet v2</span><span class="menu">⋯</span><span class="size">1.25 GB</span></div>
+<div class="pop" style="top:92px"><div>Re-download</div><div>Remove</div></div>
+<div class="row bar"><span class="dot"></span><span class="name">Phonon 2.5</span><span class="prog">47%</span></div>
+<div class="row"><span class="dot"></span><span class="name">Fluid Speech Pro</span><span class="size">2.67 GB</span></div>
+<div class="row"><span class="dot"></span><span class="name">Cohere Transcribe 2 Nano</span><span class="size">0.29 GB</span></div>
+<div class="row"><span class="dot"></span><span class="name">Parakeet Redux</span><span class="size">—</span></div>
+<div class="row"><span class="dot"></span><span class="name">Whistle</span><span class="size">17 MB</span></div>
+<div class="grp">Server</div>
+<div class="row"><span class="dot"></span><span class="name">Server URL…</span></div>
+</div>
+<div class="status"><div class="st"><span class="led"></span><span style="color:#8e8e8e">Parakeet 110m · CPU</span></div><div class="btns"><span>Debug</span><span class="on">Settings</span></div></div></div>
+<script>document.getElementById('b').scrollTop=+(location.hash.slice(1)||0)</script>

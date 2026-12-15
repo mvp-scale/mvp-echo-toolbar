@@ -89,6 +89,8 @@ describe('dry run (default) prints a registry row and never uploads', () => {
     const loader = Object.entries(registry.LOADERS).find(([, l]) => l.engine === 'webgpu' && l.runtime)[0];
     const filled = JSON.parse(JSON.stringify(row));
     filled.loader = loader;
+    assert.strictEqual(row.short, 'TODO', 'the compact name is left for a human');
+    filled.short = 'Demo';
     for (const f of filled.variants.default.files) f.key = 'someKey';
     const v = registry.validate({ models: [filled] });
     assert.deepStrictEqual(v.errors, []);

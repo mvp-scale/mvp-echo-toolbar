@@ -150,6 +150,7 @@ export function buildRow({ spec, info, described, opts }) {
     status: 'experimental',
     statusReason: 'Experimental: not yet tested in this app.',
     label: 'TODO',
+    short: 'TODO',
     publisher: spec.repo.split('/')[0],
     languages: ['en'],
     version,
@@ -269,7 +270,7 @@ export async function main(argv, deps = {}) {
     const row = buildRow({ spec, info, described, opts });
     out(`${JSON.stringify(row, null, 2)}\n`);
     const todo = JSON.stringify(row).match(/"TODO"/g)?.length || 0;
-    if (todo) err(`note: ${todo} field(s) marked "TODO" must be filled by hand (loader, label, per-file key/arg, licence attribution + notice).\n`);
+    if (todo) err(`note: ${todo} field(s) marked "TODO" must be filled by hand (loader, label, short name, per-file key/arg, licence attribution + notice).\n`);
     if (args.flags.upload) {
       await uploadAll({
         fetch: fetchFn, run, repo: spec.repo, sha: info.sha, described, tag: row.mirror.tag,

@@ -57,11 +57,32 @@ const DEFAULT_BASE = process.env.MVP_MODEL_BASE
  * one OS means the same on another; `storePath` converts at the filesystem edge.
  */
 function storeName(row, upstream) {
+  assertSafeUpstream(row, upstream);
   if (row.engine === 'local') {
     if (!row.storeKey) throw new Error(`model row ${row.id}: a CPU model needs a storeKey (its folder name)`);
+    // Upstream subfolders are kept under the model's folder: a graph names its
+    // weight file relative to itself.
     return `cpu/${row.storeKey}/${upstream}`;
   }
-  return row.storeKey ? `${row.storeKey}__${upstream}` : upstream;
+  // Served flat: a subfolder is folded into the name, like the storeKey prefix.
+  const flat = upstream.split('/').join('__');
+  return row.storeKey ? `${row.storeKey}__${flat}` : flat;
+}
+
+/** An upstream file path is plain `/`-separated segments: never `..`, empty, backslash or NUL. */
+function assertSafeUpstream(row, upstream) {
+  const ok = typeof upstream === 'string' && upstream.length > 0
+    && upstream.split('/').every((seg) => seg && seg !== '.' && seg !== '..' && !/[\\\0]/.test(seg));
+  if (!ok) throw new Error(`model row ${row?.id}: unsafe file name ${JSON.stringify(String(upstream).slice(0, 80))}`);
+}
+
+/**
+ * A relative upstream path as URL path text: each segment percent-encoded, the
+ * `/` between segments kept, so a file in a repo subfolder or with a space or `#`
+ * in its name reaches the right URL.
+ */
+function encodePath(p) {
+  return String(p).split('/').map(encodeURIComponent).join('/');
 }
 
 /** Absolute path of a store name (forward-slash, relative to the models root). */
@@ -159,8 +180,8 @@ function baseFor(row, override) {
  */
 function sourceUrls(row, f, source) {
   const base = source.base;
-  if (source.kind !== 'huggingface' && Array.isArray(f.parts)) return { parts: f.parts.map((p) => `${base}/${p}`) };
-  return { url: `${base}/${f.upstream ?? f.name}` };
+  if (source.kind !== 'huggingface' && Array.isArray(f.parts)) return { parts: f.parts.map((p) => `${base}/${encodePath(p)}`) };
+  return { url: `${base}/${encodePath(f.upstream ?? f.name)}` };
 }
 
 /** A file counts as present when it has its recorded size, or, size unknown, when it is not empty. */
@@ -407,7 +428,9 @@ async function _ensureModel(variant, opts = {}) {
   // loads a graph with no weights — which fails late and obscurely.
   // These stay the UPSTREAM names even when the store name carries a prefix:
   // parakeet.js derives the `.data` sidecar from them.
-  const upstreamOf = (f) => f && (f.upstream ?? f.name);
+  // Basename only: the graph names its `.data` file relative to itself, so a repo
+  // subfolder is not part of the name parakeet.js must mount the weights under.
+  const upstreamOf = (f) => f && path.posix.basename(f.upstream ?? f.name);
   const filenames = {
     encoder: upstreamOf(files.find((f) => f.key === 'encoderUrl')),
     decoder: upstreamOf(files.find((f) => f.key === 'decoderUrl')),
@@ -419,5 +442,5 @@ async function _ensureModel(variant, opts = {}) {
 module.exports = {
   MANIFEST, DEFAULT_BASE, RELEASE_ROOT, modelDir, isComplete, pruneOtherVariants, pruneAfterLoad, ensureModel,
   manifestFromRow, storeName, storePath, baseFor, sourceFor, sourceUrls, sizeOk, sizeOnDisk, NOT_MIRRORED,
-  recordedNames, throttleProgress,
+  recordedNames, throttleProgress, encodePath,
 };

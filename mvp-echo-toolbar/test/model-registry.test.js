@@ -151,6 +151,16 @@ describe('validator rejects bad rows', () => {
   test('a loader with no runtime cannot back an experimental row', () => {
     assert.match(errorsOf(docWith((m) => { row(m, 'webgpu-whistle').status = 'experimental'; })), /no runtime/);
   });
+  test('shortReason is optional text of at most 30 characters', () => {
+    assert.strictEqual(errorsOf(docWith((m) => { row(m, 'local-whistle').shortReason = 'needs the Cactus engine'; })), '');
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-whistle').shortReason = 'x'.repeat(31); })), /shortReason/);
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-whistle').shortReason = 7; })), /shortReason/);
+  });
+  test('every shipped unavailable row has a hand-written shortReason', () => {
+    for (const r of reg.list().filter((x) => x.status === 'unavailable')) {
+      assert.ok(typeof r.shortReason === 'string' && r.shortReason.length <= 30, r.id);
+    }
+  });
   test('invalid status', () => {
     assert.match(errorsOf(docWith((m) => { row(m, 'local-fast').status = 'beta'; })), /invalid status/);
   });
@@ -166,7 +176,11 @@ describe('validator rejects bad rows', () => {
     assert.match(errorsOf(docWith((m) => {
       const f = row(m, 'local-fast').variants.int8.files[0]; f.bytes = null; f.note = 'x';
     })), /ready row needs exact bytes/);
-    assert.match(errorsOf(docWith((m) => { delete row(m, 'local-fluid-speech-pro').variants.int8.files[0].note; })), /null bytes needs a note/);
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-fluid-speech-pro').variants.int8.files[0].bytes = null; })), /null bytes needs a note/);
+  });
+  test('every row needs a compact `short` name', () => {
+    assert.match(errorsOf(docWith((m) => { delete row(m, 'local-fast').short; })), /short missing/);
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-fast').short = ''; })), /short missing/);
   });
   test('bad sha256', () => {
     assert.match(errorsOf(docWith((m) => { row(m, 'local-fast').variants.int8.files[0].sha256 = 'abc'; })), /sha256/);
@@ -187,5 +201,48 @@ describe('validator rejects bad rows', () => {
   test('a document without models', () => {
     assert.strictEqual(reg.validate({}).ok, false);
     assert.strictEqual(reg.validate(null).ok, false);
+  });
+});
+
+describe('compact names and pinned sources (picker v2)', () => {
+  test('the compact names are the ones the picker shows', () => {
+    const shorts = Object.fromEntries(reg.list().map((r) => [r.id, r.short]));
+    assert.deepStrictEqual(shorts, {
+      'local-fast': 'Parakeet 110m', 'webgpu-parakeet-0.6b': 'Parakeet v2',
+      'local-cohere-nano': 'Cohere Nano 2', 'webgpu-cohere-nano': 'Cohere Nano 2',
+      'local-fluid-speech-pro': 'Fluid Pro', 'webgpu-fluid-speech-pro': 'Fluid Pro',
+      'local-parakeet-redux': 'Redux', 'webgpu-parakeet-redux': 'Redux',
+      'local-phonon-2.5-en': 'Phonon 2.5', 'webgpu-phonon-2.5-en': 'Phonon 2.5',
+      'local-whistle': 'Whistle', 'webgpu-whistle': 'Whistle',
+    });
+  });
+
+  test('every installable row is pinned: a 40-hex revision, exact bytes and a sha256 for every file', () => {
+    for (const r of reg.list().filter((x) => ['ready', 'experimental'].includes(x.status) && !x.bundled && !x.mirror)) {
+      assert.match(r.upstream.revision, /^[0-9a-f]{40}$/, `${r.id} revision`);
+      for (const [v, spec] of Object.entries(r.variants)) {
+        for (const f of spec.files) {
+          assert.ok(Number.isInteger(f.bytes) && f.bytes > 0, `${r.id}/${v}/${f.name} bytes`);
+          assert.match(f.sha256, /^[0-9a-f]{64}$/, `${r.id}/${v}/${f.name} sha256`);
+        }
+      }
+    }
+  });
+
+  test('a row with no usable files stays unavailable, with its real reason', () => {
+    const redux = reg.get('local-parakeet-redux');
+    assert.strictEqual(redux.status, 'unavailable');
+    assert.deepStrictEqual(redux.variants, {});
+    assert.match(redux.statusReason, /safetensors/);
+    assert.strictEqual(reg.get('webgpu-parakeet-redux').status, 'unavailable');
+  });
+
+  test('Fluid lists the sidecar .data files of every graph, and the GPU row maps the decoder .data to decoderDataUrl', () => {
+    const cpu = reg.filesFor('local-fluid-speech-pro', 'int8').map((f) => f.name);
+    for (const g of ['encoder-model.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx']) {
+      assert.ok(cpu.includes(g) && cpu.includes(`${g}.data`), g);
+    }
+    const gpu = reg.filesFor('webgpu-fluid-speech-pro', 'fp32');
+    assert.strictEqual(gpu.find((f) => f.key === 'decoderDataUrl').name, `${gpu.find((f) => f.key === 'decoderUrl').name}.data`);
   });
 });

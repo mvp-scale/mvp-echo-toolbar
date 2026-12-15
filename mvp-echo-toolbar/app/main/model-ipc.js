@@ -8,10 +8,10 @@
  * Channels (all answer `{success, data, error, code?}`; inputs are validated and
  * unknown ids or variants are refused):
  *   model:catalog                      registry rows + install records + installer + selection + remote list
- *   model:install  (modelId, variant?, {wait}?)   starts (or queues) an install; answers at once
+ *   model:install  (modelId, variant?, {wait, force}?)   starts (or queues) an install; answers at once.
+ *                                      `force: true` re-downloads every file (Re-download), never deleting the working one first
  *   model:cancel   (modelId, variant?)
  *   model:remove   (modelId, variant?)
- *   model:verify   (modelId, variant?, {wait}?)   sha256 check; answers at once, result is pushed
  * Pushed to every window (see `broadcast`):
  *   model:catalog-changed   {modelId, variant, state, code?}
  *   model:install-progress  {modelId, variant, file, loaded, total, pct}
@@ -37,6 +37,9 @@ const MAX_ID_LENGTH = 200;
 /** Quantisation names the renderer probes for; a row that lacks one answers with its default variant. */
 const QUANT_NAMES = ['fp16', 'fp32', 'int8'];
 
+/** The models folder as the log and the details show it: never an absolute user path. */
+const DISPLAY_ROOT = '%LOCALAPPDATA%\\mvp-echo-toolbar\\models';
+
 const ok = (data) => ({ success: true, data });
 const fail = (error, code) => ({ success: false, error, ...(code ? { code } : {}) });
 const errText = (e) => (e && e.message) || String(e);
@@ -61,6 +64,19 @@ function sumBytes(files) {
     if (typeof f.bytes === 'number') total += f.bytes; else known = false;
   }
   return { total, known };
+}
+
+/** The folder a row's files live in, in the form the app log shows (relative to %LOCALAPPDATA%). */
+function displayDir(row) {
+  if (row.bundled) return 'bundled with the app';
+  return row.engine === 'local' && row.storeKey ? `${DISPLAY_ROOT}\\cpu\\${row.storeKey}` : DISPLAY_ROOT;
+}
+
+/** Where the files come from, in words: no URL, no secret. */
+function sourceNote(row, source) {
+  if (source.kind === 'huggingface') return `${row.upstream.repo}@${String(row.upstream.revision).slice(0, 7)}`;
+  if (source.kind === 'mirror') return row.mirror?.tag ? `release ${row.mirror.tag}` : 'custom base';
+  return source.reason || null;
 }
 
 /**
@@ -179,6 +195,8 @@ function createModelIpc(deps) {
         ...view,
         state: bad ? 'damaged' : 'installed',
         sizes: { downloadBytes: view.sizes.downloadBytes, diskBytes: (rec.files || []).reduce((n, f) => n + (f.bytes || 0), 0) },
+        // A failed re-download leaves the model intact: the reason rides along, the state does not change.
+        ...(live.state === 'failed' ? { error: live.error || null } : {}),
         lastUsedAt: rec.lastUsedAt || null,
         adopted: Boolean(rec.adopted),
         verifiedAt: rec.verifiedAt || null,
@@ -203,10 +221,10 @@ function createModelIpc(deps) {
         break;
       case 'installed':
         if (!selected) out.push('use');
-        if (!row.bundled) { out.push('verify'); if (!selected) out.push('remove'); }
+        if (!row.bundled && !selected) out.push('redownload', 'remove');
         break;
       case 'damaged':
-        out.push('repair', 'verify');
+        out.push('repair');
         if (!selected) out.push('remove');
         break;
       default: // not-installed
@@ -238,15 +256,19 @@ function createModelIpc(deps) {
     // Where the files come from: mirror | huggingface | none (not downloadable yet).
     const source = row.bundled ? { kind: 'none', reason: null } : store.sourceFor(row);
     const isSelected = Boolean(selected && selected.modelId === row.id);
+    const details = detailsFor(row, view, source, view.variant ? recs[keyOf(row.id, view.variant)] : null);
     return {
       id: row.id,
       group: row.engine,
       label: row.label,
+      short: row.short,
+      details,
       publisher: row.publisher,
       languages: row.languages,
       version: row.version,
       status: row.status,
       statusReason: row.statusReason || null,
+      shortReason: row.shortReason || null,
       experimental: row.status === 'experimental',
       bundled: row.bundled === true,
       selected: isSelected,
@@ -274,8 +296,48 @@ function createModelIpc(deps) {
       loaderAvailable: loader ? loader.runtime !== false : false,
       measured: row.measured || null,
       actions: actionsFor(row, view, isSelected),
-      ...(row.status === 'experimental' ? { confirm: 'experimental' } : {}),
     };
+  }
+
+  /**
+   * Everything the app log (and the Debug button) says about a model. Display
+   * facts only: no secret, no user name (the folder is the %LOCALAPPDATA% form).
+   */
+  function detailsFor(row, view, source, rec) {
+    const fileBytes = row.bundled
+      ? sumBytes(Object.values(row.variants || {})[0]?.files || [])
+      : null;
+    const licence = row.licence || null;
+    return {
+      source: row.bundled ? 'bundled' : source.kind,
+      sourceNote: row.bundled ? null : sourceNote(row, source),
+      sizeBytes: row.bundled ? (fileBytes.known ? fileBytes.total : null) : view.sizes.downloadBytes,
+      sizeOnDisk: row.bundled ? (fileBytes.known ? fileBytes.total : null) : view.sizes.diskBytes,
+      dir: displayDir(row),
+      version: row.version ?? null,
+      installedAt: (rec && rec.installedAt) || null,
+      licence: licence ? `${licence.spdx} · ${licence.attribution}` : null,
+      requires: row.requires || null,
+      status: row.status,
+      statusReason: row.statusReason || null,
+    };
+  }
+
+  /** One log line for a select / install / remove event: ids, byte counts, relative paths. */
+  function detailLine(event, row, variant, extra = '') {
+    try {
+      const recs = records();
+      const source = row.bundled ? { kind: 'none', reason: null } : store.sourceFor(row);
+      const v = variant || primaryVariant(row);
+      const view = v ? variantView(row, v, recs) : { sizes: { downloadBytes: null, diskBytes: 0 } };
+      const d = detailsFor(row, view, source, v ? recs[keyOf(row.id, v)] : null);
+      const note = d.sourceNote ? ` (${d.sourceNote})` : '';
+      log(`Model ${event}: id=${row.id}${v ? ` variant=${v}` : ''} source=${d.source}${note} size=${d.sizeBytes ?? 'unknown'} `
+        + `onDisk=${d.sizeOnDisk} dir=${d.dir} version=${d.version} installed=${d.installedAt || 'never'} `
+        + `licence=${(row.licence && row.licence.spdx) || 'unknown'} status=${d.status}${extra ? ` ${extra}` : ''}`);
+    } catch (e) {
+      log(`Model ${event}: id=${row && row.id} (could not describe: ${errText(e)})`);
+    }
   }
 
   async function remoteEntries(selected) {
@@ -291,7 +353,7 @@ function createModelIpc(deps) {
       seen.add(m.id);
       const isSelected = Boolean(selected && selected.engine === 'remote' && selected.modelId === m.id);
       out.push({
-        id: m.id, group: 'remote', label: m.label || m.id, publisher: null, languages: null,
+        id: m.id, group: 'remote', label: m.label || m.id, short: m.label || m.id, publisher: null, languages: null,
         status: 'ready', statusReason: null, experimental: false, bundled: false, selected: isSelected,
         state: 'available', reachable: true, actions: isSelected ? [] : ['use'],
       });
@@ -299,7 +361,7 @@ function createModelIpc(deps) {
     // A saved remote choice stays visible even when the server is not answering.
     if (selected && selected.engine === 'remote' && selected.modelId && !seen.has(selected.modelId)) {
       out.unshift({
-        id: selected.modelId, group: 'remote', label: selected.modelId, publisher: null, languages: null,
+        id: selected.modelId, group: 'remote', label: selected.modelId, short: selected.modelId, publisher: null, languages: null,
         status: 'ready', statusReason: null, experimental: false, bundled: false, selected: true,
         state: 'available', reachable: false, actions: [],
       });
@@ -343,7 +405,12 @@ function createModelIpc(deps) {
     // An ensure/prefetch writing the same files must finish first (one writer per file).
     const writing = ensuring.get(key);
     if (writing) await writing.catch(() => {});
-    const done = installer.install(t.row.id, t.variant);
+    const force = Boolean(opts && opts.force === true);
+    const done = installer.install(t.row.id, t.variant, { force });
+    done.then((r) => {
+      if (r && r.success) detailLine(force ? 'redownload' : 'install', t.row, t.variant);
+      else if (r) log(`Model ${force ? 'redownload' : 'install'} failed: id=${t.row.id} variant=${t.variant} code=${r.code || 'unknown'}${r.cancelled ? ' (cancelled)' : ''}`);
+    }, () => {});
     if (opts && opts.wait === true) {
       const r = await done;
       return r.success ? ok(r) : { ...fail(r.error, r.code), data: r };
@@ -372,33 +439,8 @@ function createModelIpc(deps) {
     if (!r.success) return fail(r.error, r.code);
     marks.delete(keyOf(t.row.id, t.variant));
     lastEnsureError.delete(keyOf(t.row.id, t.variant));
+    log(`Model remove: id=${t.row.id} variant=${t.variant} files=${r.removed.length} freed=${r.freedBytes} dir=${displayDir(t.row)}`);
     return ok(r);
-  }
-
-  /** Run a verify and fold its answer into the marks. */
-  async function runVerify(row, variant) {
-    const key = keyOf(row.id, variant);
-    const r = await installer.verify(row.id, variant);
-    if (r.success) {
-      if (r.ok) marks.delete(key);
-      else marks.set(key, { code: 'damaged', missing: [], wrongSize: [], damaged: r.damaged });
-      push(CATALOG_CHANGED, { modelId: row.id, variant, state: r.ok ? 'verified' : 'damaged' });
-    }
-    return r;
-  }
-
-  async function verify(modelId, variant, opts = {}) {
-    const t = target(modelId, variant);
-    if (t.error) return t.error;
-    const rec = await installs.get(keyOf(t.row.id, t.variant));
-    if (!rec) return fail(`${t.row.id}/${t.variant} is not installed`, 'NOT_INSTALLED');
-    const run = runVerify(t.row, t.variant);
-    if (opts && opts.wait === true) {
-      const r = await run;
-      return r.success ? ok(r) : fail(r.error, r.code);
-    }
-    run.catch((e) => log(`ModelVerify: ${errText(e)}`));
-    return ok({ modelId: t.row.id, variant: t.variant, state: 'verifying' });
   }
 
   // ── Launch ──
@@ -459,11 +501,35 @@ function createModelIpc(deps) {
   }
 
   /**
+   * Log one detail line each time the user's selection changes (the engine's one
+   * writer is `switchModel`). The line is written after the switch succeeded, so a
+   * refused click logs nothing here.
+   */
+  function watchSelection() {
+    if (!engine || typeof engine.switchModel !== 'function' || engine.__modelIpcSelectWatching) return;
+    engine.__modelIpcSelectWatching = true;
+    const original = engine.switchModel.bind(engine);
+    engine.switchModel = async (...args) => {
+      const result = await original(...args);
+      try {
+        if (result && result.success !== false) {
+          const id = args[0];
+          const row = typeof id === 'string' ? registry.get(id) : null;
+          if (row) detailLine('select', row, null);
+          else log(`Model select: id=${String(id).slice(0, MAX_ID_LENGTH)} (server model)`);
+        }
+      } catch (_e) { /* logging must never fail a switch */ }
+      return result;
+    };
+  }
+
+  /**
    * The CPU engine has no "loaded" event of its own: a sidecar run IS the load.
    * Touch lastUsedAt after a successful transcription when the CPU model changed.
    * (Hook for a later wave: engine-manager can call touchLoaded directly.)
    */
   function watchLocalUse() {
+    watchSelection();
     if (!engine || typeof engine.processAudio !== 'function' || engine.__modelIpcWatching) return;
     engine.__modelIpcWatching = true;
     const original = engine.processAudio.bind(engine);
@@ -722,7 +788,6 @@ function createModelIpc(deps) {
     ipcMain.handle('model:install', async (_e, modelId, variant, opts) => safely(() => install(modelId, variant, opts)));
     ipcMain.handle('model:cancel', async (_e, modelId, variant) => safely(() => cancel(modelId, variant)));
     ipcMain.handle('model:remove', async (_e, modelId, variant) => safely(() => remove(modelId, variant)));
-    ipcMain.handle('model:verify', async (_e, modelId, variant, opts) => safely(() => verify(modelId, variant, opts)));
   }
 
   async function safely(fn) {
@@ -730,8 +795,8 @@ function createModelIpc(deps) {
   }
 
   return {
-    register, catalog, install, cancel, remove, verify,
-    adopt, launchCheck, touchLoaded, watchLocalUse, modelLoaded, ensure, prefetch,
+    register, catalog, install, cancel, remove,
+    adopt, launchCheck, touchLoaded, watchLocalUse, watchSelection, detailLine, modelLoaded, ensure, prefetch,
     installer, marks,
   };
 }

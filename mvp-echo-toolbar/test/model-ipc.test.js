@@ -2,7 +2,7 @@
  * WP4: the model picker's main-process side (app/main/model-ipc.js).
  *
  * Two kinds of test:
- *   - the catalog / install / cancel / remove / verify channels, over fixture rows
+ *   - the catalog / install / cancel / remove channels, over fixture rows
  *     and an injected downloader (no model id or store file name from the real
  *     registry appears in these fixtures);
  *   - persistence: a relaunch with the files on disk and a saved choice makes ZERO
@@ -39,7 +39,7 @@ const base = {
   publisher: 'Nobody', languages: ['en'], version: '1', requires: { backend: 'webgpu' }, licence, measured: null,
   mirror: { base: 'http://mirror.test/x' },
 };
-const row = (over) => ({ ...base, loader: 'fx', statusReason: null, status: 'ready', ...over });
+const row = (over) => ({ ...base, loader: 'fx', statusReason: null, status: 'ready', short: over.label, ...over });
 const gpuFiles = () => [
   { name: 'enc.onnx', key: 'encoderUrl', bytes: FILES['enc.onnx'], sha256: null },
   { name: 'dec.onnx', key: 'decoderUrl', bytes: FILES['dec.onnx'], sha256: null },
@@ -71,6 +71,7 @@ function harness({ selected = { engine: 'local', modelId: 'local-bundled-fx' }, 
   const pushes = [];
   const downloads = [];
   const fetches = [];
+  const logs = [];
   const engine = {
     state: selected,
     reported: [],
@@ -78,7 +79,7 @@ function harness({ selected = { engine: 'local', modelId: 'local-bundled-fx' }, 
     reportDownloadProgress(p) { this.reported.push(p); },
   };
   const m = createModelIpc({
-    root, registry, engine,
+    root, registry, engine, log: (...a) => logs.push(a.join(' ')),
     fetchImpl: () => { fetches.push(1); throw new Error('the network must not be touched'); },
     broadcast: (c, p) => pushes.push([c, p]),
     startServer: async () => ({ port: 1 }),
@@ -87,7 +88,7 @@ function harness({ selected = { engine: 'local', modelId: 'local-bundled-fx' }, 
   });
   const handlers = new Map();
   m.register({ handle: (c, fn) => handlers.set(c, fn) });
-  return { root, pushes, downloads, fetches, engine, m, call: (c, ...a) => handlers.get(c)({}, ...a), handlers };
+  return { root, pushes, downloads, fetches, logs, engine, m, call: (c, ...a) => handlers.get(c)({}, ...a), handlers };
 }
 
 const entry = (cat, id) => cat.models.find((e) => e.id === id);
@@ -95,9 +96,9 @@ const entry = (cat, id) => cat.models.find((e) => e.id === id);
 // ── The channels ──
 
 describe('model:catalog', () => {
-  test('registers the five channels and answers {success, data}', async () => {
+  test('registers the four channels and answers {success, data}', async () => {
     const h = harness();
-    assert.deepStrictEqual([...h.handlers.keys()].sort(), ['model:cancel', 'model:catalog', 'model:install', 'model:remove', 'model:verify']);
+    assert.deepStrictEqual([...h.handlers.keys()].sort(), ['model:cancel', 'model:catalog', 'model:install', 'model:remove']);
     const r = await h.call('model:catalog');
     assert.strictEqual(r.success, true);
     assert.deepStrictEqual(Object.keys(r.data.groups).sort(), ['local', 'remote', 'webgpu']);
@@ -126,7 +127,8 @@ describe('model:catalog', () => {
     assert.deepStrictEqual(entry(data, 'webgpu-fx').actions, ['install']);
     const exp = entry(data, 'webgpu-other-fx');
     assert.strictEqual(exp.experimental, true);
-    assert.strictEqual(exp.confirm, 'experimental');
+    assert.ok(!('confirm' in exp), 'no Experimental confirm any more');
+    assert.ok(!('confirm' in entry(data, 'webgpu-fx')));
     const gone = entry(data, 'webgpu-gone-fx');
     assert.strictEqual(gone.state, 'unavailable');
     assert.deepStrictEqual(gone.actions, []);
@@ -140,7 +142,6 @@ describe('model:catalog', () => {
     assert.strictEqual(e.selected, true);
     assert.strictEqual(e.state, 'installed');
     assert.ok(!e.actions.includes('remove') && !e.actions.includes('use'));
-    assert.ok(e.actions.includes('verify'));
   });
 
   test('remote: the server list is appended, a saved remote choice stays visible when the server is silent', async () => {
@@ -169,7 +170,7 @@ describe('input validation', () => {
   const bad = [
     ['not a string', 42], ['empty', ''], ['unknown id', 'webgpu-nope'], ['an object', { id: 'x' }], [null, null],
   ];
-  for (const channel of ['model:install', 'model:cancel', 'model:remove', 'model:verify']) {
+  for (const channel of ['model:install', 'model:cancel', 'model:remove']) {
     for (const [label, value] of bad) {
       test(`${channel} refuses ${label}`, async () => {
         const h = harness();
@@ -277,15 +278,13 @@ describe('install, cancel, remove, verify', () => {
     assert.ok(h.pushes.some(([c, p]) => c === CATALOG_CHANGED && p.state === 'removed'));
   });
 
-  test('verify: a truncated file is marked damaged (nothing deleted) and a repair install restores it', async () => {
-    const h = harness();
+  test('a truncated file is marked damaged by the launch check (nothing deleted) and a repair install restores it', async () => {
+    const h = harness({ selected: { engine: 'webgpu', modelId: 'webgpu-fx' } });
     await h.call('model:install', 'webgpu-fx', 'fp16', { wait: true });
     const victim = path.join(h.root, 'fx__enc.onnx');
     fs.truncateSync(victim, 3);
-    const v = await h.call('model:verify', 'webgpu-fx', 'fp16', { wait: true });
-    assert.strictEqual(v.success, true);
-    assert.strictEqual(v.data.ok, false);
-    assert.ok(fs.existsSync(victim), 'verify deletes nothing');
+    assert.strictEqual(h.m.launchCheck().ok, false);
+    assert.ok(fs.existsSync(victim), 'the check deletes nothing');
     const e = entry((await h.call('model:catalog')).data, 'webgpu-fx');
     assert.strictEqual(e.state, 'damaged');
     assert.ok(e.actions.includes('repair'));
@@ -294,16 +293,6 @@ describe('install, cancel, remove, verify', () => {
     assert.strictEqual(h.downloads.length, calls + 1, 'only the damaged file is fetched');
     assert.strictEqual(fs.statSync(victim).size, FILES['enc.onnx']);
     assert.strictEqual(entry((await h.call('model:catalog')).data, 'webgpu-fx').state, 'installed');
-  });
-
-  test('verify without wait answers at once; verify of a model with no record is refused', async () => {
-    const h = harness();
-    assert.strictEqual((await h.call('model:verify', 'webgpu-fx', 'fp16')).code, 'NOT_INSTALLED');
-    await h.call('model:install', 'webgpu-fx', 'fp16', { wait: true });
-    const r = await h.call('model:verify', 'webgpu-fx', 'fp16');
-    assert.strictEqual(r.data.state, 'verifying');
-    await settle();
-    assert.ok(h.pushes.some(([c, p]) => c === CATALOG_CHANGED && p.state === 'verified'));
   });
 });
 
@@ -670,5 +659,260 @@ describe('persistence: a relaunch with the files on disk and a saved choice make
     assert.strictEqual(r.fetches.length + r.downloads.length, 0);
     const live = await relaunch({ root, remote: [{ id: 'some-server-model', label: 'S' }, { id: 'another' }] });
     assert.deepStrictEqual((await live.m.catalog()).groups.remote.map((e) => e.id), ['some-server-model', 'another']);
+  });
+});
+
+// ── Picker v2: compact names, details, no experimental gate, re-download, log lines ──
+
+describe('picker v2: short names and details', () => {
+  test('every catalog entry carries `short` and a `details` object with the agreed keys', async () => {
+    const h = harness();
+    const { data } = await h.call('model:catalog');
+    for (const e of data.models.filter((x) => x.group !== 'remote')) {
+      assert.strictEqual(typeof e.short, 'string', e.id);
+      assert.deepStrictEqual(Object.keys(e.details).sort(), [
+        'dir', 'installedAt', 'licence', 'requires', 'sizeBytes', 'sizeOnDisk', 'source', 'sourceNote', 'status', 'statusReason', 'version',
+      ], e.id);
+    }
+    const e = entry(data, 'webgpu-fx');
+    assert.strictEqual(e.short, 'GPU one');
+    assert.strictEqual(e.details.source, 'mirror');
+    assert.strictEqual(e.details.sizeBytes, 60);
+    assert.strictEqual(e.details.sizeOnDisk, 0);
+    assert.strictEqual(e.details.installedAt, null);
+    assert.strictEqual(e.details.licence, 'CC-BY-4.0 · Fixture by Nobody');
+    assert.strictEqual(e.details.status, 'ready');
+    assert.strictEqual(entry(data, 'local-bundled-fx').details.source, 'bundled');
+  });
+
+  test('the folder is the %LOCALAPPDATA% form: no absolute path and no user name in details or in the log', async () => {
+    const h = harness();
+    await h.call('model:install', 'webgpu-fx', 'fp16', { wait: true });
+    await h.call('model:install', 'local-dl-fx', 'int8', { wait: true });
+    const { data } = await h.call('model:catalog');
+    assert.strictEqual(entry(data, 'webgpu-fx').details.dir, '%LOCALAPPDATA%\\mvp-echo-toolbar\\models');
+    assert.strictEqual(entry(data, 'local-dl-fx').details.dir, '%LOCALAPPDATA%\\mvp-echo-toolbar\\models\\cpu\\cpufx');
+    assert.strictEqual(entry(data, 'local-dl-fx').details.sizeOnDisk, 30);
+    assert.ok(entry(data, 'webgpu-fx').details.installedAt, 'the install date comes from the record');
+    const everything = JSON.stringify(data) + h.logs.join('\n');
+    assert.ok(!everything.includes(h.root), 'the absolute models path never reaches details or the log');
+    assert.ok(!everything.includes(os.userInfo().username) || os.userInfo().username.length < 3, 'no user name');
+  });
+
+  test('a source pinned to a Hugging Face revision says so by repo and short revision, never a URL', async () => {
+    const reg = createRegistry({ models: [row({
+      id: 'webgpu-hf-fx', engine: 'webgpu', label: 'HF', storeKey: 'hf', mirror: null, defaultVariant: 'fp16',
+      upstream: { repo: 'someone/model', revision: 'abcdef0123456789abcdef0123456789abcdef01' },
+      variants: { fp16: { files: gpuFiles() } },
+    })] });
+    const { data } = await harness({ registry: reg }).call('model:catalog');
+    const d = entry(data, 'webgpu-hf-fx').details;
+    assert.strictEqual(d.source, 'huggingface');
+    assert.strictEqual(d.sourceNote, 'someone/model@abcdef0');
+  });
+});
+
+describe('picker v2: experimental rows behave like ready rows', () => {
+  test('install of an experimental row needs no confirm and succeeds like a ready one', async () => {
+    const h = harness();
+    const r = await h.call('model:install', 'webgpu-other-fx', 'fp16', { wait: true });
+    assert.strictEqual(r.success, true, r.error);
+    assert.strictEqual(h.downloads.length, 3);
+    const e = entry((await h.call('model:catalog')).data, 'webgpu-other-fx');
+    assert.strictEqual(e.state, 'installed');
+    assert.ok(!('confirm' in e));
+  });
+
+  test('ensure of an installed experimental row serves it without a request, like a ready row', async () => {
+    const h = harness({ selected: { engine: 'webgpu', modelId: 'webgpu-other-fx' } });
+    await h.call('model:install', 'webgpu-other-fx', 'fp16', { wait: true });
+    h.downloads.length = 0;
+    const r = await h.m.ensure('fp16', 'webgpu-other-fx');
+    assert.strictEqual(r.success, true, r.error);
+    assert.strictEqual(h.downloads.length + h.fetches.length, 0);
+  });
+
+  test('an unavailable row is still refused, with its code and reason', async () => {
+    const h = harness();
+    const r = await h.call('model:install', 'webgpu-gone-fx', 'fp16');
+    assert.strictEqual(r.success, false);
+    assert.ok(r.code);
+    const via = await h.m.installer.install('webgpu-gone-fx', 'fp16');
+    assert.strictEqual(via.code, 'NOT_INSTALLABLE');
+    assert.match(via.error, /Needs a runtime we do not ship/);
+  });
+
+  test('a row with no source is refused with NOT_MIRRORED, experimental or not', async () => {
+    const reg = createRegistry({ models: [row({
+      id: 'webgpu-nosrc-fx', engine: 'webgpu', label: 'No source', storeKey: 'ns', status: 'experimental', statusReason: 'x', mirror: null,
+      upstream: { repo: 'a/b', revision: null }, defaultVariant: 'fp16', variants: { fp16: { files: gpuFiles() } },
+    })] });
+    const h = harness({ registry: reg });
+    const r = await h.call('model:install', 'webgpu-nosrc-fx', 'fp16', { wait: true });
+    assert.strictEqual(r.success, false);
+    assert.strictEqual(r.code, 'NOT_MIRRORED');
+    assert.match(r.error, /not mirrored yet/);
+    assert.strictEqual(h.downloads.length, 0);
+  });
+});
+
+describe('picker v2: model:install {force:true} (Re-download)', () => {
+  const sha = (n) => require('crypto').createHash('sha256').update(Buffer.alloc(n, 7)).digest('hex');
+  const shaRow = () => createRegistry({ models: [row({
+    id: 'webgpu-redl-fx', engine: 'webgpu', label: 'Redl', storeKey: 'rd', defaultVariant: 'fp16',
+    variants: { fp16: { files: gpuFiles().map((f) => ({ ...f, sha256: sha(f.bytes) })) } },
+  }), ...FIXTURE.models] });
+
+  /** Downloader that records what existed when it was called and what it was asked to write. */
+  function spyDownload(seen, { fill = 9, fail = false } = {}) {
+    return async (url, dest, o) => {
+      const final = dest.replace(/\.redl$/, '');
+      seen.push({ dest, sha256: o.sha256, workingExisted: fs.existsSync(final), workingBytes: fs.existsSync(final) ? fs.readFileSync(final)[0] : null });
+      if (fail) throw Object.assign(new Error('network down'), { code: 'ECONNRESET' });
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, Buffer.alloc(o.expectedBytes, fill));
+    };
+  }
+  const bytesOf = (root, name) => fs.readFileSync(path.join(root, name))[0];
+
+  test('every file is fetched again to a temporary name, sha-checked, and renamed over; the working file is never deleted first', async () => {
+    const seen = [];
+    const h = harness({ registry: shaRow() });
+    await h.call('model:install', 'webgpu-redl-fx', 'fp16', { wait: true });
+    assert.strictEqual(bytesOf(h.root, 'rd__enc.onnx'), 7);
+    // a second harness over the same root, with a downloader that spies
+    const registry = shaRow();
+    const m2 = createModelIpc({
+      root: h.root, registry, engine: { state: { engine: 'local', modelId: 'local-bundled-fx' }, reportDownloadProgress() {} },
+      fetchImpl: () => { throw new Error('no network'); }, log: () => {},
+      installerOverrides: { download: spyDownload(seen), downloadMulti: spyDownload(seen) },
+    });
+    const r = await m2.install('webgpu-redl-fx', 'fp16', { wait: true, force: true });
+    assert.strictEqual(r.success, true, r.error);
+    assert.strictEqual(seen.length, 3, 'all three files, though all were complete');
+    for (const s of seen) {
+      assert.match(s.dest, /\.redl$/, 'downloaded beside the working file');
+      assert.strictEqual(s.workingExisted, true, 'the working file was still there while the new one downloaded');
+      assert.strictEqual(s.workingBytes, 7);
+      assert.match(s.sha256, /^[0-9a-f]{64}$/, 'the row sha256 is checked by the downloader before the rename');
+    }
+    assert.strictEqual(bytesOf(h.root, 'rd__enc.onnx'), 9, 'renamed over the old file');
+    assert.deepStrictEqual(fs.readdirSync(h.root).filter((n) => /\.(redl|part)$/.test(n)), []);
+    assert.ok(modelInstalls.getRecord(h.root, 'webgpu-redl-fx', 'fp16').record.installedAt);
+  });
+
+  test('without force the same call downloads nothing (complete files are reused)', async () => {
+    const h = harness({ registry: shaRow() });
+    await h.call('model:install', 'webgpu-redl-fx', 'fp16', { wait: true });
+    h.downloads.length = 0;
+    const r = await h.call('model:install', 'webgpu-redl-fx', 'fp16', { wait: true });
+    assert.strictEqual(r.success, true);
+    assert.strictEqual(h.downloads.length, 0);
+  });
+
+  test('a failed re-download leaves the model, its files and its record exactly as they were', async () => {
+    const seen = [];
+    const h = harness({ registry: shaRow() });
+    await h.call('model:install', 'webgpu-redl-fx', 'fp16', { wait: true });
+    const before = modelInstalls.getRecord(h.root, 'webgpu-redl-fx', 'fp16').record;
+    const m2 = createModelIpc({
+      root: h.root, registry: shaRow(), engine: { state: { engine: 'local', modelId: 'local-bundled-fx' }, reportDownloadProgress() {}, remoteAdapter: { listModels: async () => [] } },
+      fetchImpl: () => { throw new Error('no network'); }, log: () => {},
+      installerOverrides: { download: spyDownload(seen, { fail: true }), downloadMulti: spyDownload(seen, { fail: true }), retryDelayMs: 0, sleep: async () => {} },
+    });
+    const r = await m2.install('webgpu-redl-fx', 'fp16', { wait: true, force: true });
+    assert.strictEqual(r.success, false);
+    assert.strictEqual(bytesOf(h.root, 'rd__enc.onnx'), 7, 'the working file is untouched');
+    assert.deepStrictEqual(modelInstalls.getRecord(h.root, 'webgpu-redl-fx', 'fp16').record, before);
+    assert.deepStrictEqual(fs.readdirSync(h.root).filter((n) => /\.(redl|part)$/.test(n)), []);
+    const e = entry(await m2.catalog().then((c) => ({ models: c.models })), 'webgpu-redl-fx');
+    assert.strictEqual(e.state, 'installed', 'still a working model');
+    assert.ok(e.error, 'the reason rides along for the row');
+    assert.ok(!e.actions.includes('repair'));
+  });
+
+  test('a stale temporary file from an earlier crash is not mistaken for a finished download', async () => {
+    const seen = [];
+    const h = harness({ registry: shaRow() });
+    await h.call('model:install', 'webgpu-redl-fx', 'fp16', { wait: true });
+    fs.writeFileSync(path.join(h.root, 'rd__enc.onnx.redl'), Buffer.alloc(30, 1));
+    let sawStale = null;
+    const dl = async (url, dest, o) => { if (dest.endsWith('enc.onnx.redl')) sawStale = fs.existsSync(dest); return spyDownload(seen)(url, dest, o); };
+    const m2 = createModelIpc({
+      root: h.root, registry: shaRow(), engine: { state: { engine: 'local', modelId: 'local-bundled-fx' }, reportDownloadProgress() {} },
+      fetchImpl: () => { throw new Error('no network'); }, log: () => {},
+      installerOverrides: { download: dl, downloadMulti: dl },
+    });
+    assert.strictEqual((await m2.install('webgpu-redl-fx', 'fp16', { wait: true, force: true })).success, true);
+    assert.strictEqual(sawStale, false);
+    assert.strictEqual(bytesOf(h.root, 'rd__enc.onnx'), 9);
+  });
+
+  test('the selected model cannot be re-downloaded in place; nothing is fetched', async () => {
+    const h = harness({ registry: shaRow(), selected: { engine: 'webgpu', modelId: 'webgpu-redl-fx' } });
+    await h.call('model:install', 'webgpu-redl-fx', 'fp16', { wait: true });
+    h.downloads.length = 0;
+    const r = await h.call('model:install', 'webgpu-redl-fx', 'fp16', { wait: true, force: true });
+    assert.strictEqual(r.success, false);
+    assert.strictEqual(r.code, 'SELECTED');
+    assert.strictEqual(h.downloads.length, 0);
+  });
+
+  test('force on the bundled model is refused', async () => {
+    const h = harness();
+    const r = await h.call('model:install', 'local-bundled-fx', 'int8', { wait: true, force: true });
+    assert.strictEqual(r.success, false);
+    assert.strictEqual(r.code, 'BUNDLED');
+  });
+
+  test('an installed, non-selected, non-bundled row offers Re-download and Remove; the selected one offers neither', async () => {
+    const h = harness({ registry: shaRow() });
+    await h.call('model:install', 'webgpu-redl-fx', 'fp16', { wait: true });
+    const e = entry((await h.call('model:catalog')).data, 'webgpu-redl-fx');
+    assert.ok(e.actions.includes('redownload') && e.actions.includes('remove'));
+    const sel = harness({ registry: shaRow(), selected: { engine: 'webgpu', modelId: 'webgpu-redl-fx' } });
+    await sel.call('model:install', 'webgpu-redl-fx', 'fp16', { wait: true });
+    const e2 = entry((await sel.call('model:catalog')).data, 'webgpu-redl-fx');
+    assert.ok(!e2.actions.includes('redownload') && !e2.actions.includes('remove'));
+  });
+});
+
+describe('picker v2: one detail log line per select, install and remove', () => {
+  test('install logs one line with ids and byte counts, and a failed one logs its code', async () => {
+    const h = harness();
+    await h.call('model:install', 'webgpu-fx', 'fp16', { wait: true });
+    await settle();
+    const lines = h.logs.filter((l) => l.startsWith('Model install:'));
+    assert.strictEqual(lines.length, 1);
+    assert.match(lines[0], /id=webgpu-fx variant=fp16 source=mirror \(.*\) size=60 onDisk=60 dir=%LOCALAPPDATA%\\mvp-echo-toolbar\\models version=1 installed=\d{4}-.* licence=CC-BY-4.0 status=ready/);
+    const bad = harness({ download: async () => { throw Object.assign(new Error('boom'), { code: 'SHA_MISMATCH' }); } });
+    await bad.call('model:install', 'webgpu-fx', 'fp16', { wait: true });
+    await settle();
+    assert.ok(bad.logs.some((l) => /^Model install failed: id=webgpu-fx variant=fp16 code=SHA_MISMATCH/.test(l)), bad.logs.join('\n'));
+  });
+
+  test('remove logs one line with the file count and freed bytes', async () => {
+    const h = harness();
+    await h.call('model:install', 'webgpu-fx', 'fp16', { wait: true });
+    const r = await h.call('model:remove', 'webgpu-fx', 'fp16');
+    assert.strictEqual(r.success, true);
+    const lines = h.logs.filter((l) => l.startsWith('Model remove:'));
+    assert.strictEqual(lines.length, 1);
+    assert.match(lines[0], /id=webgpu-fx variant=fp16 files=3 freed=60 dir=%LOCALAPPDATA%/);
+  });
+
+  test('a successful switch logs one select line; a refused one logs none; a server model logs its id only', async () => {
+    const h = harness();
+    h.engine.switchModel = async (id) => (id === 'webgpu-gone-fx' ? { success: false, error: 'no' } : { success: true, modelId: id });
+    h.m.watchSelection();
+    h.m.watchSelection(); // idempotent
+    await h.engine.switchModel('webgpu-fx');
+    await h.engine.switchModel('webgpu-gone-fx');
+    await h.engine.switchModel('some-server-model');
+    const lines = h.logs.filter((l) => l.startsWith('Model select:'));
+    assert.strictEqual(lines.length, 2);
+    assert.match(lines[0], /^Model select: id=webgpu-fx variant=fp16 source=mirror/);
+    assert.strictEqual(lines[1], 'Model select: id=some-server-model (server model)');
+    assert.ok(!h.logs.join('\n').includes(h.root));
   });
 });

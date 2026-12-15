@@ -28,7 +28,6 @@ import { AudioCapture, captureRecoveryOptedIn } from './audio/AudioCapture';
 import { switchOn } from './switches';
 import { playCompletionSound } from './audio/completion-sound';
 import { playWarningSound } from './audio/warning-sound';
-import { optionalCuesOff } from './audio/sound-volume';
 import { playStartSound } from './audio/start-sound';
 import { playRefusedSound, playNothingHeardSound } from './audio/notice-sounds';
 import { createCuePlayer } from './audio/cue-player';
@@ -100,7 +99,7 @@ export default function CaptureApp() {
   const [playCue] = useState(() => createCuePlayer({
     live: { ms: 300, play: playStartSound },
     done: { ms: 500, play: playCompletionSound },
-    countdown: { ms: 1200, play: () => playWarningSound(true) },
+    countdown: { ms: 1200, play: () => playWarningSound() },
     warn: { ms: 1200, play: () => playWarningSound() },
     refused: { ms: 150, play: playRefusedSound },
     nothing: { ms: 360, play: playNothingHeardSound },
@@ -629,19 +628,12 @@ export default function CaptureApp() {
         // Send countdown updates from COUNTDOWN_START_S onward
         if (elapsed >= COUNTDOWN_START_S) {
           const remaining = MAX_RECORDING_S - elapsed;
-          const shown = Promise.resolve(api.sendCountdownUpdate({
+          // A refused or failed update is not an error here: the warning sound plays regardless.
+          void Promise.resolve(api.sendCountdownUpdate({
             active: true,
             remaining,
             total: MAX_RECORDING_S,
-          })).then((r: any) => r?.success !== false, () => false);
-          // Mute may silence the warning only because the popup shows it. The
-          // first update is the one that waits for the popup to open.
-          if (elapsed === COUNTDOWN_START_S) {
-            const thisRecording = countdownIntervalRef.current;
-            void shown.then((ok) => {
-              if (!ok && countdownIntervalRef.current === thisRecording && optionalCuesOff()) playCue('warn');
-            });
-          }
+          })).catch(() => {});
         }
 
         // At AUTO_STOP_S: auto-stop recording

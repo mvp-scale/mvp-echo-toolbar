@@ -108,7 +108,7 @@ describe('the popup and welcome windows', () => {
     const { boundedIpc, ipcDeadlineMs } = await load();
     clock(t);
     const ipc = boundedIpc({ invoke: never });
-    for (const channel of ['engine:list-models', 'engine:switch-model', 'cloud:get-config', 'webgpu:model-status']) {
+    for (const channel of ['engine:list-models', 'engine:switch-model', 'cloud:get-config', 'webgpu:check-availability']) {
       let error;
       ipc.invoke(channel).catch((e) => { error = e; });
       await after(t, ipcDeadlineMs(channel));
