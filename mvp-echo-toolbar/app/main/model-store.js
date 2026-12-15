@@ -24,51 +24,169 @@ const fs = require('fs');
 const path = require('path');
 const { downloadFile, downloadParts } = require('./model-downloader');
 
-/**
- * Where the assets are published. Overridable so an air-gapped or
- * firewalled deployment can point at its own mirror without a rebuild — the
- * files are static and content-identical wherever they are served from.
- */
-const DEFAULT_BASE =
-  process.env.MVP_MODEL_BASE ||
-  'https://github.com/mvp-scale/mvp-echo-toolbar/releases/download/models-parakeet-tdt-0.6b-v2';
+/** Where a published release lives, for rows that name a tag instead of a base URL. */
+const RELEASE_ROOT = 'https://github.com/mvp-scale/mvp-echo-toolbar/releases/download';
 
 /**
- * What each encoder variant needs on disk.
- *
- * `bytes` is the authority for "is this file already complete" — it is checked
- * on every launch, so a truncated or antivirus-mangled file self-heals instead
- * of failing to load forever. Sizes are EXACT byte counts from the upstream repo
- * API — not converted from megabytes, because this is compared with ===.
+ * The v2 GPU model is the registry's one legacy-named WebGPU row (flat store
+ * names, adopted in place). Found by that property, not by id, so no model name
+ * is written down here: the registry is the only place that has one.
  */
-const MANIFEST = {
-  fp16: [
-    { name: 'encoder-model.fp16.onnx', bytes: 1238960452, key: 'encoderUrl' },
-    { name: 'decoder_joint-model.int8.onnx', bytes: 8998286, key: 'decoderUrl' },
-    { name: 'vocab.txt', bytes: 10409, key: 'tokenizerUrl' },
-  ],
-  /**
-   * fp32 — for GPUs without shader-f16. Two differences from the others:
-   * the weights are an external `.onnx.data` sidecar, and that sidecar is
-   * 2,435 MB, over GitHub's 2 GB per-asset cap, so it is published as parts.
-   */
-  fp32: [
-    { name: 'encoder-model.onnx', bytes: 41770866, key: 'encoderUrl' },
-    {
-      name: 'encoder-model.onnx.data',
-      bytes: 2435420160,
-      key: 'encoderDataUrl',
-      parts: ['encoder-model.onnx.data.part0', 'encoder-model.onnx.data.part1'],
-    },
-    { name: 'decoder_joint-model.int8.onnx', bytes: 8998286, key: 'decoderUrl' },
-    { name: 'vocab.txt', bytes: 10409, key: 'tokenizerUrl' },
-  ],
-  int8: [
-    { name: 'encoder-model.int8.onnx', bytes: 652184014, key: 'encoderUrl' },
-    { name: 'decoder_joint-model.int8.onnx', bytes: 8998286, key: 'decoderUrl' },
-    { name: 'vocab.txt', bytes: 10409, key: 'tokenizerUrl' },
-  ],
-};
+const V2_ROW = require('../stt/model-registry').list()
+  .find((r) => r.engine === 'webgpu' && r.legacyNames && !r.bundled);
+if (!V2_ROW) throw new Error('model-store: the registry has no legacy-named WebGPU row');
+
+/**
+ * Where the assets are published. Overridable so an air-gapped or
+ * firewalled deployment can point at its own mirror without a rebuild, since the
+ * files are static and content-identical wherever they are served from.
+ */
+const DEFAULT_BASE = process.env.MVP_MODEL_BASE
+  || (V2_ROW.mirror.base ? V2_ROW.mirror.base : `${RELEASE_ROOT}/${V2_ROW.mirror.tag}`);
+
+/**
+ * Store name of one upstream file.
+ *
+ * GPU models are served flat from the models root, so a second model's
+ * vocabulary file (93,939 B) must not overwrite the v2 one (10,409 B): they get a
+ * `<storeKey>__` prefix. An empty storeKey is the legacy v2 shape and keeps the
+ * upstream name byte-for-byte. CPU models are never served; each gets its own
+ * folder with upstream names, because ONNX graphs name their weight file.
+ *
+ * Names use `/` everywhere, including for CPU folders, so a record written on
+ * one OS means the same on another; `storePath` converts at the filesystem edge.
+ */
+function storeName(row, upstream) {
+  if (row.engine === 'local') {
+    if (!row.storeKey) throw new Error(`model row ${row.id}: a CPU model needs a storeKey (its folder name)`);
+    return `cpu/${row.storeKey}/${upstream}`;
+  }
+  return row.storeKey ? `${row.storeKey}__${upstream}` : upstream;
+}
+
+/** Absolute path of a store name (forward-slash, relative to the models root). */
+function storePath(dir, name) {
+  return path.join(dir, ...String(name).split('/'));
+}
+
+/**
+ * THE ONE PLACE a registry row's shape is read (plan §2): `variants.<v>.files[]`
+ * of `{name, key|arg, bytes, sha256, parts?}`. Everything below works on the
+ * manifest this returns — `{ <variant>: [{name (store), upstream, bytes, sha256,
+ * key, arg, parts}] }` — which is the same shape MANIFEST has always had, with
+ * store names that may differ from upstream names.
+ */
+function manifestFromRow(row) {
+  if (!row || typeof row !== 'object' || !row.variants) throw new Error('manifestFromRow: row has no variants');
+  const manifest = {};
+  for (const [variant, spec] of Object.entries(row.variants)) {
+    manifest[variant] = (spec.files || []).map((f) => ({
+      name: storeName(row, f.name),
+      upstream: f.name,
+      bytes: f.bytes,
+      sha256: f.sha256 || null,
+      ...(f.key ? { key: f.key } : {}),
+      ...(f.arg ? { arg: f.arg } : {}),
+      ...(Array.isArray(f.parts) ? { parts: f.parts } : {}),
+    }));
+  }
+  return manifest;
+}
+
+/**
+ * What each v2 encoder variant needs on disk, read from the registry row (the
+ * one place the sizes and names are written). `bytes` is the authority for "is
+ * this file already complete": it is checked on every launch, so a truncated or
+ * antivirus-mangled file self-heals instead of failing to load forever. The
+ * shape is the one this table has always had, `{name, bytes, key, parts?}`;
+ * fp32's weights are an external sidecar over GitHub's 2 GB asset cap, so they
+ * are published as `parts`.
+ */
+const MANIFEST = Object.fromEntries(Object.entries(manifestFromRow(V2_ROW)).map(([variant, files]) => [
+  variant,
+  files.map((f) => ({ name: f.name, bytes: f.bytes, key: f.key, ...(f.parts ? { parts: f.parts } : {}) })),
+]));
+
+/** The reason shown when a row has no download source. */
+const NOT_MIRRORED = 'not mirrored yet: run npm run mirror-model';
+const HF_ROOT = 'https://huggingface.co';
+
+const isV2Row = (row) => Boolean(row) && row.id === V2_ROW.id;
+
+/**
+ * Where a row's files come from (decision M1):
+ *   - 'mirror'      the row's own mirror (a release tag or base URL), or a custom
+ *                   MVP_MODEL_BASE;
+ *   - 'huggingface' no mirror, but a pinned upstream revision: the files come from
+ *                   that exact revision;
+ *   - 'none'        neither. The row cannot be installed or fetched.
+ * Never the v2 release for a row that is not the v2 row.
+ *
+ * @returns {{kind: 'mirror'|'huggingface'|'none', base: string|null, reason: string|null}}
+ */
+function sourceFor(row) {
+  const env = process.env.MVP_MODEL_BASE;
+  // The v2 row's files are flat under the base, as they always have been. Any other
+  // row gets its own folder, so two models' same-named files never collide.
+  if (env) {
+    const sub = isV2Row(row) || !row ? '' : `/${row.mirror?.tag || row.storeKey || row.id}`;
+    return { kind: 'mirror', base: `${env}${sub}`, reason: null };
+  }
+  if (row?.mirror?.base) return { kind: 'mirror', base: row.mirror.base, reason: null };
+  if (row?.mirror?.tag) return { kind: 'mirror', base: `${RELEASE_ROOT}/${row.mirror.tag}`, reason: null };
+  if (!row) return { kind: 'mirror', base: DEFAULT_BASE, reason: null };
+  const up = row.upstream;
+  if (up && typeof up.repo === 'string' && up.repo && typeof up.revision === 'string' && up.revision) {
+    return { kind: 'huggingface', base: `${HF_ROOT}/${up.repo}/resolve/${up.revision}`, reason: null };
+  }
+  return { kind: 'none', base: null, reason: NOT_MIRRORED };
+}
+
+/**
+ * Base URL the row's files are fetched from, or null when it has no source.
+ * An explicit `override` (tests, callers that already chose) wins; otherwise see
+ * sourceFor. Never falls back to the v2 release for a row that is not the v2 row.
+ */
+function baseFor(row, override) {
+  if (override) return override;
+  return sourceFor(row).base;
+}
+
+/**
+ * The URL(s) of one manifest file: `{url}` for a single file, `{parts}` for a
+ * file the mirror publishes in pieces. Parts exist only because GitHub caps a
+ * release asset at 2 GB; Hugging Face serves the whole file under its own name.
+ */
+function sourceUrls(row, f, source) {
+  const base = source.base;
+  if (source.kind !== 'huggingface' && Array.isArray(f.parts)) return { parts: f.parts.map((p) => `${base}/${p}`) };
+  return { url: `${base}/${f.upstream ?? f.name}` };
+}
+
+/** A file counts as present when it has its recorded size, or, size unknown, when it is not empty. */
+const sizeOk = (size, bytes) => (typeof bytes === 'number' ? size === bytes : size > 0);
+
+/** The size on disk of a store file, or null. */
+function sizeOnDisk(dir, name) {
+  try { return fs.statSync(storePath(dir, name)).size; } catch { return null; }
+}
+
+/**
+ * Every store name some install record lists, except the ones in `exclude`
+ * (record keys). A file is deletable only when it is not in this set: two models
+ * (or two variants) may share one.
+ *
+ * @param {Object<string, {files: {store: string}[]}>} records  key -> record
+ */
+function recordedNames(records, exclude = []) {
+  const skip = new Set(exclude);
+  const names = new Set();
+  for (const [key, rec] of Object.entries(records || {})) {
+    if (skip.has(key)) continue;
+    for (const f of rec?.files || []) names.add(f.store);
+  }
+  return names;
+}
 
 /**
  * The directory holding model blobs.
@@ -87,7 +205,7 @@ function isComplete(variant, dir, manifest = MANIFEST) {
   if (!files) return false;
   return files.every((f) => {
     try {
-      return fs.statSync(path.join(dir, f.name)).size === f.bytes;
+      return sizeOk(fs.statSync(storePath(dir, f.name)).size, f.bytes);
     } catch {
       return false;
     }
@@ -102,14 +220,15 @@ function isComplete(variant, dir, manifest = MANIFEST) {
  * disk use — and a machine that moves fp32 -> fp16 has no further use for the
  * files it just stopped loading.
  */
-function pruneOtherVariants(keep, dir, manifest = MANIFEST) {
+function pruneOtherVariants(keep, dir, manifest = MANIFEST, { protect = new Set() } = {}) {
   const wanted = new Set([...(manifest[keep] || []), ...(manifest.fp16 || [])].map((f) => f.name));
   const removed = [];
   for (const variant of Object.keys(manifest)) {
     if (variant === keep) continue;
     for (const f of manifest[variant]) {
       if (wanted.has(f.name)) continue; // shared between variants (decoder, vocab)
-      const p = path.join(dir, f.name);
+      if (protect.has(f.name)) continue; // another record (model or variant) lists it
+      const p = storePath(dir, f.name);
       try {
         if (fs.existsSync(p)) { fs.rmSync(p, { force: true }); removed.push(f.name); }
       } catch { /* a file we cannot delete is not a reason to fail the load */ }
@@ -124,11 +243,15 @@ function pruneOtherVariants(keep, dir, manifest = MANIFEST) {
  * that works in favour of one that then fails to load.
  *
  * Does nothing while any download is writing into the directory.
+ *
+ * Scoped: `manifest` is ONE model's variants, so another model's files are never
+ * candidates; `opts.protect` (see recordedNames) additionally spares any file a
+ * record of another model or variant lists.
  */
-function pruneAfterLoad(loaded, dir, manifest = MANIFEST) {
+function pruneAfterLoad(loaded, dir, manifest = MANIFEST, opts = {}) {
   if (!Object.hasOwn(manifest, loaded)) return [];
   if (inFlight.size > 0 || !isComplete(loaded, dir, manifest)) return [];
-  return pruneOtherVariants(loaded, dir, manifest);
+  return pruneOtherVariants(loaded, dir, manifest, opts);
 }
 
 /** Longest the store stays quiet while bytes are still arriving. */
@@ -180,26 +303,33 @@ function throttleProgress(emit, now) {
  */
 const inFlight = new Map();
 
+/**
+ * `ensureModel(variant)` is the v2 shim and stays as is. For any other model pass
+ * `{ row }` (a registry row): the manifest, store names and URLs come from it,
+ * and single-flight is per `modelId/variant`.
+ */
 async function ensureModel(variant, opts = {}) {
-  const pending = inFlight.get(variant);
+  const key = `${opts.row?.id ?? ''}/${variant}`;
+  const pending = inFlight.get(key);
   if (pending) return pending;
 
   const run = _ensureModel(variant, opts)
     // Cleared on BOTH paths: caching a rejection would make one network blip
     // permanent for the life of the process.
-    .finally(() => { inFlight.delete(variant); });
+    .finally(() => { inFlight.delete(key); });
 
-  inFlight.set(variant, run);
+  inFlight.set(key, run);
   return run;
 }
 
 async function _ensureModel(variant, opts = {}) {
   const {
     dir = modelDir(opts),
-    base = DEFAULT_BASE,
+    row = null,
     fetchImpl,
     onProgress,
     connections = 8,
+    signal,
     /**
      * How a file on disk becomes a URL the renderer may fetch — supplied by the
      * loopback server, which owns the port and the per-session token.
@@ -217,7 +347,7 @@ async function _ensureModel(variant, opts = {}) {
     downloadMulti = downloadParts,
     // Injected so tests can declare byte-sized files instead of writing
     // gigabytes to disk to exercise a size check.
-    manifest = MANIFEST,
+    manifest = row ? manifestFromRow(row) : MANIFEST,
     now = Date.now,
   } = opts;
 
@@ -231,29 +361,40 @@ async function _ensureModel(variant, opts = {}) {
 
   fs.mkdirSync(dir, { recursive: true });
 
-  const total = files.reduce((n, f) => n + f.bytes, 0);
+  const source = opts.base ? { kind: 'mirror', base: opts.base }
+    : row ? sourceFor(row) : { kind: 'mirror', base: DEFAULT_BASE };
+  const total = files.reduce((n, f) => n + (f.bytes || 0), 0);
   let done = 0;
   const emit = throttleProgress((p) => onProgress?.(p), now);
+  const pctOf = (loaded) => (total ? Math.min(100, Math.round((loaded / total) * 100)) : 0);
 
   for (const f of files) {
-    const dest = path.join(dir, f.name);
+    const dest = storePath(dir, f.name);
     const report = ({ loaded }) => emit({
       file: f.name,
       loaded: done + loaded,
       total,
-      pct: Math.round(((done + loaded) / total) * 100),
+      pct: pctOf(done + loaded),
     });
 
-    if (Array.isArray(f.parts)) {
-      await downloadMulti(f.parts.map((p) => `${base}/${p}`), dest, {
-        fetchImpl, onProgress: report, expectedBytes: f.bytes, connections,
-      });
-    } else {
-      await download(`${base}/${f.name}`, dest, {
-        fetchImpl, onProgress: report, expectedBytes: f.bytes, connections,
-      });
+    // Size not recorded: what is on disk and not empty is accepted, with no request.
+    const present = sizeOnDisk(dir, f.name);
+    const complete = present !== null && sizeOk(present, f.bytes);
+    if (complete && typeof f.bytes !== 'number') {
+      done += present;
+      continue;
     }
-    done += f.bytes;
+    // From here the file may have to be fetched: a row with no source cannot do that.
+    if (source.kind === 'none') {
+      if (complete) { done += present; continue; }
+      throw Object.assign(new Error(`${row.id}: ${source.reason}`), { code: 'NOT_MIRRORED' });
+    }
+
+    const where = sourceUrls(row, f, source);
+    const common = { fetchImpl, onProgress: report, expectedBytes: f.bytes, connections, sha256: f.sha256 || null, signal };
+    if (where.parts) await downloadMulti(where.parts, dest, common);
+    else await download(where.url, dest, common);
+    done += f.bytes || sizeOnDisk(dir, f.name) || 0;
   }
 
   // Nothing is deleted here. Bytes on disk are not yet a model that loads: see
@@ -264,14 +405,19 @@ async function _ensureModel(variant, opts = {}) {
   // fromUrls derives the external-data path as `filenames.encoder + '.data'`.
   // Without filenames it attaches no external data at all and the fp32 session
   // loads a graph with no weights — which fails late and obscurely.
+  // These stay the UPSTREAM names even when the store name carries a prefix:
+  // parakeet.js derives the `.data` sidecar from them.
+  const upstreamOf = (f) => f && (f.upstream ?? f.name);
   const filenames = {
-    encoder: files.find((f) => f.key === 'encoderUrl')?.name,
-    decoder: files.find((f) => f.key === 'decoderUrl')?.name,
+    encoder: upstreamOf(files.find((f) => f.key === 'encoderUrl')),
+    decoder: upstreamOf(files.find((f) => f.key === 'decoderUrl')),
   };
 
   return { dir, urls, filenames, bytes: total };
 }
 
 module.exports = {
-  MANIFEST, DEFAULT_BASE, modelDir, isComplete, pruneOtherVariants, pruneAfterLoad, ensureModel,
+  MANIFEST, DEFAULT_BASE, RELEASE_ROOT, modelDir, isComplete, pruneOtherVariants, pruneAfterLoad, ensureModel,
+  manifestFromRow, storeName, storePath, baseFor, sourceFor, sourceUrls, sizeOk, sizeOnDisk, NOT_MIRRORED,
+  recordedNames, throttleProgress,
 };

@@ -378,3 +378,187 @@ describe('ensureModel is single-flight', () => {
     assert.match(i.urls.encoderUrl, /int8/);
   });
 });
+
+/**
+ * Registry rows -> manifest (plan section 2). Fixture rows only: the real model
+ * names live in the registry, never here.
+ */
+const { manifestFromRow, storeName, storePath, baseFor, recordedNames, pruneAfterLoad } = require('../app/main/model-store');
+
+const fxRow = (over = {}) => ({
+  id: 'webgpu-fx', engine: 'webgpu', status: 'ready', storeKey: 'fx', version: '1',
+  mirror: { tag: 'models-fx-1' },
+  variants: {
+    fp32: { files: [
+      { name: 'enc.onnx', key: 'encoderUrl', bytes: 100, sha256: 'a'.repeat(64) },
+      { name: 'enc.onnx.data', key: 'encoderDataUrl', bytes: 300, sha256: null, parts: ['enc.onnx.data.part0', 'enc.onnx.data.part1'] },
+      { name: 'dec.onnx', key: 'decoderUrl', bytes: 50 },
+      { name: 'dec.onnx.data', key: 'decoderDataUrl', bytes: 60 },
+      { name: 'vocab.txt', key: 'tokenizerUrl', bytes: 20 },
+    ] },
+    fp16: { files: [
+      { name: 'enc16.onnx', key: 'encoderUrl', bytes: 80 },
+      { name: 'dec.onnx', key: 'decoderUrl', bytes: 50 },
+      { name: 'vocab.txt', key: 'tokenizerUrl', bytes: 20 },
+    ] },
+  },
+  ...over,
+});
+
+describe('manifestFromRow and store names', () => {
+  test('a storeKey prefixes GPU store names; upstream names are kept alongside', () => {
+    const m = manifestFromRow(fxRow());
+    assert.deepStrictEqual(m.fp16.map((f) => f.name), ['fx__enc16.onnx', 'fx__dec.onnx', 'fx__vocab.txt']);
+    assert.deepStrictEqual(m.fp16.map((f) => f.upstream), ['enc16.onnx', 'dec.onnx', 'vocab.txt']);
+    assert.strictEqual(m.fp32[1].parts.length, 2);
+    assert.strictEqual(m.fp32[0].sha256, 'a'.repeat(64));
+    assert.strictEqual(m.fp32[2].sha256, null);
+  });
+
+  test('an empty storeKey is the legacy shape: store names ARE upstream names', () => {
+    const m = manifestFromRow(fxRow({ storeKey: '' }));
+    assert.deepStrictEqual(m.fp16.map((f) => f.name), ['enc16.onnx', 'dec.onnx', 'vocab.txt']);
+  });
+
+  test('a v2-shaped row reproduces MANIFEST exactly (names, bytes, keys, parts)', () => {
+    const row = { id: 'x', engine: 'webgpu', storeKey: '', variants: Object.fromEntries(
+      Object.entries(MANIFEST).map(([v, files]) => [v, { files: files.map((f) => ({
+        name: f.name, key: f.key, bytes: f.bytes, ...(f.parts ? { parts: f.parts } : {}) })) }])) };
+    const built = manifestFromRow(row);
+    for (const [v, files] of Object.entries(MANIFEST)) {
+      assert.deepStrictEqual(built[v].map(({ name, bytes, key, parts }) => ({ name, bytes, key, ...(parts ? { parts } : {}) })), files);
+    }
+  });
+
+  test('CPU rows go to cpu/<storeKey>/ with upstream names, and need a storeKey', () => {
+    const row = { id: 'local-fx', engine: 'local', storeKey: 'fxcpu', variants: { int8: { files: [{ name: 'enc.onnx', arg: '--encoder', bytes: 5 }] } } };
+    const f = manifestFromRow(row).int8[0];
+    assert.strictEqual(f.name, 'cpu/fxcpu/enc.onnx');
+    assert.strictEqual(f.arg, '--encoder');
+    assert.throws(() => storeName({ ...row, storeKey: '' }, 'enc.onnx'), /storeKey/);
+  });
+
+  test('storePath turns a store name into a filesystem path under the root', () => {
+    assert.strictEqual(storePath('/r', 'cpu/a/b.onnx'), path.join('/r', 'cpu', 'a', 'b.onnx'));
+    assert.strictEqual(storePath('/r', 'x__y'), path.join('/r', 'x__y'));
+  });
+
+  test('a row without variants is rejected', () => {
+    assert.throws(() => manifestFromRow({ id: 'x' }), /no variants/);
+  });
+
+  test('baseFor: override, then MVP_MODEL_BASE (own folder per non-v2 row), then the row mirror, else no source', () => {
+    const saved = process.env.MVP_MODEL_BASE;
+    try {
+      delete process.env.MVP_MODEL_BASE;
+      assert.strictEqual(baseFor(fxRow(), 'http://o'), 'http://o');
+      assert.strictEqual(baseFor({ mirror: { base: 'http://b' } }), 'http://b');
+      assert.match(baseFor(fxRow()), /releases\/download\/models-fx-1$/);
+      assert.strictEqual(baseFor(fxRow({ mirror: null })), null, 'no source is no source, never the v2 release');
+      process.env.MVP_MODEL_BASE = 'http://env';
+      assert.strictEqual(baseFor(fxRow()), 'http://env/models-fx-1', 'a custom mirror gives each row its own folder');
+    } finally {
+      if (saved === undefined) delete process.env.MVP_MODEL_BASE; else process.env.MVP_MODEL_BASE = saved;
+    }
+  });
+});
+
+describe('ensureModel with a registry row', () => {
+  const urlFor = (name) => `http://127.0.0.1:1/t/${encodeURIComponent(name)}`;
+
+  test('downloads under store names from upstream URLs, with sha256 and the signal passed through', async () => {
+    const dir = tmp();
+    const seen = [];
+    const signal = new AbortController().signal;
+    const download = async (url, dest, opts) => {
+      seen.push({ url, dest: path.basename(dest), sha256: opts.sha256, signal: opts.signal });
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, Buffer.alloc(opts.expectedBytes));
+      return { path: dest };
+    };
+    const res = await ensureModel('fp16', { row: fxRow(), dir, urlFor, download, fetchImpl: () => {}, signal });
+
+    assert.deepStrictEqual(seen.map((s) => s.url), [
+      'https://github.com/mvp-scale/mvp-echo-toolbar/releases/download/models-fx-1/enc16.onnx',
+      'https://github.com/mvp-scale/mvp-echo-toolbar/releases/download/models-fx-1/dec.onnx',
+      'https://github.com/mvp-scale/mvp-echo-toolbar/releases/download/models-fx-1/vocab.txt',
+    ]);
+    assert.deepStrictEqual(seen.map((s) => s.dest), ['fx__enc16.onnx', 'fx__dec.onnx', 'fx__vocab.txt']);
+    assert.ok(seen.every((s) => s.signal === signal));
+    // URLs address the STORE name (what the loopback server serves) ...
+    assert.strictEqual(res.urls.encoderUrl, urlFor('fx__enc16.onnx'));
+    // ... while filenames stay upstream, because parakeet.js derives `.data` from them.
+    assert.deepStrictEqual(res.filenames, { encoder: 'enc16.onnx', decoder: 'dec.onnx' });
+  });
+
+  test('decoderDataUrl is returned for a model whose decoder has an external sidecar', async () => {
+    const dir = tmp();
+    const download = fakeDownload([]);
+    const downloadMulti = async (urls, dest, opts) => { fs.writeFileSync(dest, Buffer.alloc(opts.expectedBytes)); };
+    const res = await ensureModel('fp32', { row: fxRow(), dir, urlFor, download, downloadMulti, fetchImpl: () => {} });
+    assert.strictEqual(res.urls.decoderDataUrl, urlFor('fx__dec.onnx.data'));
+    assert.strictEqual(res.urls.encoderDataUrl, urlFor('fx__enc.onnx.data'));
+  });
+
+  test('single-flight is per model AND variant: two models do not share a download', async () => {
+    const dir = tmp();
+    let n = 0;
+    const download = async (url, dest, opts) => { n++; await new Promise((r) => setTimeout(r, 10)); fs.writeFileSync(dest, Buffer.alloc(opts.expectedBytes)); };
+    const other = fxRow({ id: 'webgpu-fy', storeKey: 'fy' });
+    await Promise.all([
+      ensureModel('fp16', { row: fxRow(), dir, urlFor, download, fetchImpl: () => {} }),
+      ensureModel('fp16', { row: fxRow(), dir, urlFor, download, fetchImpl: () => {} }),
+      ensureModel('fp16', { row: other, dir, urlFor, download, fetchImpl: () => {} }),
+    ]);
+    assert.strictEqual(n, 6, 'one download per model (3 files each), not 9 and not 3');
+  });
+});
+
+describe('prune is scoped per model and spares files other records list', () => {
+  test('pruneOtherVariants protects store names in `protect`', () => {
+    const dir = tmp();
+    const m = manifestFromRow(fxRow());
+    for (const f of [...m.fp32, ...m.fp16]) fs.writeFileSync(storePath(dir, f.name), Buffer.alloc(1));
+
+    const removed = pruneOtherVariants('fp16', dir, m, { protect: new Set(['fx__enc.onnx']) });
+
+    assert.ok(!removed.includes('fx__enc.onnx'));
+    assert.ok(fs.existsSync(path.join(dir, 'fx__enc.onnx')), 'a protected file was deleted');
+    assert.ok(!fs.existsSync(path.join(dir, 'fx__enc.onnx.data')));
+    assert.ok(fs.existsSync(path.join(dir, 'fx__dec.onnx')), 'shared with the kept variant');
+  });
+
+  test('another model\'s files are never candidates, even when the names collide', () => {
+    const dir = tmp();
+    const mine = manifestFromRow(fxRow());
+    const theirs = manifestFromRow(fxRow({ id: 'webgpu-fy', storeKey: 'fy' }));
+    for (const f of [...mine.fp32, ...theirs.fp32]) fs.writeFileSync(storePath(dir, f.name), Buffer.alloc(1));
+
+    pruneOtherVariants('fp16', dir, mine);
+
+    assert.ok(fs.existsSync(path.join(dir, 'fy__enc.onnx.data')), 'pruning one model reached into another');
+    assert.ok(!fs.existsSync(path.join(dir, 'fx__enc.onnx.data')));
+  });
+
+  test('recordedNames lists every store name except the excluded records', () => {
+    const records = {
+      'a/fp16': { files: [{ store: 's1' }, { store: 's2' }] },
+      'b/fp16': { files: [{ store: 's2' }, { store: 's3' }] },
+    };
+    assert.deepStrictEqual([...recordedNames(records)].sort(), ['s1', 's2', 's3']);
+    assert.deepStrictEqual([...recordedNames(records, ['a/fp16'])].sort(), ['s2', 's3']);
+    assert.deepStrictEqual([...recordedNames(null)], []);
+  });
+
+  test('pruneAfterLoad passes protect through, and still waits for a complete loaded variant', () => {
+    const dir = tmp();
+    const row = fxRow();
+    const m = manifestFromRow(row);
+    // fp16 incomplete: nothing is pruned.
+    for (const f of m.fp32) fs.writeFileSync(storePath(dir, f.name), Buffer.alloc(1));
+    assert.deepStrictEqual(pruneAfterLoad('fp16', dir, m), []);
+    for (const f of m.fp16) fs.writeFileSync(storePath(dir, f.name), Buffer.alloc(f.bytes));
+    const removed = pruneAfterLoad('fp16', dir, m, { protect: new Set(['fx__dec.onnx.data']) });
+    assert.ok(removed.includes('fx__enc.onnx') && !removed.includes('fx__dec.onnx.data'));
+  });
+});

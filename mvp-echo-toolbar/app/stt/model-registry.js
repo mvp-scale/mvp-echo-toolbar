@@ -1,0 +1,233 @@
+/**
+ * Model registry: the one place a model id or a store file name is written down.
+ *
+ * Data lives in `model-registry.json` (shipped in the asar; never fetched at run
+ * time). This module loads it, validates it, and answers questions about it.
+ * Everything here is pure: no filesystem access beyond reading the JSON once, no
+ * network, no throwing from the lookup functions.
+ *
+ * Rows are never deleted. An obsolete model gets `status: "retired"` so a saved
+ * `modelId` always resolves.
+ *
+ * Remote-server models are NOT rows: the server owns those ids.
+ */
+
+const path = require('path');
+const DATA = require('./model-registry.json');
+
+/** Prefix routing, same rule as engine-state.js. */
+const PREFIX = { local: 'local-', webgpu: 'webgpu-' };
+const STATUSES = ['ready', 'experimental', 'unavailable', 'retired'];
+const ENGINES = ['local', 'webgpu'];
+
+/**
+ * Every loader name this build knows about. `runtime:false` means no runtime for
+ * it ships in this build, so a row using it must be `unavailable` or `retired`.
+ * `reason` is the text shown when the loader itself is the blocker.
+ */
+const LOADERS = Object.freeze({
+  'sherpa-nemo-ctc': { engine: 'local', runtime: true, reason: null },
+  'sherpa-transducer': { engine: 'local', runtime: true, reason: null },
+  'sherpa-cohere': {
+    engine: 'local', runtime: false,
+    reason: 'Needs a sherpa-onnx release newer than v2.0.4. Cohere support is merged upstream but not yet released.',
+  },
+  cactus: { engine: 'local', runtime: false, reason: 'Needs the Cactus engine, which this version does not include.' },
+  'remote-http': { engine: 'remote', runtime: true, reason: null },
+  'parakeet-js': { engine: 'webgpu', runtime: true, reason: null },
+  earshot: {
+    engine: 'webgpu', runtime: false,
+    reason: 'Needs the Earshot WebGPU decoder, which this version does not include.',
+  },
+  'whistle-js': {
+    engine: 'webgpu', runtime: false,
+    reason: 'Needs the Whistle WebGPU runtime, which this version does not include.',
+  },
+});
+
+const HEX64 = /^[0-9a-f]{64}$/;
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isStr = (v) => typeof v === 'string' && v.length > 0;
+/** A name that stays one path segment: no separators, no "..", no NUL. */
+const isSafeName = (v) => isStr(v) && !/[\\/\0]/.test(v) && v !== '..' && v !== '.';
+
+/** Relative path of a stored file under the models root. null for bundled rows. */
+function storeRelative(row, file) {
+  if (row.bundled) return null;
+  const name = typeof file === 'string' ? file : file.name;
+  if (row.engine === 'local') return path.join('cpu', row.storeKey, name);
+  return row.storeKey ? `${row.storeKey}__${name}` : name;
+}
+
+/**
+ * Check a parsed registry document.
+ * @returns {{ok: boolean, errors: string[]}}
+ */
+function validate(doc) {
+  const errors = [];
+  const err = (m) => errors.push(m);
+  if (!isObj(doc) || !Array.isArray(doc.models)) return { ok: false, errors: ['registry: "models" array missing'] };
+
+  const ids = new Set();
+  const keys = new Set();
+  const emptyKeyEngines = new Set();
+  const stored = new Map();
+
+  for (const row of doc.models) {
+    if (!isObj(row)) { err('row is not an object'); continue; }
+    const at = `row ${row.id}`;
+    if (!isStr(row.id)) { err('row without an id'); continue; }
+    if (ids.has(row.id)) err(`${at}: duplicate id`);
+    ids.add(row.id);
+
+    if (!ENGINES.includes(row.engine)) err(`${at}: engine must be local or webgpu`);
+    else if (!row.id.startsWith(PREFIX[row.engine])) err(`${at}: id must start with ${PREFIX[row.engine]}`);
+
+    const loader = LOADERS[row.loader];
+    if (!loader) err(`${at}: unknown loader ${row.loader}`);
+    else {
+      if (loader.engine !== row.engine) err(`${at}: loader ${row.loader} belongs to engine ${loader.engine}`);
+      if (!loader.runtime && !['unavailable', 'retired'].includes(row.status)) {
+        err(`${at}: loader ${row.loader} has no runtime, so status must be unavailable or retired`);
+      }
+    }
+
+    if (!STATUSES.includes(row.status)) err(`${at}: invalid status ${row.status}`);
+    if (['unavailable', 'experimental'].includes(row.status) && !isStr(row.statusReason)) {
+      err(`${at}: ${row.status} rows need a statusReason`);
+    }
+    for (const f of ['label', 'publisher', 'version']) if (!isStr(row[f])) err(`${at}: ${f} missing`);
+    if (!Array.isArray(row.languages) || !row.languages.length) err(`${at}: languages missing`);
+    if (!isObj(row.requires)) err(`${at}: requires missing`);
+
+    const l = row.licence;
+    if (!isObj(l) || !isStr(l.spdx) || !isStr(l.attribution) || !isStr(l.url) || !isStr(l.notice)) {
+      err(`${at}: licence needs spdx, attribution, url and notice`);
+    }
+
+    // storeKey: unique when set; "" only for the bundled or legacy-named row, once per engine.
+    if (typeof row.storeKey !== 'string') err(`${at}: storeKey must be a string`);
+    else if (row.storeKey === '') {
+      if (!row.bundled && !row.legacyNames) err(`${at}: empty storeKey is only for bundled or legacy rows`);
+      if (emptyKeyEngines.has(row.engine)) err(`${at}: a second empty storeKey for engine ${row.engine}`);
+      emptyKeyEngines.add(row.engine);
+    } else {
+      if (!isSafeName(row.storeKey)) err(`${at}: storeKey must be one plain path segment (no separators or "..")`);
+      if (keys.has(row.storeKey)) err(`${at}: duplicate storeKey ${row.storeKey}`);
+      keys.add(row.storeKey);
+    }
+
+    if (!isObj(row.variants)) { err(`${at}: variants must be an object`); continue; }
+    const variantNames = Object.keys(row.variants);
+    if (['ready', 'experimental'].includes(row.status) && !variantNames.length) err(`${at}: ${row.status} row has no variants`);
+    if (row.defaultVariant != null && !row.variants[row.defaultVariant]) err(`${at}: defaultVariant is not a variant`);
+
+    for (const vName of variantNames) {
+      const files = row.variants[vName]?.files;
+      if (!Array.isArray(files) || !files.length) { err(`${at}/${vName}: files missing`); continue; }
+      const names = new Set();
+      for (const file of files) {
+        const fat = `${at}/${vName}/${file?.name}`;
+        if (!isObj(file) || !isStr(file.name)) { err(`${at}/${vName}: file without a name`); continue; }
+        if (names.has(file.name)) err(`${fat}: duplicate file name in variant`);
+        names.add(file.name);
+        if (!isSafeName(file.name)) err(`${fat}: file name must be one plain path segment (no separators or "..")`);
+        if (!isStr(file.key) && !isStr(file.arg) && !isStr(file.sidecarOf)) err(`${fat}: needs key, arg or sidecarOf`);
+        if (file.bytes === null) {
+          if (!isStr(file.note)) err(`${fat}: null bytes needs a note`);
+          if (!['experimental', 'unavailable', 'retired'].includes(row.status)) err(`${fat}: a ready row needs exact bytes`);
+        } else if (!Number.isInteger(file.bytes) || file.bytes <= 0) err(`${fat}: bytes must be a positive integer`);
+        if (file.sha256 !== null && !HEX64.test(file.sha256 ?? '')) err(`${fat}: sha256 must be 64 hex chars or null`);
+        if (file.parts !== undefined && (!Array.isArray(file.parts) || !file.parts.every(isStr))) err(`${fat}: parts must be a string array`);
+        else if (Array.isArray(file.parts) && !file.parts.every(isSafeName)) err(`${fat}: a part name must be one plain path segment`);
+        // Two variants of one row may share a file name (same file); two rows may not.
+        const rel = storeRelative({ ...row, bundled: false }, file);
+        if (!row.bundled && rel !== null) {
+          const owner = stored.get(rel);
+          if (owner && owner !== row.id) err(`${fat}: store name ${rel} also used by ${owner}`);
+          stored.set(rel, row.id);
+        }
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+function deepFreeze(o) {
+  if (o && typeof o === 'object' && !Object.isFrozen(o)) {
+    Object.freeze(o);
+    for (const v of Object.values(o)) deepFreeze(v);
+  }
+  return o;
+}
+
+/** Build the query API over a registry document. Exported so tests can use fixtures. */
+function createRegistry(doc) {
+  const rows = deepFreeze(JSON.parse(JSON.stringify(doc.models)));
+  const byId = new Map(rows.map((r) => [r.id, r]));
+
+  function get(id) { return byId.get(id) || null; }
+  function list() { return rows.slice(); }
+  function forEngine(engine) { return rows.filter((r) => r.engine === engine); }
+
+  /** Files of a variant, each with its `store` path (relative to the models root). null if unknown. */
+  function filesFor(id, variant) {
+    const row = get(id);
+    const v = row?.variants?.[variant];
+    if (!v) return null;
+    return v.files.map((f) => ({ ...f, store: storeRelative(row, f) }));
+  }
+
+  /** Where one file of a model is kept, relative to the models root. null if unknown or bundled. */
+  function storePath(id, variant, file) {
+    const row = get(id);
+    const v = row?.variants?.[variant];
+    if (!v) return null;
+    const name = typeof file === 'string' ? file : file?.name;
+    const f = v.files.find((x) => x.name === name);
+    return f ? storeRelative(row, f) : null;
+  }
+
+  return { get, list, forEngine, filesFor, storePath, LOADERS };
+}
+
+/**
+ * Can this row run right now? Pure: the caller passes what it already knows.
+ *
+ * @param {object|null} row     registry row
+ * @param {object|null} record  installed.json record for the variant in use (null = none)
+ * @param {{ok:boolean, code?:string}|null} [check]  launchCheck result for that record, if run
+ * @returns {{ok:true}|{ok:false, code:'loader-unavailable'|'model-unavailable'|'not-installed'|'damaged', reason:string}}
+ */
+function loadability(row, record, check = null) {
+  if (!row) return { ok: false, code: 'model-unavailable', reason: 'This model is not in the registry.' };
+  if (['unavailable', 'retired'].includes(row.status)) {
+    return { ok: false, code: 'model-unavailable', reason: row.statusReason || 'This model is not available in this version.' };
+  }
+  const loader = LOADERS[row.loader];
+  if (!loader || !loader.runtime) {
+    return { ok: false, code: 'loader-unavailable', reason: loader?.reason || 'This version has no runtime for this model.' };
+  }
+  if (row.bundled) return { ok: true };
+  if (!record) return { ok: false, code: 'not-installed', reason: 'This model is not installed.' };
+  if (record.damaged || (check && check.ok === false)) {
+    return { ok: false, code: 'damaged', reason: 'Some of this model\'s files are missing or the wrong size. Repair it from Settings.' };
+  }
+  return { ok: true };
+}
+
+const registry = createRegistry(DATA);
+const shipped = validate(DATA);
+
+module.exports = {
+  ...registry,
+  createRegistry,
+  validate,
+  loadability,
+  storeRelative,
+  LOADERS,
+  PREFIX,
+  STATUSES,
+  /** Result of validating the shipped file at load time; the test suite requires `ok`. */
+  validation: shipped,
+};

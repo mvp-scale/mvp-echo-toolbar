@@ -2,7 +2,7 @@
  * InferenceOrchestrator — Manages the parakeet.js Web Worker lifecycle.
  *
  * Provides a clean async API for CaptureApp:
- *   1. initialize(backend, appVersion) — prep cache, spin up worker, load model, warmup
+ *   1. initialize(backend, appVersion, encoderQuant, spec, onProgress) — prep cache, spin up worker, load model, warmup
  *   2. transcribe(pcm, sampleRate) — run inference on raw PCM audio
  *   3. dispose() — tear down worker
  */
@@ -13,12 +13,15 @@ import { switchOn } from '../switches';
 import { logTiming } from '../timing';
 import { createProgressAggregator, type AggregateProgress } from './download-progress';
 import { LoadError, errorForLog, redactUrls } from './failure-kind';
+import type { LoadSpec } from './loaders';
 
 export interface TranscriptionResult {
   text: string;
   processingTime: number;
   confidence?: number;
   metrics?: Record<string, number>;
+  /** Only when the caller asked for `{words:true}` and the model has timestamps. */
+  words?: Array<Record<string, unknown>>;
 }
 
 /**
@@ -33,6 +36,10 @@ export class AlreadyLoadingError extends Error {
     super('Already loading');
     this.name = 'AlreadyLoadingError';
   }
+}
+
+function isLoadSpec(value: unknown): value is LoadSpec {
+  return !!value && typeof value === 'object' && typeof (value as LoadSpec).loader === 'string';
 }
 
 /** Creates the inference worker. Injectable so tests can supply a fake. */
@@ -58,6 +65,8 @@ export class InferenceOrchestrator {
 
   private worker: Worker | null = null;
   private modelReady = false;
+  /** The registry id of the loaded model (from the spec), or null. */
+  private loadedModelId: string | null = null;
   private loading = false;
   private readonly createWorker: WorkerFactory;
 
@@ -136,6 +145,11 @@ export class InferenceOrchestrator {
     return this.loading;
   }
 
+  /** Which model is loaded right now, or null. Empty ids (older callers) read as unknown. */
+  getModelId(): string | null {
+    return this.isReady() ? this.loadedModelId : null;
+  }
+
   /**
    * Initialize the worker, load parakeet.js model, and run warmup.
    * @param backend - 'webgpu-hybrid' or 'wasm'
@@ -149,8 +163,12 @@ export class InferenceOrchestrator {
     appVersion?: string,
     /** Which encoder this machine can run. Decided by the caller's capability probe. */
     encoderQuant: 'fp32' | 'fp16' = 'fp32',
-    /** Local loopback URLs. When present the worker skips the hub entirely. */
-    urls?: Record<string, unknown>,
+    /**
+     * What to load: the spec main built from the registry row. Absent only for
+     * `--no-model-store` (the worker's debug hub path); a failed model store
+     * never reaches here as "absent". A bare urls map is read as a parakeet-js spec.
+     */
+    spec?: LoadSpec | Record<string, unknown>,
     /**
      * Called as bytes arrive, with the AGGREGATE across every file — already
      * throttled to whole-percent transitions. Optional: omitting it leaves the
@@ -175,7 +193,7 @@ export class InferenceOrchestrator {
     const loadStartedAt = performance.now();
     let downloadTicks = 0;
     const logLoad = (ok: boolean) => logTiming('t_load', performance.now() - loadStartedAt, {
-      ok, backend, quant: encoderQuant, source: urls ? 'disk' : 'hub', download_ticks: downloadTicks,
+      ok, backend, quant: encoderQuant, source: spec ? 'disk' : 'hub', download_ticks: downloadTicks,
     });
 
     // One aggregator per download. parakeet reports a percentage PER FILE, so
@@ -248,8 +266,8 @@ export class InferenceOrchestrator {
         });
       }
 
-      await this.sendMessage(
-        { type: 'init', backend, encoderQuant, urls },
+      const ready = await this.sendMessage(
+        { type: 'init', backend, encoderQuant, ...(isLoadSpec(spec) ? { spec } : { urls: spec }) },
         'ready',
         // 3 min WITHOUT PROGRESS. The old 900_000ms was not a timeout, it was a
         // hang: 15 minutes of `loading === true` with recovery disabled behind
@@ -259,6 +277,8 @@ export class InferenceOrchestrator {
       );
 
       this.modelReady = true;
+      this.loadedModelId = (isLoadSpec(spec) ? spec.modelId : null)
+        || (typeof ready?.modelId === 'string' && ready.modelId ? ready.modelId : null);
       this.consecutiveFailures = 0;
       this.transcribeErrors = 0;
       logLoad(true);
@@ -296,7 +316,12 @@ export class InferenceOrchestrator {
    * @param pcm - Float32Array of 16kHz mono audio samples
    * @param sampleRate - Sample rate (should be 16000)
    */
-  async transcribe(pcm: Float32Array, sampleRate: number = 16000): Promise<TranscriptionResult> {
+  async transcribe(
+    pcm: Float32Array,
+    sampleRate: number = 16000,
+    /** `{words:true}` asks for word timestamps too. Omitted: the call is exactly as before. */
+    options?: { words?: boolean },
+  ): Promise<TranscriptionResult> {
     if (!this.worker || !this.modelReady) {
       throw new Error('Model not loaded');
     }
@@ -308,7 +333,7 @@ export class InferenceOrchestrator {
     let result: Record<string, unknown>;
     try {
       result = await this.sendMessage(
-        { type: 'transcribe', audio: pcm, sampleRate },
+        { type: 'transcribe', audio: pcm, sampleRate, ...(options?.words ? { words: true } : {}) },
         'transcription-result',
         120000,
         [pcm.buffer],
@@ -332,6 +357,7 @@ export class InferenceOrchestrator {
       processingTime: result.processingTime as number,
       confidence: result.confidence as number | undefined,
       metrics: result.metrics as Record<string, number> | undefined,
+      ...(Array.isArray(result.words) ? { words: result.words as Array<Record<string, unknown>> } : {}),
     };
   }
 
@@ -380,6 +406,7 @@ export class InferenceOrchestrator {
       this.worker = null;
     }
     this.modelReady = false;
+    this.loadedModelId = null;
 
     // `loading` is deliberately NOT cleared here — it is owned by
     // initialize()'s finally block, which runs when the rejection above
@@ -429,7 +456,10 @@ export class InferenceOrchestrator {
         if (data.type === responseType) { cleanup(); resolve(data); }
         else if (data.type === 'error') {
           cleanup();
-          reject(new LoadError(data.message, data.phase ?? 'worker', { bytesVerified: data.bytesVerified === true }));
+          const failure = new LoadError(data.message, data.phase ?? 'worker', { bytesVerified: data.bytesVerified === true });
+          // Why a loader refused (loader-unavailable, not-installed, ...), for the reason shown to the user.
+          if (typeof data.code === 'string') (failure as any).code = data.code;
+          reject(failure);
         }
         else if (data.type === 'download-progress') {
           // arm() fires on every RAW tick, never on the throttled forward below.

@@ -37,6 +37,7 @@ function createRebuildBudget({
 /** What each known app-config.json key must look like. Other keys pass through. */
 const APP_CONFIG_RULES = {
   shortcut: (v) => typeof v === 'string' && v.trim() !== '',
+  liveShortcut: (v) => typeof v === 'string' && v.trim() !== '',
   micReadinessMode: (v) => v === 'keep-ready' || v === 'release-each',
   micIdleReleaseMs: (v) => Number.isFinite(v) && v > 0,
   soundVolume: (v) => Number.isFinite(v) && v >= 0 && v <= 100,
@@ -79,6 +80,47 @@ function registerShortcut(register, wanted, fallback, handler) {
   return { ...attempt(fallback), rejected: first.rejected };
 }
 
+const ACCELERATOR_ALIASES = {
+  commandorcontrol: 'ctrl', cmdorctrl: 'ctrl', control: 'ctrl', ctrl: 'ctrl',
+  option: 'alt', alt: 'alt',
+};
+
+/**
+ * Do two accelerators name the same keys? Case, order and the CmdOrCtrl /
+ * CommandOrControl / Control spellings are ignored (this app is Windows only,
+ * where they all mean Ctrl).
+ */
+function sameAccelerator(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const norm = (value) => {
+    const parts = value.split('+').map((p) => p.trim().toLowerCase()).filter(Boolean);
+    if (!parts.length) return null;
+    const key = parts[parts.length - 1];
+    const mods = [...new Set(parts.slice(0, -1).map((m) => ACCELERATOR_ALIASES[m] || m))].sort();
+    return `${mods.join('+')}|${ACCELERATOR_ALIASES[key] || key}`;
+  };
+  const na = norm(a);
+  return na !== null && na === norm(b);
+}
+
+const LIVE_SAME_AS_DICTATE = 'Off: same as the dictation hotkey';
+
+/**
+ * What to do about the live-transcribe shortcut. Pure.
+ * `skip` is the user-facing reason when the live key must not be registered at all.
+ *
+ * @returns {{wanted: string, fallback: string, skip: string|null}}
+ */
+function liveShortcutPlan(config, dictateAccelerator, defaultLive) {
+  const configured = config && typeof config.liveShortcut === 'string' && config.liveShortcut.trim() !== ''
+    ? config.liveShortcut : defaultLive;
+  return {
+    wanted: configured,
+    fallback: defaultLive,
+    skip: sameAccelerator(configured, dictateAccelerator) ? LIVE_SAME_AS_DICTATE : null,
+  };
+}
+
 function shortcutDisplayLabel(accelerator) {
   return accelerator
     .replace('CommandOrControl', 'Ctrl')
@@ -88,4 +130,5 @@ function shortcutDisplayLabel(accelerator) {
 module.exports = {
   MAX_REBUILDS_PER_WINDOW, REBUILD_WINDOW_MS, UNRESPONSIVE_RECOVERY_MS, QUIT_WATCHDOG_MS,
   createRebuildBudget, invalidConfigKeys, sanitizeAppConfig, registerShortcut, shortcutDisplayLabel,
+  sameAccelerator, liveShortcutPlan, LIVE_SAME_AS_DICTATE,
 };

@@ -23,6 +23,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { DEADLINES, DeadlineError, withDeadline } = require('../stt/deadlines');
 const { switchOn } = require('./switches');
 
@@ -265,14 +266,24 @@ async function runAll(jobs, guard) {
 }
 
 /** Ask for the size and whether ranges are honoured. Null size means "unknown". */
-async function probe(url, fetchImpl) {
+async function probe(url, fetchImpl, signal) {
   const controller = new AbortController();
+  // A cancel must not wait out the HEAD deadline: a fetch that ignores its own
+  // signal would otherwise hold the caller for DOWNLOAD_HEAD_MS.
+  let onAbort = null;
+  const cancelled = signal
+    ? new Promise((_, reject) => {
+      onAbort = () => { controller.abort(); reject(signal.reason); };
+      if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true });
+    })
+    : null;
   try {
-    const res = await withDeadline(
+    const head = withDeadline(
       fetchImpl(url, { method: 'HEAD', signal: controller.signal }),
       DEADLINES.DOWNLOAD_HEAD_MS,
       'HEAD',
     );
+    const res = await (cancelled ? Promise.race([head, cancelled]) : head);
     // A refusal's headers describe the error page, not the file.
     if (!res.ok) return { bytes: null, ranges: false };
     const get = (k) => (typeof res.headers?.get === 'function' ? res.headers.get(k) : undefined);
@@ -285,6 +296,53 @@ async function probe(url, fetchImpl) {
     controller.abort();
     // A host that refuses HEAD is not a host that cannot serve the file.
     return { bytes: null, ranges: false, timedOut: asTimeout(error) instanceof DeadlineError };
+  } finally {
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
+ * The signal one download obeys: process shutdown, plus the caller's own signal
+ * when it passed one (a per-install cancel). Either aborts it.
+ */
+function signalFor(callSignal) {
+  return callSignal ? AbortSignal.any([shutdownSignal.signal, callSignal]) : shutdownSignal.signal;
+}
+
+/** Stream a file through sha256. Stops at the next chunk once `signal` aborts. */
+async function sha256File(filePath, signal) {
+  const hash = crypto.createHash('sha256');
+  const stream = fs.createReadStream(filePath);
+  try {
+    for await (const chunk of stream) {
+      signal?.throwIfAborted();
+      hash.update(chunk);
+    }
+  } finally {
+    stream.destroy();
+  }
+  return hash.digest('hex');
+}
+
+/**
+ * Check a finished `.part` against its published sha256 BEFORE it is renamed,
+ * so a corrupt or swapped file never sits at the real path. A null/absent hash
+ * means the row has none to check; that is allowed, not an error.
+ */
+async function checkSha256(partPath, expected, signal, label) {
+  if (!expected) return;
+  let actual;
+  try {
+    actual = await sha256File(partPath, signal);
+  } catch (error) {
+    fs.rmSync(partPath, { force: true });
+    throw error;
+  }
+  if (actual.toLowerCase() !== String(expected).toLowerCase()) {
+    fs.rmSync(partPath, { force: true });
+    const error = new Error(`sha256 mismatch for ${label}: expected ${expected}, got ${actual}`);
+    error.code = 'SHA_MISMATCH';
+    throw error;
   }
 }
 
@@ -302,11 +360,17 @@ async function probe(url, fetchImpl) {
  * @param {number}   [opts.expectedBytes] known size; skips the download if the file already matches
  * @param {Function} opts.fetchImpl        `net.fetch` in production
  * @param {Function} [opts.onProgress]     ({loaded, total}) — must reach total
+ * @param {string}   [opts.sha256]         hex digest; checked on the .part before the rename (null = none to check)
+ * @param {AbortSignal} [opts.signal]      per-call cancel; aborting removes the .part and rejects with the signal's reason
  */
 async function downloadFile(url, destPath, opts = {}) {
-  const { connections = 8, expectedBytes, fetchImpl, onProgress, minChunkBytes = MIN_CHUNK_BYTES } = opts;
+  const {
+    connections = 8, expectedBytes, fetchImpl, onProgress, minChunkBytes = MIN_CHUNK_BYTES,
+    sha256 = null, signal,
+  } = opts;
   if (typeof fetchImpl !== 'function') throw new Error('downloadFile requires fetchImpl');
-  const quit = shutdownSignal.signal;
+  const quit = signalFor(signal);
+  quit.throwIfAborted();
 
   // Already here and the right size? Nothing to do. This is the entire point of
   // the exercise — a second launch must not touch the network.
@@ -321,7 +385,7 @@ async function downloadFile(url, destPath, opts = {}) {
   // rather than append to bytes of unknown provenance.
   if (fs.existsSync(partPath)) fs.rmSync(partPath, { force: true });
 
-  const info = await probe(url, fetchImpl);
+  const info = await probe(url, fetchImpl, quit);
   quit.throwIfAborted();
   const total = expectedBytes || info.bytes;
   const useRanges = info.ranges && total && connections > 1;
@@ -366,6 +430,7 @@ async function downloadFile(url, destPath, opts = {}) {
     fs.rmSync(partPath, { force: true });
     throw new Error(`size mismatch for ${url}: expected ${total} bytes, got ${written}`);
   }
+  await checkSha256(partPath, sha256, quit, path.basename(destPath));
 
   // Atomic: the destination either does not exist or is complete. Never partial.
   fs.renameSync(partPath, destPath);
@@ -395,11 +460,12 @@ async function downloadFile(url, destPath, opts = {}) {
 async function downloadParts(urls, destPath, opts = {}) {
   const {
     fetchImpl, onProgress, expectedBytes,
-    connections = 8, minChunkBytes = MIN_CHUNK_BYTES,
+    connections = 8, minChunkBytes = MIN_CHUNK_BYTES, sha256 = null, signal,
   } = opts;
   if (typeof fetchImpl !== 'function') throw new Error('downloadParts requires fetchImpl');
   if (!Array.isArray(urls) || urls.length === 0) throw new Error('downloadParts requires at least one url');
-  const quit = shutdownSignal.signal;
+  const quit = signalFor(signal);
+  quit.throwIfAborted();
 
   if (expectedBytes && fs.existsSync(destPath) && fs.statSync(destPath).size === expectedBytes) {
     onProgress?.({ loaded: expectedBytes, total: expectedBytes });
@@ -414,7 +480,7 @@ async function downloadParts(urls, destPath, opts = {}) {
   // known before anything is fetched. Part sizes are NOT assumed uniform:
   // assuming that yields a file of exactly the right size and entirely the wrong
   // contents, which only surfaces when the model fails to load.
-  const probes = await Promise.all(urls.map((u) => probe(u, fetchImpl)));
+  const probes = await Promise.all(urls.map((u) => probe(u, fetchImpl, quit)));
   quit.throwIfAborted();
   // Without the size of an earlier part, the later parts have no offset. Say so
   // now rather than after gigabytes have been fetched into the wrong places.
@@ -484,6 +550,7 @@ async function downloadParts(urls, destPath, opts = {}) {
     fs.rmSync(partPath, { force: true });
     throw new Error(`size mismatch for ${destPath}: expected ${expectedBytes} bytes, got ${written}`);
   }
+  await checkSha256(partPath, sha256, quit, path.basename(destPath));
 
   fs.renameSync(partPath, destPath);
   connectTimeouts.delete(destPath);
@@ -491,5 +558,5 @@ async function downloadParts(urls, destPath, opts = {}) {
 }
 
 module.exports = {
-  planRanges, downloadFile, downloadParts, abortAllDownloads, MIN_CHUNK_BYTES, MAX_CONNECT_TIMEOUTS,
+  planRanges, downloadFile, downloadParts, abortAllDownloads, sha256File, MIN_CHUNK_BYTES, MAX_CONNECT_TIMEOUTS,
 };

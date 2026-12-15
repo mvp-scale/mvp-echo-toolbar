@@ -6,9 +6,11 @@ const fs = require('fs');
 const { EngineManager } = require('../stt/engine-manager');
 const TrayManager = require('./tray-manager');
 const { log, clearLog, getLogPath, flushSync } = require('./logger');
-const { ensureModel, modelDir, isComplete, pruneAfterLoad } = require('./model-store');
+const { modelDir } = require('./model-store');
+const { createModelIpc } = require('./model-ipc');
+const { createLiveIpc, CHANNELS: LIVE } = require('./live-ipc');
 const { createModelServer } = require('./model-server');
-const { DEADLINES, withDeadline, ensureFailure } = require('../stt/deadlines');
+const { DEADLINES } = require('../stt/deadlines');
 const { waitForWindowReady } = require('./window-ready');
 const { mark, sinceStart } = require('./timing');
 const { abortAllDownloads } = require('./model-downloader');
@@ -19,13 +21,12 @@ const { loadConfigJson } = require('../stt/config-store');
 const {
   UNRESPONSIVE_RECOVERY_MS, QUIT_WATCHDOG_MS,
   createRebuildBudget, invalidConfigKeys, sanitizeAppConfig, registerShortcut, shortcutDisplayLabel,
+  liveShortcutPlan,
 } = require('./lifecycle');
 
 const logPath = getLogPath();
 /** The loopback model server. Created at app-ready, bound lazily on first use. */
 let modelServer = null;
-/** True while a background prefetch is moving bytes. */
-let prefetchInFlight = false;
 
 // ── Diagnostics flag ──
 // OFF by default (clean, quiet console). Enable at launch with either:
@@ -112,12 +113,14 @@ process.on('unhandledRejection', (reason) => {
 // ── App Config (configurable keybind) ──
 
 const DEFAULT_SHORTCUT = 'CommandOrControl+Alt+Z';
+/** Same key plus Shift: "Z dictates, add Shift for live". */
+const DEFAULT_LIVE_SHORTCUT = 'CommandOrControl+Alt+Shift+Z';
 
 /** @returns {{config: object, source: string}} `source` as in readJsonWithBackup. */
 function readAppConfig() {
   const configPath = path.join(app.getPath('userData'), 'app-config.json');
   const defaults = {
-    shortcut: DEFAULT_SHORTCUT, micReadinessMode: 'keep-ready', micIdleReleaseMs: 30000,
+    shortcut: DEFAULT_SHORTCUT, liveShortcut: DEFAULT_LIVE_SHORTCUT, micReadinessMode: 'keep-ready', micIdleReleaseMs: 30000,
     soundVolume: 100, soundMuted: false,
   };
 
@@ -218,7 +221,10 @@ app.on('second-instance', (_event, argv) => {
 let hiddenWindow = null;
 let popupWindow = null;
 let shortcutActive = false;
+let liveShortcutActive = false;
 let countdownActive = false;
+/** True while a live session shows the popup: like a countdown, it must not hide on blur. */
+let liveActive = false;
 
 /** True once EngineManager has finished initializing. */
 let engineInitialized = false;
@@ -236,6 +242,10 @@ let captureState = 'loading';
 let quitting = false;
 /** { accelerator, handler } once startup has chosen them. */
 let hotkey = null;
+/** { accelerator, handler, skip } for the live key; `skip` is why it was not registered, or null. */
+let liveHotkey = null;
+/** Set once the app is ready: the live IPC (live-ipc.js). */
+let liveIpc = null;
 
 // ── Automatic behaviour. Off switches: ./switches.js ──
 const flagSet = (flag, env) => process.argv.includes(flag) || !!process.env[env];
@@ -461,10 +471,11 @@ function forgetPresses() {
  * only says so. No resend: the press may still arrive, and a second copy would
  * toggle recording twice. No rebuild: a busy window can merely be slow.
  */
-function sendToggle(win) {
+function sendToggle(win, kind = 'dictate') {
+  const channel = kind === 'live' ? LIVE.TOGGLE : 'global-shortcut-toggle';
   const id = ++pressSeq;
   if (!switchOn('pressWarning')) {
-    win.webContents.send('global-shortcut-toggle', id);
+    win.webContents.send(channel, id);
     return;
   }
   unconfirmedPresses.set(id, setTimeout(() => {
@@ -479,7 +490,7 @@ function sendToggle(win) {
     }
     trayManager.setState('error', TrayManager.DETAILS.pressUnconfirmed);
   }, DEADLINES.HOTKEY_RECEIPT_MS));
-  win.webContents.send('global-shortcut-toggle', id);
+  win.webContents.send(channel, id);
 }
 
 function confirmPress(id) {
@@ -499,6 +510,8 @@ function forgetCaptureRenderer() {
   // Only that renderer could end a countdown; left set, it disables the popup's
   // hide-on-blur for the rest of the session.
   countdownActive = false;
+  liveActive = false;
+  if (liveIpc) liveIpc.reset();
   // A held recording lived in its memory.
   trayManager.setRetryAvailable(false);
   trayManager.resetBaseline();
@@ -549,14 +562,31 @@ function verifyHotkey(why) {
   const { accelerator, handler } = hotkey;
   if (globalShortcut.isRegistered(accelerator)) {
     trayManager.setHotkeyProblem(null);
+  } else {
+    let restored = false;
+    try { restored = !!globalShortcut.register(accelerator, handler); } catch (e) { log('Hotkey re-registration threw:', e); }
+    trayManager.setHotkeyProblem(restored ? null : shortcutDisplayLabel(accelerator));
+    log(restored
+      ? `Global shortcut ${shortcutDisplayLabel(accelerator)} registered (${why})`
+      : `Global shortcut ${shortcutDisplayLabel(accelerator)} still unavailable (${why}) - another application may be using it`);
+  }
+  verifyLiveHotkey(why);
+}
+
+/** The live key, checked the same way. A problem shows in the tooltip only. */
+function verifyLiveHotkey(why) {
+  if (!liveHotkey || liveHotkey.skip || quitting) return;
+  const { accelerator, handler } = liveHotkey;
+  if (globalShortcut.isRegistered(accelerator)) {
+    trayManager.setLiveHotkeyProblem(null);
     return;
   }
   let restored = false;
-  try { restored = !!globalShortcut.register(accelerator, handler); } catch (e) { log('Hotkey re-registration threw:', e); }
-  trayManager.setHotkeyProblem(restored ? null : shortcutDisplayLabel(accelerator));
+  try { restored = !!globalShortcut.register(accelerator, handler); } catch (e) { log('Live hotkey re-registration threw:', e); }
+  trayManager.setLiveHotkeyProblem(restored ? null : shortcutDisplayLabel(accelerator));
   log(restored
-    ? `Global shortcut ${shortcutDisplayLabel(accelerator)} registered (${why})`
-    : `Global shortcut ${shortcutDisplayLabel(accelerator)} still unavailable (${why}) - another application may be using it`);
+    ? `Global live shortcut ${shortcutDisplayLabel(accelerator)} registered (${why})`
+    : `Global live shortcut ${shortcutDisplayLabel(accelerator)} still unavailable (${why}) - another application may be using it`);
 }
 
 /** After an event that can silently break a tray app, check what must still be true. */
@@ -714,7 +744,7 @@ function createPopupWindow() {
 
   // Hide on blur (click outside) — but not during countdown
   popupWindow.on('blur', () => {
-    if (countdownActive) return;
+    if (countdownActive || liveActive) return;
     if (popupWindow && !popupWindow.isDestroyed()) {
       popupWindow.hide();
     }
@@ -731,6 +761,7 @@ function createPopupWindow() {
     if (popupWindow === win) {
       popupWindow = null;
       countdownActive = false;
+      liveActive = false;
     }
     if (!win.isDestroyed()) win.destroy();
   });
@@ -862,61 +893,79 @@ app.whenReady().then(async () => {
   modelServer = createModelServer({ dir: MODELS_DIR });
   log(`MVP-Echo Toolbar: model store = ${MODELS_DIR}`);
 
-  // Fetch the GPU model for `variant` if it is not already on disk, and hand
-  // back the fromUrls() map. net.fetch, not Node's fetch: Chromium's stack
-  // honours system proxies, PAC scripts and corporate certificate stores, which
-  // Node's ignores — using Node here would break every user behind a corporate
-  // proxy who works today.
-  ipcMain.handle('model:ensure', async (_e, variant, modelId) => {
-    if (quitting) return { success: false, error: 'app is quitting', transient: true };
-    try {
-      // Started here rather than at app-ready so a user who never selects the
-      // GPU engine never has a listening socket at all. start() is idempotent
-      // and single-flight, so a switch, a retry and a restart share one port.
-      const addr = await withDeadline(modelServer.start(), DEADLINES.MODEL_SERVER_START_MS, 'model server start');
-      if (isComplete(variant, MODELS_DIR)) log(`ModelStore: ${variant} already on disk — no download`);
-      const res = await ensureModel(variant, {
-        dir: MODELS_DIR,
-        urlFor: modelServer.urlFor,
-        fetchImpl: net.fetch,
-        // Straight into the record. This ran in the renderer's direction before,
-        // on a channel with no listener and no preload entry — the second of the
-        // two dead progress signals. EngineManager lives in this process, so
-        // there is no IPC hop: the store's own cumulative total (computed from
-        // the manifest before the first byte) becomes the percentage the user
-        // sees, with no aggregation needed.
-        onProgress: ({ pct, loaded, total }) => {
-          engineManager.reportDownloadProgress({ modelId, loaded, total, pct });
-        },
-      });
-      // The port, never the token: the log is pasted into issues, and a token in
-      // it would be a working URL to the model directory for the session.
-      log(`ModelStore: serving ${variant} on 127.0.0.1:${addr.port}`);
-      return { success: true, urls: res.urls, filenames: res.filenames };
-    } catch (err) {
-      log('ModelStore: ensure failed:', err);
-      return ensureFailure(err);
+  // Every `model:*` channel, the install records and the launch check live in
+  // model-ipc.js. Pushes go to every open window, like `engine:state`.
+  const broadcastToWindows = (channel, payload) => {
+    for (const win of [hiddenWindow, popupWindow, welcomeWindow]) {
+      if (win && !win.isDestroyed()) {
+        try { win.webContents.send(channel, payload); } catch (_e) { /* window going away */ }
+      }
     }
+  };
+  const modelIpc = createModelIpc({
+    root: MODELS_DIR,
+    engine: engineManager,
+    // net.fetch, not Node's fetch: Chromium's stack honours system proxies, PAC
+    // scripts and corporate certificate stores, which Node's ignores -- using
+    // Node here would break every user behind a corporate proxy who works today.
+    fetchImpl: net.fetch,
+    broadcast: broadcastToWindows,
+    startServer: () => modelServer.start(),
+    urlFor: (name) => modelServer.urlFor(name),
+    isQuitting: () => quitting,
+    log,
   });
+  // Existing v2 files become install records in place: never moved, never fetched.
+  modelIpc.adopt();
+  modelIpc.watchLocalUse();
+  modelIpc.register(ipcMain);
+
+  // Live transcribe: `live:transcribe-chunk`, `live:update`, `live:support` (live-ipc.js).
+  liveIpc = createLiveIpc({
+    engine: engineManager,
+    ensurePopup: async () => {
+      let created = false;
+      if (!popupWindow || popupWindow.isDestroyed()) {
+        created = true;
+        createPopupWindow();
+        const ready = await waitForWindowReady(popupWindow, DEADLINES.POPUP_READY_MS);
+        if (!ready.ok) return { ok: false, reason: ready.reason };
+      }
+      return { ok: true, created };
+    },
+    showPopupInactive: () => {
+      if (!popupWindow || popupWindow.isDestroyed() || popupWindow.isVisible()) return;
+      positionPopup();
+      popupWindow.showInactive();
+    },
+    sendToPopup: (channel, data) => {
+      if (popupWindow && !popupWindow.isDestroyed()) popupWindow.webContents.send(channel, data);
+    },
+    setLiveActive: (active) => { liveActive = !!active; },
+    isQuitting: () => quitting,
+    log,
+  });
+  liveIpc.register(ipcMain);
+
+  // Fetch the GPU model for `variant` if it is not already on disk, and hand
+  // back the fromUrls() map. With the files present this makes no network call.
+  ipcMain.handle('model:ensure', async (_e, variant, modelId) => modelIpc.ensure(variant, modelId));
 
   // ── Prefetch the GPU model, visibly ──
   //
   // The CPU engine is bundled and works immediately, so the GPU model can be
   // fetched in the background before anyone selects it. That is what turns the
-  // first-run wait into no wait at all.
+  // first-run wait into no wait at all. It is NOT silent: it reports progress into
+  // the same record everything else reads, and the tray and popup show it.
   //
-  // It is NOT silent. A silent 1.2GB pull is not delightful, it is just a
-  // surprise you happen not to notice — so this reports progress into the same
-  // record everything else reads, and the tray and popup show it while it runs.
-  //
-  // Deliberately narrow: only when the user has ALREADY chosen the GPU engine.
-  // Fetching a gigabyte for someone who has only ever used the CPU engine is
-  // their bandwidth spent on our guess. The moment they pick GPU, the download
-  // is already done or already running.
+  // Deliberately narrow: only when the user has ALREADY chosen the GPU engine,
+  // and it follows the selected model's row (model-ipc.js prefetch).
   // Which encoder this machine runs is a fact only the renderer can probe.
   // Guessing fp16 here fetched 1.2GB for machines that cannot run it (XB-1).
   let rendererBackend = null;
-  let prefetchStarted = false;
+  const prefetchSelectedModel = () => modelIpc.prefetch(rendererBackend, {
+    noModelStore: process.argv.includes('--no-model-store'),
+  });
 
   ipcMain.handle('webgpu:backend', async (_e, report) => {
     rendererBackend = report || null;
@@ -924,53 +973,16 @@ app.whenReady().then(async () => {
     return { success: true };
   });
 
-  // The renderer loaded `variant`. Only now, and only when it came from this
-  // store, may the other variants' files be deleted.
-  ipcMain.handle('webgpu:model-loaded', async (_e, loaded) => {
-    if (loaded?.source !== 'disk' || !switchOn('modelPrune')) return { success: true };
-    try {
-      const removed = pruneAfterLoad(loaded.variant, MODELS_DIR);
-      if (removed.length) log(`ModelStore: ${loaded.variant} loaded - removed superseded files: ${removed.join(', ')}`);
-    } catch (err) {
-      log('ModelStore: prune failed (not fatal):', err.message);
-    }
-    return { success: true };
-  });
-
-  function prefetchSelectedModel() {
-    const state = engineManager.state;
-    if (!state || state.engine !== 'webgpu' || quitting) return;
-    if (process.argv.includes('--no-model-store')) return;
-    if (rendererBackend?.backend !== 'webgpu-hybrid' || rendererBackend.encoderQuant !== 'fp16') return;
-    if (prefetchStarted) return;
-    prefetchStarted = true;
-    const variant = 'fp16';
-    if (isComplete(variant, MODELS_DIR)) return;   // nothing to do, stay quiet
-    log('ModelStore: prefetching the GPU model in the background');
-    // Fire and forget. ensureModel is single-flight, so a user selecting GPU
-    // mid-prefetch joins this download rather than starting a second one.
-    prefetchInFlight = true;
-    withDeadline(modelServer.start(), DEADLINES.MODEL_SERVER_START_MS, 'model server start')
-      .then(() => !quitting && ensureModel(variant, {
-        dir: MODELS_DIR,
-        urlFor: modelServer.urlFor,
-        fetchImpl: net.fetch,
-        onProgress: ({ pct, loaded, total }) => {
-          engineManager.reportDownloadProgress({ modelId: state.modelId, loaded, total, pct });
-        },
-      }))
-      .then(() => log('ModelStore: prefetch complete'))
-      .catch((err) => {
-        log('ModelStore: prefetch failed (not fatal):', err.message);
-        // Without this the record kept saying 'downloading 47%' (EN-05).
-        engineManager.noteDownloadFailed({ modelId: state.modelId, message: err.message });
-      })
-      .finally(() => { prefetchInFlight = false; });
-  }
+  // The renderer loaded `variant`. Now (and only now, and only when it came from
+  // this store) may the same model's other variants be deleted.
+  ipcMain.handle('webgpu:model-loaded', async (_e, loaded) => modelIpc.modelLoaded(loaded, {
+    prune: switchOn('modelPrune'),
+  }));
 
   // Load user config (keybind, etc.)
   const appConfig = loadAppConfig();
   let shortcutLabel = shortcutDisplayLabel(appConfig.shortcut);
+  let liveShortcutLabel = shortcutDisplayLabel(appConfig.liveShortcut || DEFAULT_LIVE_SHORTCUT);
 
   // Auto-approve the mic, and persistent-storage. The latter exempts the ~1.2GB
   // parakeet model blob (cached in IndexedDB) from Chromium quota eviction —
@@ -1031,6 +1043,7 @@ app.whenReady().then(async () => {
       if (captureState === 'up' && isAlive(hiddenWindow)) hiddenWindow.webContents.send('capture:retry-last');
       else log('Retry last recording: capture window not available');
     },
+    onToggleLive: () => { if (liveHotkey) liveHotkey.handler(); },
     shortcutLabel,
   });
   watchSystemEvents();
@@ -1071,10 +1084,14 @@ app.whenReady().then(async () => {
   // complete at all -- and the hotkey is the app's primary interaction, so its
   // registration must not be hostage to them. Presses that arrive early are
   // handled by the engineInitialized and captureState gates inside the handler.
-  const onHotkey = () => {
+  // One handler per key. They share every gate; each has its own debounce flag and
+  // its own wording in the log. The dictate lines are exactly what they always were.
+  const makeHotkeyHandler = (kind) => () => {
+    const live = kind === 'live';
+    const who = () => (live ? `Global live ${liveShortcutLabel}` : `Global ${shortcutLabel}`);
     if (quitting) return;
-    if (shortcutActive) {
-      log('Global shortcut ignored (debounce active)');
+    if (live ? liveShortcutActive : shortcutActive) {
+      log(live ? 'Global live shortcut ignored (debounce active)' : 'Global shortcut ignored (debounce active)');
       return;
     }
 
@@ -1088,23 +1105,23 @@ app.whenReady().then(async () => {
         // retry. Showing "Starting up..." here would erase the error state
         // (the only signal the user gets) and imply recovery that isn't
         // happening. Re-assert the error instead.
-        log(`Global ${shortcutLabel} received but startup failed - staying in error state`);
+        log(`${who()} received but startup failed - staying in error state`);
         trayManager.setState('error', TrayManager.DETAILS.startupFailed);
         return;
       }
-      log(`Global ${shortcutLabel} received before engine ready - ignoring`);
+      log(`${who()} received before engine ready - ignoring`);
       trayManager.setState('starting');
       return;
     }
 
     // A send into a missing or still-loading window vanishes without a trace.
     if (captureState !== 'up' || !isAlive(hiddenWindow)) {
-      log(`Global ${shortcutLabel} dropped - capture window is ${isAlive(hiddenWindow) ? captureState : 'gone'}`);
+      log(`${who()} dropped - capture window is ${isAlive(hiddenWindow) ? captureState : 'gone'}`);
       const gone = captureState === 'dead' || !isAlive(hiddenWindow);
       // A press is the user asking again, so it may start a rebuild if the
       // budget has refilled.
       if (gone && CAPTURE_RECOVERY_ENABLED && rebuildBudget.hasRoom()) {
-        recoverCaptureWindow('hotkey press');
+        recoverCaptureWindow(live ? 'live hotkey press' : 'hotkey press');
       } else {
         if (gone) trayManager.setState('error', TrayManager.DETAILS.captureLost);
         else trayManager.setState('starting');
@@ -1112,16 +1129,18 @@ app.whenReady().then(async () => {
       return;
     }
 
-    shortcutActive = true;
-    log(`Global ${shortcutLabel} detected - sending to hidden window`);
+    if (live) liveShortcutActive = true; else shortcutActive = true;
+    log(`${who()} detected - sending to hidden window`);
 
     // Send to hidden window WITHOUT bringing anything to foreground
-    sendToggle(hiddenWindow);
+    sendToggle(hiddenWindow, kind);
 
     setTimeout(() => {
-      shortcutActive = false;
+      if (live) liveShortcutActive = false; else shortcutActive = false;
     }, 500);
   };
+  const onHotkey = makeHotkeyHandler('dictate');
+  const onLiveHotkey = makeHotkeyHandler('live');
 
   const registration = registerShortcut(
     (accelerator, handler) => globalShortcut.register(accelerator, handler),
@@ -1143,6 +1162,31 @@ app.whenReady().then(async () => {
         'Rechecked on resume, unlock and a second launch.');
   } else {
     log(`Global shortcut ${shortcutLabel} registered successfully`);
+  }
+
+  // The live key goes through the same registration and failure path. It never
+  // changes the dictation key's status or the tray icon.
+  const livePlan = liveShortcutPlan(appConfig, hotkey.accelerator, DEFAULT_LIVE_SHORTCUT);
+  if (livePlan.skip) {
+    liveHotkey = { accelerator: livePlan.wanted, handler: onLiveHotkey, skip: livePlan.skip };
+    liveShortcutLabel = shortcutDisplayLabel(livePlan.wanted);
+    log(`Live shortcut ${liveShortcutLabel} not registered (${livePlan.skip})`);
+  } else {
+    const liveRegistration = registerShortcut(
+      (accelerator, handler) => globalShortcut.register(accelerator, handler),
+      livePlan.wanted, livePlan.fallback, onLiveHotkey,
+    );
+    liveHotkey = { accelerator: liveRegistration.accelerator, handler: onLiveHotkey, skip: null };
+    liveShortcutLabel = shortcutDisplayLabel(liveRegistration.accelerator);
+    if (liveRegistration.rejected) {
+      log(`Configured live shortcut "${appConfig.liveShortcut}" cannot be registered (${liveRegistration.rejected}); ` +
+          `using ${liveRegistration.accelerator}`);
+    }
+    trayManager.setLiveHotkeyProblem(liveRegistration.registered ? null : liveShortcutLabel);
+    log(liveRegistration.registered
+      ? `Global live shortcut ${liveShortcutLabel} registered successfully`
+      : `Global live shortcut ${liveShortcutLabel} registration failed - another application may be using it. ` +
+        'Rechecked on resume, unlock and a second launch.');
   }
 
   // Wait for the renderer to load before probing GPU via executeJavaScript.
@@ -1188,6 +1232,10 @@ app.whenReady().then(async () => {
   // The window may have been lost while the engine was initializing.
   if (captureState === 'up') trayManager.showBaseline();
   log('MVP-Echo Toolbar: Engine ready');
+
+  // The launch check marks the catalog for the selected model (damaged / missing)
+  // from file sizes alone. It never changes the selection and never downloads.
+  modelIpc.launchCheck();
 
   // Only once the record has been restored, so we know whether GPU is even the
   // user's engine. Returns immediately when the files are already on disk.
@@ -1372,6 +1420,16 @@ ipcMain.handle('hotkey:get-status', async () => ({
   // Nothing to report before startup has tried.
   registered: !hotkey || globalShortcut.isRegistered(hotkey.accelerator),
 }));
+
+// For the popup banner and Settings: is the live key ours right now?
+// `hotkey:get-status` above is the dictation key and keeps its shape.
+ipcMain.handle('hotkey:get-live-status', async () => {
+  if (!liveHotkey) return { label: '', registered: true, reason: null };
+  const label = shortcutDisplayLabel(liveHotkey.accelerator);
+  if (liveHotkey.skip) return { label, registered: false, reason: liveHotkey.skip };
+  const registered = globalShortcut.isRegistered(liveHotkey.accelerator);
+  return { label, registered, reason: registered ? null : 'Not working: another app may be using it' };
+});
 
 // Hide popup
 ipcMain.handle('popup:hide', async () => {

@@ -1,0 +1,191 @@
+/** WP1 — model registry: the shipped data validates, bad rows are rejected, lookups behave. */
+const { test, describe } = require('node:test');
+const assert = require('node:assert');
+const path = require('path');
+const reg = require('../app/stt/model-registry');
+const DATA = require('../app/stt/model-registry.json');
+
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const docWith = (mutate) => { const d = clone(DATA); mutate(d.models, d); return d; };
+const row = (models, id) => models.find((m) => m.id === id);
+const errorsOf = (doc) => reg.validate(doc).errors.join('\n');
+
+const EXPECTED_IDS = [
+  'local-fast', 'webgpu-parakeet-0.6b',
+  'local-cohere-nano', 'webgpu-cohere-nano', 'local-fluid-speech-pro', 'webgpu-fluid-speech-pro',
+  'local-parakeet-redux', 'webgpu-parakeet-redux', 'local-phonon-2.5-en', 'webgpu-phonon-2.5-en',
+  'local-whistle', 'webgpu-whistle',
+];
+
+describe('shipped registry', () => {
+  test('validates with no errors', () => {
+    assert.deepStrictEqual(reg.validation.errors, []);
+    assert.deepStrictEqual(reg.validate(DATA), { ok: true, errors: [] });
+  });
+
+  test('has a row for each control and each of the five models on CPU and WebGPU, and no remote row', () => {
+    assert.deepStrictEqual(reg.list().map((r) => r.id).sort(), [...EXPECTED_IDS].sort());
+    assert.ok(!reg.list().some((r) => /remote/.test(r.id) || r.loader === 'remote-http'));
+  });
+
+  test('only the two controls are ready; the status text is the §3b wording', () => {
+    assert.deepStrictEqual(reg.list().filter((r) => r.status === 'ready').map((r) => r.id).sort(),
+      ['local-fast', 'webgpu-parakeet-0.6b']);
+    assert.strictEqual(reg.get('local-cohere-nano').status, 'unavailable');
+    assert.strictEqual(reg.get('local-cohere-nano').statusReason,
+      'Needs a sherpa-onnx release newer than v2.0.4. Cohere support is merged upstream but not yet released.');
+    assert.strictEqual(reg.get('webgpu-fluid-speech-pro').status, 'experimental');
+    assert.strictEqual(reg.get('webgpu-fluid-speech-pro').statusReason,
+      'Experimental: not yet tested in this app. 2.67 GB download, fp32 only; needs a GPU with 8 GB or more.');
+    assert.strictEqual(reg.get('webgpu-phonon-2.5-en').statusReason,
+      'Experimental: not yet tested in this app. Community WebGPU export (1.26 GB).');
+  });
+
+  test('every row has a licence with all four fields', () => {
+    for (const r of reg.list()) {
+      for (const f of ['spdx', 'attribution', 'url', 'notice']) assert.ok(r.licence[f], `${r.id} licence.${f}`);
+    }
+  });
+
+  test('the v2 control keeps its legacy store names and today\'s byte counts', () => {
+    assert.strictEqual(reg.storePath('webgpu-parakeet-0.6b', 'fp16', 'encoder-model.fp16.onnx'), 'encoder-model.fp16.onnx');
+    const fp16 = reg.filesFor('webgpu-parakeet-0.6b', 'fp16');
+    assert.deepStrictEqual(fp16.map((f) => [f.name, f.bytes, f.key]), [
+      ['encoder-model.fp16.onnx', 1238960452, 'encoderUrl'],
+      ['decoder_joint-model.int8.onnx', 8998286, 'decoderUrl'],
+      ['vocab.txt', 10409, 'tokenizerUrl'],
+    ]);
+    const data = reg.filesFor('webgpu-parakeet-0.6b', 'fp32').find((f) => f.name === 'encoder-model.onnx.data');
+    assert.strictEqual(data.bytes, 2435420160);
+    assert.deepStrictEqual(data.parts, ['encoder-model.onnx.data.part0', 'encoder-model.onnx.data.part1']);
+  });
+
+  test('new GPU models get a prefixed flat name, CPU models their own folder, bundled has none', () => {
+    assert.strictEqual(reg.storePath('webgpu-phonon-2.5-en', 'fp16', 'vocab.txt'), 'phonon25__vocab.txt');
+    assert.strictEqual(reg.storePath('local-fluid-speech-pro', 'int8', 'vocab.txt'), path.join('cpu', 'fluidpro', 'vocab.txt'));
+    assert.strictEqual(reg.storePath('local-fast', 'int8', 'model.int8.onnx'), null);
+    assert.strictEqual(reg.storePath('local-fast', 'nope', 'model.int8.onnx'), null);
+    assert.strictEqual(reg.storePath('nope', 'fp16', 'x'), null);
+  });
+
+  test('v2 vocab.txt and Phonon vocab.txt cannot collide in the flat served folder', () => {
+    assert.notStrictEqual(reg.storePath('webgpu-parakeet-0.6b', 'fp16', 'vocab.txt'),
+      reg.storePath('webgpu-phonon-2.5-en', 'fp16', 'vocab.txt'));
+  });
+});
+
+describe('lookups', () => {
+  test('get returns the row or null; list and forEngine filter', () => {
+    assert.strictEqual(reg.get('local-fast').engine, 'local');
+    assert.strictEqual(reg.get('missing'), null);
+    assert.ok(reg.forEngine('local').every((r) => r.id.startsWith('local-')));
+    assert.ok(reg.forEngine('webgpu').every((r) => r.id.startsWith('webgpu-')));
+    assert.strictEqual(reg.forEngine('local').length + reg.forEngine('webgpu').length, reg.list().length);
+    assert.deepStrictEqual(reg.forEngine('remote'), []);
+  });
+
+  test('filesFor gives each file its store path and null for an unknown variant', () => {
+    const files = reg.filesFor('webgpu-phonon-2.5-en', 'fp16');
+    assert.deepStrictEqual(files.map((f) => f.store), ['phonon25__encoder-model.fp16.onnx', 'phonon25__decoder_joint-model.int8.onnx', 'phonon25__vocab.txt']);
+    assert.strictEqual(reg.filesFor('webgpu-phonon-2.5-en', 'int4'), null);
+  });
+
+  test('rows are frozen, so a caller cannot edit the shipped registry', () => {
+    assert.throws(() => { 'use strict'; reg.get('local-fast').status = 'retired'; }, TypeError);
+  });
+});
+
+describe('LOADERS and loadability', () => {
+  test('every loader a row names is known, and runtime:false rows are unavailable', () => {
+    for (const r of reg.list()) {
+      const l = reg.LOADERS[r.loader];
+      assert.ok(l, `${r.id} loader ${r.loader}`);
+      assert.strictEqual(l.engine, r.engine);
+      if (!l.runtime) assert.ok(['unavailable', 'retired'].includes(r.status), r.id);
+    }
+  });
+
+  test('the controls and runnable experimental rows are not blocked by their loader', () => {
+    assert.deepStrictEqual(reg.loadability(reg.get('local-fast'), null), { ok: true });
+    const rec = { files: [] };
+    assert.deepStrictEqual(reg.loadability(reg.get('webgpu-phonon-2.5-en'), rec, { ok: true }), { ok: true });
+  });
+
+  test('codes: model-unavailable, loader-unavailable, not-installed, damaged', () => {
+    assert.strictEqual(reg.loadability(null, null).code, 'model-unavailable');
+    const cohere = reg.loadability(reg.get('local-cohere-nano'), null);
+    assert.strictEqual(cohere.code, 'model-unavailable');
+    assert.strictEqual(cohere.reason, reg.get('local-cohere-nano').statusReason);
+    // A saved id whose row was demoted to experimental on a loader with no runtime: the loader is the blocker.
+    const demoted = { ...clone(reg.get('local-cohere-nano')), status: 'experimental' };
+    assert.strictEqual(reg.loadability(demoted, null).code, 'loader-unavailable');
+    assert.strictEqual(reg.loadability(reg.get('webgpu-phonon-2.5-en'), null).code, 'not-installed');
+    assert.strictEqual(reg.loadability(reg.get('webgpu-phonon-2.5-en'), { damaged: true }).code, 'damaged');
+    assert.strictEqual(reg.loadability(reg.get('webgpu-phonon-2.5-en'), {}, { ok: false, code: 'damaged' }).code, 'damaged');
+  });
+});
+
+describe('validator rejects bad rows', () => {
+  test('wrong prefix for the engine', () => {
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-fast').id = 'webgpu-fast'; })), /id must start with local-/);
+  });
+  test('duplicate id', () => {
+    assert.match(errorsOf(docWith((m) => { m.push(clone(row(m, 'local-fast'))); })), /duplicate id/);
+  });
+  test('duplicate storeKey', () => {
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-whistle').storeKey = 'fluidpro'; })), /duplicate storeKey fluidpro/);
+  });
+  test('empty storeKey on a row that is neither bundled nor legacy', () => {
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-whistle').storeKey = ''; })), /empty storeKey/);
+  });
+  test('missing or incomplete licence', () => {
+    assert.match(errorsOf(docWith((m) => { delete row(m, 'local-fast').licence; })), /licence needs/);
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-fast').licence.notice = ''; })), /licence needs/);
+  });
+  test('unknown loader', () => {
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-fast').loader = 'nope'; })), /unknown loader nope/);
+  });
+  test('loader of the wrong engine', () => {
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-fast').loader = 'parakeet-js'; })), /belongs to engine webgpu/);
+  });
+  test('a loader with no runtime cannot back an experimental row', () => {
+    assert.match(errorsOf(docWith((m) => { row(m, 'webgpu-whistle').status = 'experimental'; })), /no runtime/);
+  });
+  test('invalid status', () => {
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-fast').status = 'beta'; })), /invalid status/);
+  });
+  test('unavailable and experimental rows need a reason', () => {
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-whistle').statusReason = null; })), /need a statusReason/);
+  });
+  test('non-numeric, zero and fractional sizes', () => {
+    for (const bad of ['12', 0, -5, 1.5, undefined]) {
+      assert.match(errorsOf(docWith((m) => { row(m, 'local-fast').variants.int8.files[0].bytes = bad; })), /bytes/, String(bad));
+    }
+  });
+  test('null bytes needs a note, and a ready row may not have it', () => {
+    assert.match(errorsOf(docWith((m) => {
+      const f = row(m, 'local-fast').variants.int8.files[0]; f.bytes = null; f.note = 'x';
+    })), /ready row needs exact bytes/);
+    assert.match(errorsOf(docWith((m) => { delete row(m, 'local-fluid-speech-pro').variants.int8.files[0].note; })), /null bytes needs a note/);
+  });
+  test('bad sha256', () => {
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-fast').variants.int8.files[0].sha256 = 'abc'; })), /sha256/);
+    assert.deepStrictEqual(reg.validate(docWith((m) => { row(m, 'local-fast').variants.int8.files[0].sha256 = 'a'.repeat(64); })).errors, []);
+  });
+  test('two rows storing the same file', () => {
+    assert.match(errorsOf(docWith((m) => {
+      const phonon = row(m, 'webgpu-phonon-2.5-en');
+      phonon.storeKey = '';
+      phonon.legacyNames = true;
+      row(m, 'webgpu-parakeet-0.6b').legacyNames = true;
+    })), /second empty storeKey|also used by/);
+  });
+  test('file without key, arg or sidecarOf; missing variants on an installable row', () => {
+    assert.match(errorsOf(docWith((m) => { delete row(m, 'local-fast').variants.int8.files[0].arg; })), /needs key, arg or sidecarOf/);
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-fluid-speech-pro').variants = {}; })), /has no variants/);
+  });
+  test('a document without models', () => {
+    assert.strictEqual(reg.validate({}).ok, false);
+    assert.strictEqual(reg.validate(null).ok, false);
+  });
+});

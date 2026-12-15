@@ -1,0 +1,54 @@
+mak:
+  verb: class
+  goal: The app selects the WebGPU engine whenever a GPU is usable, unless the user chose CPU
+  depth: quick
+  where:
+    - mvp-echo-toolbar/app/stt/engine-state.js
+    - mvp-echo-toolbar/app/stt/engine-manager.js:105-190
+  ask:
+    concerns:
+      choice:
+        family: correctness
+        pass: yes
+        need: all
+        tags: [selection, gpu]
+        1: Does `mvp-echo-toolbar/app/stt/engine-state.js` select the GPU model on a first run when the GPU is usable?
+        2: Does `mvp-echo-toolbar/app/stt/engine-state.js` select a CPU model when the GPU is reported unusable?
+        3: Does `mvp-echo-toolbar/app/stt/engine-state.js` keep a CPU choice that the user made in Settings?
+      stuck:
+        family: design-risk
+        pass: no
+        need: all
+        4: Can a CPU choice stay saved when the user never chose CPU in `mvp-echo-toolbar/app/stt/engine-state.js`?
+        5: Can a failed GPU model load make `mvp-echo-toolbar/app/stt/engine-state.js` save a CPU choice as the user's choice?
+        6: Can the GPU check in `mvp-echo-toolbar/app/stt/engine-manager.js` leave the CPU engine selected after it times out?
+      return:
+        family: availability
+        pass: yes
+        need: all
+        7: Does `mvp-echo-toolbar/app/stt/engine-state.js` return to the GPU model on the next launch after a GPU problem is gone?
+        8: Does `mvp-echo-toolbar/app/stt/engine-manager.js` wait for the saved choice to be restored before it accepts a hotkey press?
+        9: Does `mvp-echo-toolbar/app/stt/engine-state.js` record whether a CPU choice came from the user or from a fallback?
+    decisions:
+      severity:
+        pass: [none, low]
+        10:
+          scale: How severe is the worst gap between this code and "WebGPU whenever usable"?
+          levels: [none, low, medium, high, critical]
+      route:
+        pass: [ship]
+        11:
+          choice: What should be done before adding new models?
+          options: [ship, fix, block]
+      scope:
+        pass: [enough]
+        12:
+          choice: Can this be answered from the code shown?
+          options: [enough, partial, missing]
+mdl:
+  why: find
+  area: api
+  stage: review
+  change: refactor
+  risk: medium
+  problem: The maintainer wants WebGPU used whenever one is available

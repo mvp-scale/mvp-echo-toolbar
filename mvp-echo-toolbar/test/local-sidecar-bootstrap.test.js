@@ -123,3 +123,16 @@ describe('LocalSidecarAdapter — bootstraps the pre-baked model', () => {
     assert.strictEqual(result.available, false);
   });
 });
+
+describe('LocalSidecarAdapter — the bundled model comes from the registry row', () => {
+  test('adoption names the registry row marked bundled, not a literal', async () => {
+    const adapter = new LocalSidecarAdapter({ registry: require('../app/stt/model-registry') });
+    adapter.activeModelId = null;
+    adapter._saveConfig = () => {};
+    adapter.modelManager.getBinaryPath = () => '/fake/sherpa.exe';
+    adapter.modelManager.isModelDownloaded = () => true;
+    adapter.modelManager.getBundledModelId = () => 'local-row-bundled';
+    await adapter.isAvailable();
+    assert.strictEqual(adapter.activeModelId, 'local-row-bundled');
+  });
+});

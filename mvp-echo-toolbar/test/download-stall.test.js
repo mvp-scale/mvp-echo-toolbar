@@ -20,6 +20,10 @@ const tmpdir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-stall-'));
 // any test fakes the clock), not a fixed number of event-loop turns.
 const realSetTimeout = setTimeout;
 const flush = () => new Promise((r) => realSetTimeout(r, 40));
+// Under CPU load a fixed flush can end before the disk write does (C9): wait on the result.
+async function settle(out, ms = 3000) {
+  for (let waited = 0; !out.done && waited < ms; waited += 20) await new Promise((r) => realSetTimeout(r, 20));
+}
 function watch(promise) {
   const out = { done: false };
   promise.then((v) => { out.done = true; out.value = v; }, (e) => { out.done = true; out.error = e; });
@@ -101,7 +105,7 @@ describe('stall timer', () => {
         ? never()
         : { ok: true, arrayBuffer: async () => new Uint8Array([1, 2]).buffer }),
     }));
-    await flush(); t.mock.timers.tick(DEADLINES.DOWNLOAD_HEAD_MS); await flush();
+    await flush(); t.mock.timers.tick(DEADLINES.DOWNLOAD_HEAD_MS); await flush(); await settle(out);
     assert.strictEqual(out.value?.bytes, 2, out.error?.message);
   });
 

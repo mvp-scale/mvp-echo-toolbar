@@ -1,0 +1,52 @@
+mak:
+  verb: class
+  goal: Every loader either runs its model or returns a structured unavailable error; none throws or spawns for an unavailable model
+  depth: quick
+  where:
+    - mvp-echo-toolbar/app/stt/adapters/loaders/index.js
+    - mvp-echo-toolbar/app/stt/adapters/loaders/unavailable.js
+    - mvp-echo-toolbar/app/stt/adapters/loaders/sherpa-transducer.js
+    - mvp-echo-toolbar/app/stt/adapters/local-sidecar-adapter.js
+    - mvp-echo-toolbar/app/stt/adapters/loaders/sherpa-process.js
+  ask:
+    concerns:
+      honest:
+        family: correctness
+        pass: yes
+        need: all
+        tags: [loaders, unavailable]
+        1: Does `mvp-echo-toolbar/app/stt/adapters/loaders/unavailable.js` return success false with an error string from transcribe?
+        2: Does `mvp-echo-toolbar/app/stt/adapters/loaders/unavailable.js` report isAvailable as false?
+        3: Does `mvp-echo-toolbar/app/stt/adapters/local-sidecar-adapter.js` transcribe with the model id passed in options rather than the active id?
+      nothrow:
+        family: design-risk
+        pass: no
+        need: all
+        4: Can `mvp-echo-toolbar/app/stt/adapters/loaders/sherpa-transducer.js` throw an unhandled exception out of transcribe?
+        5: Can `mvp-echo-toolbar/app/stt/adapters/local-sidecar-adapter.js` spawn a process for a row whose status is unavailable?
+        6: Can switching the CPU model in `mvp-echo-toolbar/app/stt/adapters/local-sidecar-adapter.js` change the model of an in-flight job?
+      args:
+        family: correctness
+        pass: yes
+        need: all
+        7: Does `mvp-echo-toolbar/app/stt/adapters/loaders/sherpa-transducer.js` pass encoder, decoder, joiner, tokens and nemo_transducer model type?
+        8: Does `mvp-echo-toolbar/app/stt/adapters/loaders/sherpa-process.js` pass a thread count flag to the process?
+        9: Does `mvp-echo-toolbar/app/stt/adapters/loaders/index.js` return null for a loader name it does not know instead of throwing?
+    decisions:
+      severity:
+        pass: [none, low]
+        10:
+          scale: How severe is the worst path where an unavailable model throws or spawns?
+          levels: [none, low, medium, high, critical]
+      scope:
+        pass: [enough]
+        11:
+          choice: Can this be answered from the code shown?
+          options: [enough, partial, missing]
+mdl:
+  why: find
+  area: api
+  stage: review
+  change: feature
+  risk: medium
+  problem: Five new models need adapters that fail honestly where the runtime is missing

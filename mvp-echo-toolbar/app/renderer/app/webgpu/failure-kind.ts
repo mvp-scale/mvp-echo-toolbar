@@ -22,7 +22,9 @@
 import { DeadlineError } from '../deadlines';
 
 export type FailurePhase =
-  | 'prepare' | 'fetch' | 'session-create' | 'warmup' | 'device' | 'worker' | 'cancelled';
+  | 'prepare' | 'fetch' | 'session-create' | 'warmup' | 'device' | 'worker' | 'cancelled'
+  /** A loader refused the model: never capability evidence about the GPU. */
+  | 'loader';
 
 export type FailureKind = 'transport' | 'capability' | 'cancelled' | 'unknown';
 

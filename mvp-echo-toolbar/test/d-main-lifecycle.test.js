@@ -34,7 +34,7 @@ function stubModule(request, exports) {
  * @param {object} [o.files]      userData files: name -> raw text
  * @param {Function} [o.register] (accel) -> boolean, may throw
  */
-async function loadMain({ t, argv = [], gotLock = true, files = {}, register, tmpFiles = [], boot = true } = {}) {
+async function loadMain({ t, argv = [], gotLock = true, files = {}, register, tmpFiles = [], boot = true, state, setup } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'd-main-'));
   const userData = path.join(root, 'userData');
@@ -44,6 +44,8 @@ async function loadMain({ t, argv = [], gotLock = true, files = {}, register, tm
   const env = { TMPDIR: process.env.TMPDIR, LOCALAPPDATA: process.env.LOCALAPPDATA };
   process.env.TMPDIR = tmp;
   delete process.env.LOCALAPPDATA;
+  // The models directory main will use (no LOCALAPPDATA, so under userData).
+  const modelsDir = path.join(userData, 'mvp-echo-toolbar', 'models');
   const savedArgv = process.argv;
   process.argv = [...savedArgv, ...argv];
   fs.writeFileSync(path.join(userData, 'welcome-config.json'), JSON.stringify({ dismissedVersion: '9.9.9' }));
@@ -51,9 +53,9 @@ async function loadMain({ t, argv = [], gotLock = true, files = {}, register, tm
   for (const name of tmpFiles) fs.writeFileSync(path.join(tmp, name), 'audio');
 
   const h = {
-    userData, tmp, windows: [], handlers: new Map(), shortcuts: new Map(), logs: [],
+    userData, tmp, modelsDir, windows: [], handlers: new Map(), shortcuts: new Map(), logs: [],
     exits: [], quits: 0, relaunches: 0, clearLogs: 0, flushes: 0, engines: [], tray: null,
-    clipboardThrows: false,
+    clipboardThrows: false, fetches: 0,
   };
 
   class WebContents extends EventEmitter {
@@ -122,10 +124,10 @@ async function loadMain({ t, argv = [], gotLock = true, files = {}, register, tm
       writeText: (s) => { if (h.clipboardThrows) throw new Error('clipboard busy'); h.clip = s; },
       readText: () => h.clip,
     },
-    net: { fetch: async () => { throw new Error('no network in tests'); } },
+    net: { fetch: async () => { h.fetches++; throw new Error('no network in tests'); } },
   };
   class EngineManager {
-    constructor() { this.rendererLost = 0; this.aborted = []; this.state = { engine: 'local', modelId: 'local-fast' }; h.engines.push(this); }
+    constructor() { this.rendererLost = 0; this.aborted = []; this.state = state || { engine: 'local', modelId: 'local-fast' }; h.engines.push(this); }
     setupIPC() {}
     setStateBroadcaster() {}
     async initializeAndSignalReady() { return { adapter: 'local-sidecar' }; }
@@ -157,6 +159,7 @@ async function loadMain({ t, argv = [], gotLock = true, files = {}, register, tm
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  if (setup) setup({ userData, modelsDir });
   require(MAIN);
   await flush();
 
@@ -924,5 +927,84 @@ describe('TODO 12 — main-process off switches', () => {
     }
     await h.invoke('webgpu:model-loaded', { variant: 'fp16', source: 'disk' });
     for (const f of files) assert.ok(fs.existsSync(path.join(dir, f.name)), f.name);
+  });
+});
+
+describe('WP4 - the model channels through the real main', () => {
+  const shipped = require('../app/stt/model-registry');
+  const v2 = shipped.list().find((r) => r.engine === 'webgpu' && r.legacyNames);
+  const plant = (dir, variant) => {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of shipped.filesFor(v2.id, variant)) {
+      const p = path.join(dir, f.store);
+      fs.writeFileSync(p, '');
+      fs.truncateSync(p, f.bytes);
+    }
+  };
+
+  test('the five model channels and model:ensure are registered, and the catalog answers {success, data}', async (t) => {
+    const h = await loadMain({ t });
+    for (const c of ['model:catalog', 'model:install', 'model:cancel', 'model:remove', 'model:verify', 'model:ensure']) {
+      assert.ok(h.handlers.has(c), c);
+    }
+    const r = await h.invoke('model:catalog');
+    assert.strictEqual(r.success, true);
+    assert.ok(r.data.models.some((e) => e.bundled && e.state === 'installed'));
+    assert.strictEqual((await h.invoke('model:install', 'no-such-model')).success, false);
+    assert.strictEqual(h.fetches, 0);
+  });
+
+  test('first launch with the v2 files in place: adopted as records, catalog says installed, no fetch, no prefetch', async (t) => {
+    const h = await loadMain({ t, state: { engine: 'webgpu', modelId: v2.id }, setup: ({ modelsDir }) => plant(modelsDir, 'fp16') });
+    const rec = JSON.parse(fs.readFileSync(path.join(h.modelsDir, 'installed.json'), 'utf8')).records[`${v2.id}/fp16`];
+    assert.strictEqual(rec.adopted, true);
+    const cat = (await h.invoke('model:catalog')).data;
+    assert.strictEqual(cat.models.find((e) => e.id === v2.id).state, 'installed');
+    await h.invoke('webgpu:backend', { backend: 'webgpu-hybrid', encoderQuant: 'fp16' });
+    assert.ok(!h.logged(/prefetching the GPU model/));
+    assert.strictEqual(h.fetches, 0);
+  });
+
+  test('model:ensure with the files present makes no network call and returns the URL map', async (t) => {
+    const h = await loadMain({ t, setup: ({ modelsDir }) => plant(modelsDir, 'fp16') });
+    cleanups.push(() => h.app.emit('before-quit')); // closes the loopback server this starts
+    const r = await h.invoke('model:ensure', 'fp16', v2.id);
+    assert.strictEqual(r.success, true);
+    assert.ok(r.urls.encoderUrl && r.filenames.encoder);
+    assert.ok(h.logged(/already on disk/));
+    assert.strictEqual((await h.invoke('model:ensure', 'fp16')).success, true);
+    assert.strictEqual(h.fetches, 0);
+  });
+
+  test('model:ensure refuses an unknown model without touching the network', async (t) => {
+    const h = await loadMain({ t });
+    assert.strictEqual((await h.invoke('model:ensure', 'fp16', 'webgpu-no-such')).success, false);
+    assert.strictEqual(h.fetches, 0);
+  });
+
+  test('the launch check marks a selected model that is not installed; it does not switch or fetch', async (t) => {
+    const other = shipped.list().find((r) => r.engine === 'webgpu' && r.status === 'experimental');
+    const h = await loadMain({ t, state: { engine: 'webgpu', modelId: other.id } });
+    const e = (await h.invoke('model:catalog')).data.models.find((x) => x.id === other.id);
+    assert.strictEqual(e.state, 'missing');
+    assert.strictEqual(h.engine().state.modelId, other.id);
+    await h.invoke('webgpu:backend', { backend: 'webgpu-hybrid', encoderQuant: 'fp16' });
+    assert.ok(!h.logged(/prefetching the GPU model/), 'a never-installed model is not fetched at launch');
+    assert.strictEqual(h.fetches, 0);
+  });
+
+  test('a successful GPU load records lastUsedAt for that model', async (t) => {
+    const h = await loadMain({ t, state: { engine: 'webgpu', modelId: v2.id }, setup: ({ modelsDir }) => plant(modelsDir, 'fp16') });
+    await h.invoke('webgpu:model-loaded', { variant: 'fp16', source: 'hub' });
+    const rec = JSON.parse(fs.readFileSync(path.join(h.modelsDir, 'installed.json'), 'utf8')).records[`${v2.id}/fp16`];
+    assert.ok(rec.lastUsedAt);
+  });
+
+  test('the pushes go to the open windows', async (t) => {
+    const h = await loadMain({ t, setup: ({ modelsDir }) => plant(modelsDir, 'fp16') });
+    cleanups.push(() => h.app.emit('before-quit'));
+    await h.invoke('model:ensure', 'fp16', v2.id);
+    await flush();
+    assert.ok(h.sent('model:catalog-changed').length > 0);
   });
 });

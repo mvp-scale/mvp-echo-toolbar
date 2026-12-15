@@ -127,3 +127,39 @@ describe('CPU path: an empty result keeps the last transcription (UX-03)', () =>
     assert.strictEqual(m.getLastTranscription().text, 'previous words');
   });
 });
+
+describe('webgpu:model-ready names the model that loaded (WP3)', () => {
+  test('{ready, modelId} marks that model; a bare boolean marks the selected one', async () => {
+    const { m, invoke } = manager();
+    await invoke('webgpu:model-ready', { ready: true, modelId: GPU });
+    assert.strictEqual(m.webgpuAdapter.modelManager.isModelDownloaded(GPU), true);
+    assert.strictEqual(m.webgpuAdapter.modelManager.isModelDownloaded('webgpu-some-other'), false);
+    await invoke('webgpu:model-ready', false);
+    assert.strictEqual(m.webgpuAdapter.modelManager.isModelDownloaded(GPU), false);
+    await invoke('webgpu:model-ready', true);
+    assert.strictEqual(m.webgpuAdapter.modelManager._readyId, GPU, 'the selected GPU model is the one that loaded');
+  });
+
+  test('a stale report for another model is ignored (S3)', async () => {
+    const { m, invoke } = manager(); // the selected model is GPU, status loading
+    const OTHER = 'webgpu-fluid-speech-pro';
+    const logged = [];
+    const orig = console.log;
+    console.log = (...a) => { logged.push(a.join(' ')); };
+    try { await invoke('webgpu:model-ready', { ready: true, modelId: OTHER }); } finally { console.log = orig; }
+    assert.strictEqual(m.state.status, 'loading', 'the selected model is not marked ready by another model');
+    assert.strictEqual(m.webgpuAdapter.modelManager.isModelDownloaded(GPU), false);
+    assert.strictEqual(m.webgpuAdapter.modelManager._readyId, null);
+    await invoke('webgpu:model-ready', { ready: true, modelId: GPU });
+    assert.strictEqual(m.state.status, 'ready');
+    assert.strictEqual(m.webgpuAdapter.modelManager._readyId, GPU);
+  });
+
+  test('a stale ready:false for another model does not clear the selected model', async () => {
+    const { m, invoke } = manager();
+    await invoke('webgpu:model-ready', { ready: true, modelId: GPU });
+    await invoke('webgpu:model-ready', { ready: false, modelId: 'webgpu-fluid-speech-pro' });
+    assert.strictEqual(m.state.status, 'ready');
+    assert.strictEqual(m.webgpuAdapter.modelManager._readyId, GPU);
+  });
+});

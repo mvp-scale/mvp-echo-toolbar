@@ -104,8 +104,9 @@ class RemoteAdapter {
       const buildRequest = () => {
         const formData = new FormData();
         formData.append('file', audioBuffer, {
-          filename: 'recording.webm',
-          contentType: 'audio/webm',
+          // WebM is what batch dictation records; live chunks pass their WAV's own name.
+          filename: options.filename || 'recording.webm',
+          contentType: options.contentType || 'audio/webm',
         });
         formData.append('model', model);
         formData.append('response_format', 'verbose_json');

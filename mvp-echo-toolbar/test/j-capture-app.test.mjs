@@ -204,3 +204,151 @@ describe('gpuLossReload: a recording that finds the model gone', () => {
     assert.strictEqual(await stopWithoutModel(['gpuLossReload']), 1);
   });
 });
+
+describe('the model store is the only source (WP5)', () => {
+  const ENSURED = { success: true, urls: { encoderUrl: 'http://127.0.0.1:1/T/e', decoderUrl: 'http://127.0.0.1:1/T/d', tokenizerUrl: 'http://127.0.0.1:1/T/t' }, filenames: { encoder: 'e', decoder: 'd' } };
+
+  /** Mount with a store answer; every call main would see is recorded. */
+  async function mountWith({ ensure = async () => ENSURED, modelStoreEnabled = true, replies = { init: { type: 'ready' } } } = {}) {
+    const seen = { ensure: [], ready: [], failed: [], loaded: [], workers: [] };
+    const worker = () => {
+      const w = new FakeWorker();
+      w.onPost = (msg) => { if (replies[msg.type]) setImmediate(() => w.emit(replies[msg.type])); };
+      seen.workers.push(w);
+      return w;
+    };
+    app = await mountCaptureApp({
+      worker,
+      api: { modelStoreEnabled },
+      ipc: {
+        'model:ensure': async (...args) => { seen.ensure.push(args); return ensure(...args); },
+        'webgpu:model-ready': async (r) => { seen.ready.push(r); },
+        'webgpu:model-failed': async (f) => { seen.failed.push(f); },
+        'webgpu:model-loaded': async (l) => { seen.loaded.push(l); },
+      },
+    });
+    return seen;
+  }
+  const initsOf = (seen) => seen.workers.flatMap((w) => w.posted.filter((m) => m.type === 'init'));
+
+  test('the wasm fallback (no WebGPU adapter) asks the store too, and loads the spec it gets', async () => {
+    const seen = await mountWith();
+    await app.engineState(gpu());
+    assert.deepStrictEqual(seen.ensure, [['fp32', 'webgpu-parakeet-0.6b']]);
+    const [init] = initsOf(seen);
+    assert.strictEqual(init.backend, 'wasm');
+    assert.deepStrictEqual(init.spec.urls, ENSURED.urls);
+    assert.strictEqual(init.spec.modelId, 'webgpu-parakeet-0.6b');
+    assert.strictEqual(init.spec.loader, 'parakeet-js');
+  });
+
+  test('model-ready is {ready, modelId}, never a bare boolean', async () => {
+    const seen = await mountWith();
+    await app.engineState(gpu());
+    assert.ok(seen.ready.length > 0);
+    for (const r of seen.ready) {
+      assert.strictEqual(typeof r, 'object');
+      assert.strictEqual(typeof r.ready, 'boolean');
+      assert.strictEqual(r.modelId, 'webgpu-parakeet-0.6b');
+    }
+    assert.strictEqual(seen.ready.at(-1).ready, true);
+  });
+
+  test('a store failure is a visible failed state with its reason, and no worker ever loads from the hub', async () => {
+    const seen = await mountWith({ ensure: async () => ({ success: false, error: 'HTTP 404 for the model' }) });
+    await app.engineState(gpu());
+    assert.deepStrictEqual(initsOf(seen), [], 'nothing was sent to a worker');
+    assert.strictEqual(seen.failed.length, 1);
+    const [f] = seen.failed;
+    assert.strictEqual(f.modelId, 'webgpu-parakeet-0.6b');
+    assert.strictEqual(f.kind, 'transport');
+    assert.strictEqual(f.phase, 'fetch');
+    assert.match(f.message, /HTTP 404 for the model/);
+    assert.ok(!app.logged.some((l) => /falling back to hub/i.test(l)));
+  });
+
+  test('a store that cannot answer is the same: failed, reason given, no hub', async () => {
+    const seen = await mountWith({ ensure: async () => undefined });
+    await app.engineState(gpu());
+    assert.deepStrictEqual(initsOf(seen), []);
+    assert.match(seen.failed[0].message, /local model store unavailable/);
+  });
+
+  test('a loader that cannot run the model reports phase loader, kind unknown, with its code', async () => {
+    const seen = await mountWith({ ensure: async () => ({ success: false, error: 'unavailable: needs a runtime', code: 'loader-unavailable' }) });
+    await app.engineState(gpu());
+    assert.deepStrictEqual(initsOf(seen), []);
+    assert.deepStrictEqual([seen.failed[0].phase, seen.failed[0].kind, seen.failed[0].code], ['loader', 'unknown', 'loader-unavailable']);
+  });
+
+  test('a worker-side refusal arrives as a failure carrying the worker\'s code', async () => {
+    const seen = await mountWith({ replies: { init: { type: 'error', message: 'unavailable: nope', phase: 'loader', code: 'loader-unavailable' } } });
+    await app.engineState(gpu());
+    assert.strictEqual(seen.failed.length, 1);
+    assert.deepStrictEqual([seen.failed[0].phase, seen.failed[0].kind, seen.failed[0].code], ['loader', 'unknown', 'loader-unavailable']);
+  });
+
+  test('--no-model-store is the explicit debug switch: no store call, and no spec for the worker', async () => {
+    const seen = await mountWith({ modelStoreEnabled: false });
+    await app.engineState(gpu());
+    assert.deepStrictEqual(seen.ensure, []);
+    const [init] = initsOf(seen);
+    assert.ok(init, 'it still loads');
+    assert.ok(!('spec' in init) && init.urls === undefined);
+  });
+
+  describe('with a WebGPU adapter', () => {
+    const had = Object.getOwnPropertyDescriptor(globalThis.navigator, 'gpu');
+    const adapter = { features: new Set(['shader-f16']) };
+    const stub = () => Object.defineProperty(globalThis.navigator, 'gpu', { configurable: true, value: { requestAdapter: async () => adapter } });
+    const restore = () => { if (had) Object.defineProperty(globalThis.navigator, 'gpu', had); else delete globalThis.navigator.gpu; };
+
+    test('model-loaded names the model, the variant and the disk', async () => {
+      stub();
+      try {
+        const seen = await mountWith();
+        await app.engineState(gpu());
+        assert.deepStrictEqual(seen.ensure, [['fp16', 'webgpu-parakeet-0.6b']]);
+        assert.deepStrictEqual(seen.loaded, [{ variant: 'fp16', source: 'disk', modelId: 'webgpu-parakeet-0.6b' }]);
+      } finally { restore(); }
+    });
+
+    test('selecting another GPU model releases the loaded one and loads the new one', async () => {
+      stub();
+      try {
+        const seen = await mountWith({ ensure: async (_v, id) => ({ ...ENSURED, spec: { modelId: id, loader: 'parakeet-js', urls: ENSURED.urls } }) });
+        await app.engineState(gpu());
+        assert.strictEqual(app.orchestrator.getModelId(), 'webgpu-parakeet-0.6b');
+        await app.engineState(gpu({ rev: 2, modelId: 'webgpu-other', status: 'unknown' }));
+        const names = initsOf(seen).map((m) => m.spec.modelId);
+        assert.deepStrictEqual(names, ['webgpu-parakeet-0.6b', 'webgpu-other']);
+        assert.strictEqual(seen.workers[0].terminated, true);
+        assert.strictEqual(app.orchestrator.getModelId(), 'webgpu-other');
+      } finally { restore(); }
+    });
+
+    test('S3: switching models during a recording does not claim the old model is ready for the new one, and the new one loads when the recording ends', async () => {
+      stub();
+      try {
+        const seen = await mountWith({
+          ensure: async (_v, id) => ({ ...ENSURED, spec: { modelId: id, loader: 'parakeet-js', urls: ENSURED.urls } }),
+          replies: { init: { type: 'ready' }, transcribe: { type: 'transcription-result', text: 'x', processingTime: 5 } },
+        });
+        app.audio.startRawRecording = async () => {};
+        app.audio.stopRawRecording = async () => ({ pcm: pcmJob().pcm, sampleRate: 16000, diag: { mutedMs: 0 }, peak: 0.2, rms: 0.2 });
+        await app.engineState(gpu());
+        await app.engineState(gpu({ rev: 2, status: 'ready' }));
+        await app.toggle(); // recording on model A
+        const before = seen.ready.length;
+        await app.engineState(gpu({ rev: 3, modelId: 'webgpu-other', status: 'unknown' }));
+        assert.strictEqual(app.orchestrator.getModelId(), 'webgpu-parakeet-0.6b', 'the session keeps its model while it runs');
+        const claims = seen.ready.slice(before).filter((r) => r.ready === true && r.modelId === 'webgpu-parakeet-0.6b');
+        assert.deepStrictEqual(claims, [], 'main must never be told the old model is ready while the new one is selected');
+        await app.toggle(); // stop; the recording is done
+        await settle();
+        assert.strictEqual(app.orchestrator.getModelId(), 'webgpu-other', 'idle again: the selected model is loaded, not the old one');
+        assert.strictEqual(seen.workers[0].terminated, true);
+      } finally { restore(); }
+    });
+  });
+});

@@ -1,38 +1,39 @@
 # GO — MVP-Echo Toolbar
 
-_Saved 2026-11-27 · branch `dev` at `1ca6776` · all 3.2.0 work uncommitted · todo list: `_review/full-scan/TODO.md`_
+_Saved 2026-12-15 · branch `dev` at `d87463a` (pushed) · uncommitted: only notes and plans under `_review/full-scan/` (GOALS.md, model-integration-plan.md, model-landscape-2026-12.md, architecture-audit.md, goal-plan.md, TODO.md, mm3/*)_
 
 ## Mission
 A local, private voice-to-text toolbar for Windows that is the best in the industry for speed, reliability and ease of use on CPU and GPU.
 
 ## Goal now
-A 3.2.0 Windows test build, checked on both machines with logs and timings.
+Ship a 3.2.0 Windows test build in which every model in the 2026 top five (Cohere Nano, Fluid Speech Pro, Redux, Phonon, Whistle) plus the current models can be picked for CPU or WebGPU, the choice persists with no re-download, and a live-transcribe mode has its own keybind. Then the maintainer tests each model on both PCs.
 
 ## Next step
-Commit 3.2.0, push `dev` and run the Windows build once the commit block is cleared — `_review/full-scan/status-3.2.0.md` § "Commit and test build".
+Type the maintainer's `/goal complete Step 1 in _review/full-scan/GOALS.md, showing every done-check with its real output; or stop after 60 turns`. Step 1 has the team, scope and 10 done-checks. Step 2 (deploy) follows.
 
 ## After that
-1. Run the Windows checks and record timings — `_review/full-scan/status-3.2.0.md` § "Windows checks"; `FULL_SCAN_PLAN.md` § "Phase 0".
-2. Fix what the logs show, plus open items — same file § "Open after the last round".
-3. Gate or verify unproven behaviour, then release — same file § "Before a public release".
+1. `/goal complete Step 2 in _review/full-scan/GOALS.md, showing every check with its real output; or stop after 15 turns` — commit, push `dev`, Windows build.
+2. Windows tests per model, CPU and GPU, plus `[timing]` baseline — `status-3.2.0.md` § "Windows checks"; `model-integration-plan.md` § 6 (P0 probe).
+3. Corrections C1-C9 not covered by Step 1 — `architecture-audit.md`.
+
+## State
+- 3.2.0 code is committed and pushed (`32f1dec`); the last Windows build run passed only for the earlier `1ca6776`. The 3.2.0 code has not been built on Windows. Full check last: 1015/1015 (one unexplained flaky run, C9).
+- Decided: no automatic engine selection, the user's choice is final (C3). Defaults do not change.
 
 ## Open decisions
-- Commit/push/build: auto mode denied it — blocks: next step · recommendation: run the commands yourself or add a permission rule.
-- Apply `claude-docs.patch` — blocks: nothing · recommendation: apply after reading.
-- Linear resample fallback — blocks: release · recommendation: keep for the test build, check logs.
-- New wording; installer or portable — blocks: public release wording; startup work only.
+- `model-integration-plan.md` § 7 D1-D5 (recommendations: show unavailable models collapsed, upgrade sherpa only if the probe needs it, accept one visible download for browser-cache users, GitHub mirror default, Fluid fp32 experimental). Step 1 assumes the recommendations unless the maintainer says otherwise.
+- `claude-docs.patch` (CLAUDE.md fixes) and new wording approval; installer or portable; keep or drop the linear resample fallback.
 
 ## Read first (only what the next step needs)
-- `_review/full-scan/status-3.2.0.md` — state, commands, gaps.
+- `_review/full-scan/GOALS.md` — the steps and checks.
+- `_review/full-scan/model-integration-plan.md` — the plan to extend.
 
 ## Rules that bite
-- Never commit or push without Corey saying so. Work on `dev`. Never push `main` by hand.
-- If a permission is denied, do not work around it.
+- Commit and push to `dev` are approved for 3.2.0 only inside Goal Step 2; never release, never touch `main`. If a permission is denied, stop and tell the maintainer.
 - `grep` here is an indexed override; use `/usr/bin/grep -rn` for literal text.
-- Nothing new ships on by default until a Windows log shows it working (`BRIDGE.md` § "The expensive lessons").
+- Nothing new is default until a Windows log shows it working; say "not verified on Windows" otherwise.
 - Bottom line first, short replies, one clear ask with a traffic light.
 
 ## Parked
-- Native (non-Electron) runtime — until phases 0 to 8 are done. `FULL_SCAN_PLAN.md` § "Phase 9".
-- Model change — revisit only with harness data. `FULL_SCAN_PLAN.md` § "Model refresh".
-- BRIDGE #10 (CDN fetch of the ORT wasm) — blocked upstream.
+- Native (non-Electron) runtime — `FULL_SCAN_PLAN.md` § "Phase 9".
+- BRIDGE #10 (CDN fetch of the ORT wasm) — Step 1 serves ORT wasm locally per the plan.

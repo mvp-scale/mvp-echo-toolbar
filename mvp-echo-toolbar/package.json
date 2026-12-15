@@ -11,6 +11,9 @@
     "clean": "rm -rf dist",
     "dist": "npm run clean && npm run typecheck && npm run build && electron-builder --win --publish=never",
     "start": "electron .",
+    "mirror-model": "node scripts/mirror-model.mjs",
+    "gen-notice": "node scripts/gen-notice.mjs",
+    "eval-models": "node scripts/eval-models.mjs",
     "typecheck": "tsc --noEmit",
     "gate": "npm run typecheck && npm test && npm run build",
     "test": "node --import ./testkit/register-ts.mjs --test \"test/*.test.js\" \"test/*.test.mjs\""

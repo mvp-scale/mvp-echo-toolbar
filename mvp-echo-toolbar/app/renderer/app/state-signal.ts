@@ -93,6 +93,46 @@ export const EVENT_SIGNALS = {
   noAudio: problem('No audio captured: press the hotkey again'),
 } satisfies Record<string, Signal>;
 
+/**
+ * Live transcribe (plan 3c). Kept apart from EVENT_SIGNALS: test/f-state-signals
+ * asserts one matrix row per event signal, and live adds states, not rows there.
+ * test/live-renderer.test.mjs checks each of these the same way (tray state,
+ * tooltip length, no false "Ready").
+ */
+export const LIVE_SIGNALS = {
+  recording: { tray: 'recording', detail: 'Live transcribe: press the live hotkey again to stop', cue: null },
+  noPreview: {
+    tray: 'recording',
+    detail: 'No live preview for this model: the text comes when you stop',
+    cue: null,
+  },
+  /** A dictation press while live runs. Live continues. */
+  busyLive: { tray: 'recording', detail: 'Live transcribe is running: stop it first', cue: 'refused' },
+  /** A live press while a dictation is being recorded. */
+  blockedByDictation: { tray: 'recording', detail: 'Dictation is recording: stop it before starting live', cue: 'refused' },
+  partlyFailed: problem('Live: part of the speech was not transcribed. The rest is copied', 8000),
+} satisfies Record<string, Signal>;
+
+/** The live session ended itself: said once, with the reason main or the loader gave. */
+export function liveStoppedSignal(reason: string): Signal {
+  const text = String(reason || 'the model is not available').slice(0, 90);
+  return problem(`Live stopped: ${text}`, 8000);
+}
+
+/** Live is refused before it starts (e.g. the model cannot do short offline calls). */
+export function liveRefusedSignal(reason: string | undefined): Signal {
+  const text = String(reason || 'this model cannot run live').slice(0, 90);
+  return { tray: 'error', detail: `Live not available: ${text}`, cue: 'refused', flashMs: 5000 };
+}
+
+/** The popup banner for the live hotkey, or null while it works or is off on purpose. */
+export function liveHotkeyBanner(
+  status: { label: string; registered: boolean; reason?: string | null } | null,
+): string | null {
+  if (!status || status.registered || status.reason) return null;
+  return `Live hotkey ${status.label} is not working. Another app may be using it. Dictation is not affected.`;
+}
+
 /** A kept GPU recording was retried while its model is not loaded. */
 export function retryRefusal(
   state: { engine: string; status?: string; gpu?: string } | null,

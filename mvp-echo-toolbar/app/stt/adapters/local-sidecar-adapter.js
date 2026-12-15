@@ -1,53 +1,46 @@
 /**
  * LocalSidecarAdapter -- Runs sherpa-onnx-offline.exe as a subprocess.
  * Implements the Engine Port contract.
+ *
+ * What to run comes from the model registry row (loader name, files, thread
+ * count); how to run it lives in `./loaders/`. Loaders never throw: they return
+ * `{success:false, error, code}`, and this adapter turns that into the Error the
+ * port documents, carrying the `code`.
  */
 
 const { app } = require('electron');
 const path = require('path');
-const fs = require('fs');
-const { spawn } = require('child_process');
-const { LocalModelManager, MODEL_ID } = require('../local-model-manager');
+const { LocalModelManager, MODEL_ID, filesInDir } = require('../local-model-manager');
 const { log } = require('../../main/logger');
-const { trackChild } = require('../../main/child-registry');
 const { writeJsonAtomic } = require('../atomic-json');
 const { loadConfigJson } = require('../config-store');
+const { getLoader } = require('./loaders');
+const { SIDECAR_TIMEOUT_MS, DEFAULT_THREADS } = require('./loaders/sherpa-process');
+const { resolveRegistry, rowFor, selectability } = require('../registry-handle');
 
-const SIDECAR_TIMEOUT_MS = 120000;
-
-/**
- * What is safe to log from a failed run. The sidecar writes its result, which is
- * the dictated text, to the same stream as its errors, so result lines are
- * dropped (EN-10).
- */
-function diagnosticTail(stderr) {
-  return stderr.split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith('{') && !line.includes('"text"'))
-    .join('\n')
-    .slice(-500);
-}
-
-/** Why a run that did not exit 0 ended. */
-function describeExit(code, signal, elapsedMs, timeoutMs) {
-  if (code === null) {
-    return elapsedMs >= timeoutMs - 50
-      ? `timed out after ${Math.round(timeoutMs / 1000)}s`
-      : `was stopped (${signal})`;
-  }
-  // NTSTATUS error range: a crash, a missing DLL or a blocked executable.
-  if (code >= 0xC0000000) return `crashed or could not start (Windows status 0x${code.toString(16)})`;
-  return `exited with code ${code}`;
+/** An Error that carries the structured `code` of a failure. */
+function codedError(message, code) {
+  return Object.assign(new Error(message), code ? { code } : {});
 }
 
 class LocalSidecarAdapter {
-  constructor() {
-    this.modelManager = new LocalModelManager();
+  /**
+   * @param {object} [opts]
+   * @param {object|null} [opts.registry]  injected registry; null = none; omitted = the shipped one
+   * @param {object} [opts.modelManager]   injected model manager (tests)
+   */
+  constructor({ registry, modelManager } = {}) {
+    this._registryOpt = registry;
+    this.modelManager = modelManager || new LocalModelManager({ registry });
     this.activeModelId = null;
     this.timeoutMs = SIDECAR_TIMEOUT_MS;
     this.configPath = path.join(app.getPath('userData'), 'local-sidecar-config.json');
     this._unread = false;
     this._loadConfig();
+  }
+
+  get registry() {
+    return resolveRegistry(this._registryOpt);
   }
 
   _loadConfig() {
@@ -68,6 +61,13 @@ class LocalSidecarAdapter {
     }
   }
 
+  /** The bundled model's id: from the registry row when there is one. */
+  _bundledModelId() {
+    return typeof this.modelManager.getBundledModelId === 'function'
+      ? this.modelManager.getBundledModelId()
+      : MODEL_ID;
+  }
+
   /**
    * Adopt the pre-baked model when the user has never chosen one.
    *
@@ -85,130 +85,100 @@ class LocalSidecarAdapter {
   _ensureActiveModel() {
     if (this._unread) this._loadConfig();
     if (this.activeModelId) return;
-    if (!this.modelManager.isModelDownloaded(MODEL_ID)) return;
-    this.activeModelId = MODEL_ID;
+    const bundled = this._bundledModelId();
+    if (!this.modelManager.isModelDownloaded(bundled)) return;
+    this.activeModelId = bundled;
     // A default must not replace a choice that could not be read.
     if (!this._unread) this._saveConfig();
-    log('LocalSidecarAdapter: adopted pre-baked model', MODEL_ID);
+    log('LocalSidecarAdapter: adopted pre-baked model', bundled);
+  }
+
+  /**
+   * Which loader runs `modelId`, and for which row.
+   * With no registry at all (a build that does not ship one) the bundled model
+   * runs through the CTC loader, as it always did.
+   *
+   * @returns {{row: object|null, loader: object} | {failure: {code: string, error: string}}}
+   */
+  _target(modelId) {
+    const registry = this.registry;
+    const row = rowFor(registry, modelId);
+    if (!row) {
+      if (registry) {
+        return { failure: { code: 'model-unavailable', error: 'unavailable: this model is not in the registry' } };
+      }
+      return { row: null, loader: getLoader('sherpa-nemo-ctc') };
+    }
+    const sel = selectability(row);
+    if (!sel.ok) return { failure: { code: sel.code, error: `unavailable: ${sel.reason}` } };
+    const loader = getLoader(row.loader);
+    if (!loader) {
+      return { failure: { code: 'loader-unavailable', error: 'unavailable: this version has no runtime for this model' } };
+    }
+    return { row, loader };
+  }
+
+  /** The files a loader needs, as `[{arg, path}]`. Asks the manager; falls back to the row for a bare stub manager. */
+  _filesFor(modelId, row) {
+    if (typeof this.modelManager.getModelFiles === 'function') return this.modelManager.getModelFiles(modelId);
+    return filesInDir(row, this.modelManager.getModelPath(modelId));
+  }
+
+  _threadsFor(row) {
+    const n = row && row.loaderOptions && row.loaderOptions.numThreads;
+    return Number.isInteger(n) && n > 0 ? n : DEFAULT_THREADS;
   }
 
   // ── Engine Port: transcribe ──
 
-  async transcribe(audioFilePath, _options = {}) {
-    const binaryPath = this.modelManager.getBinaryPath();
-    if (!binaryPath) {
-      throw new Error('sherpa-onnx binary not found');
-    }
-    this._ensureActiveModel();
-    if (!this.activeModelId || !this.modelManager.isModelDownloaded(this.activeModelId)) {
-      throw new Error('No local model selected or downloaded');
-    }
-
-    const modelDir = this.modelManager.getModelPath(this.activeModelId);
-    const modelFile = path.join(modelDir, 'model.int8.onnx');
-    const tokensFile = path.join(modelDir, 'tokens.txt');
-    const startTime = Date.now();
-
-    return new Promise((resolve, reject) => {
-      const args = [
-        '--nemo-ctc-model=' + modelFile,
-        '--tokens=' + tokensFile,
-        '--num-threads=4',
-        audioFilePath,
-      ];
-
-      log(`LocalSidecarAdapter: spawning ${binaryPath} ${args.join(' ')}`);
-
-      const binDir = path.dirname(binaryPath);
-      const env = { ...process.env };
-      env.PATH = binDir + path.delimiter + (env.PATH || '');
-
-      const timeoutMs = this.timeoutMs;
-      const child = trackChild(spawn(binaryPath, args, {
-        env,
-        cwd: binDir,
-        windowsHide: true,
-      }));
-      // Not spawn's `timeout`: Node clears that one only on 'exit', which a
-      // failed spawn never emits, so it held the process open for the full term.
-      const killTimer = setTimeout(() => child.kill(), timeoutMs);
-      child.once('exit', () => clearTimeout(killTimer));
-
-      let stdout = '';
-      let stderr = '';
-      // Decode across chunk boundaries, or a split multi-byte character is mangled.
-      child.stdout.setEncoding('utf8');
-      child.stderr.setEncoding('utf8');
-      child.stdout.on('data', (chunk) => { stdout += chunk; });
-      child.stderr.on('data', (chunk) => { stderr += chunk; });
-
-      child.on('error', (err) => {
-        if (!child.pid) clearTimeout(killTimer);
-        reject(new Error(`sherpa-onnx spawn error: ${err.message}`));
-      });
-
-      child.on('close', (code, signal) => {
-        const processingTime = Date.now() - startTime;
-        // Sizes only: either stream can carry the dictated text.
-        log(`LocalSidecarAdapter: sherpa-onnx exited code=${code}, time=${processingTime}ms, ` +
-            `stdout=${stdout.length} chars, stderr=${stderr.length} chars`);
-
-        if (code !== 0) {
-          reject(new Error(
-            `sherpa-onnx ${describeExit(code, signal, processingTime, timeoutMs)}: ${diagnosticTail(stderr)}`
-          ));
-          return;
-        }
-
-        // sherpa-onnx may write results to stdout or stderr depending
-        // on platform/build.  Parse whichever has content.
-        const text = this._parseOutput(stdout, stderr);
-        if (text === null) {
-          // Not "no speech": we could not read the answer at all (EN-13).
-          reject(new Error('sherpa-onnx finished but its output was unreadable (no result line)'));
-          return;
-        }
-        log(`LocalSidecarAdapter: parsed ${text.length} chars`);
-        resolve({
-          text,
-          language: 'en',
-          duration: 0,
-          processingTime,
-          engine: `local-cpu (${this.activeModelId})`,
-          model: this.activeModelId,
-        });
-      });
-    });
-  }
-
   /**
-   * Parse sherpa-onnx-offline output.
-   *
-   * All output goes to stderr. The result is a JSON line like:
-   *   {"lang":"","emotion":"","event":"","text":"Hello world","timestamps":[],...}
-   *
-   * Extract the "text" field from that JSON.
-   *
-   * @returns {string|null} null when there is no result line at all.
+   * @param {string} audioFilePath
+   * @param {{model?: string}} [options]  `model` is the id the capture plan froze
+   *   at record start. It, not whatever is active now, decides what runs: with
+   *   several CPU models, reading `activeModelId` here transcribed a recording
+   *   with a model the user picked after pressing record (RC-1).
    */
-  _parseOutput(stdout, stderr) {
-    const raw = (stdout + '\n' + stderr).trim();
+  async transcribe(audioFilePath, options = {}) {
+    this._ensureActiveModel();
+    const modelId = options.model || this.activeModelId;
+    if (!modelId) throw new Error('No local model selected or downloaded');
 
-    // Find the JSON result line and extract the text field
-    for (const line of raw.split('\n')) {
-      const l = line.trim();
-      if (!l.startsWith('{')) continue;
-      try {
-        const parsed = JSON.parse(l);
-        if (typeof parsed.text === 'string') {
-          return parsed.text;
-        }
-      } catch (_e) {
-        // Not valid JSON, skip
-      }
+    const target = this._target(modelId);
+    if (target.failure) throw codedError(target.failure.error, target.failure.code);
+    const { row, loader } = target;
+
+    // A stub answers before anything is checked, so its reason is never masked.
+    if (!loader.runtime) {
+      const stubbed = await loader.transcribe(audioFilePath, { row });
+      throw codedError(stubbed.error, stubbed.code);
     }
 
-    return null;
+    const binaryPath = this.modelManager.getBinaryPath();
+    if (!binaryPath) throw new Error('sherpa-onnx binary not found');
+    if (!this.modelManager.isModelDownloaded(modelId)) {
+      throw codedError(
+        options.model ? `Model ${modelId} is not downloaded` : 'No local model selected or downloaded',
+        'not-installed',
+      );
+    }
+
+    const result = await loader.transcribe(audioFilePath, {
+      row,
+      binaryPath,
+      files: this._filesFor(modelId, row),
+      timeoutMs: this.timeoutMs,
+      numThreads: this._threadsFor(row),
+    });
+    if (!result.success) throw codedError(result.error, result.code);
+
+    return {
+      text: result.text,
+      language: 'en',
+      duration: 0,
+      processingTime: result.processingTime,
+      engine: `local-cpu (${modelId})`,
+      model: modelId,
+    };
   }
 
   // ── Engine Port: isAvailable ──
@@ -219,11 +189,18 @@ class LocalSidecarAdapter {
       return { available: false, error: 'sherpa-onnx binary not found' };
     }
     this._ensureActiveModel();
-    const hasActiveModel = this.activeModelId && this.modelManager.isModelDownloaded(this.activeModelId);
-    if (!hasActiveModel) {
+    const modelId = this.activeModelId;
+    if (!modelId || !this.modelManager.isModelDownloaded(modelId)) {
       return { available: false, error: 'No local model downloaded' };
     }
-    return { available: true };
+    const target = this._target(modelId);
+    if (target.failure) return { available: false, error: target.failure.error };
+    const ok = await target.loader.isAvailable({
+      row: target.row,
+      binaryPath: this.modelManager.getBinaryPath(),
+      files: this._filesFor(modelId, target.row),
+    });
+    return ok ? { available: true } : { available: false, error: 'No local model downloaded' };
   }
 
   // ── Engine Port: getHealth ──
@@ -232,13 +209,30 @@ class LocalSidecarAdapter {
     const binaryPath = this.modelManager.getBinaryPath();
     const models = this.modelManager.listModels();
     const downloadedModels = models.filter(m => m.downloaded);
+
+    let state = binaryPath && downloadedModels.length > 0 ? 'loaded' : 'unavailable';
+    let loaderHealth = null;
+    const modelId = this.activeModelId;
+    if (modelId) {
+      const target = this._target(modelId);
+      if (target.failure) {
+        state = 'unavailable';
+        loaderHealth = { gpu: null, model: modelId, status: 'unavailable', reason: target.failure.error };
+      } else {
+        loaderHealth = await target.loader.getHealth({
+          row: target.row, binaryPath, files: this._filesFor(modelId, target.row),
+        });
+        if (loaderHealth.status === 'unavailable') state = 'unavailable';
+      }
+    }
     return {
       adapter: 'local-sidecar',
-      state: binaryPath && downloadedModels.length > 0 ? 'loaded' : 'unavailable',
+      state,
       model: this.activeModelId,
       extra: {
         binaryFound: !!binaryPath,
         downloadedModels: downloadedModels.map(m => m.id),
+        loader: loaderHealth,
       },
     };
   }
@@ -246,8 +240,11 @@ class LocalSidecarAdapter {
   // ── Engine Port: switchModel ──
 
   async switchModel(modelId) {
+    const row = rowFor(this.registry, modelId);
+    const sel = selectability(row);
+    if (!sel.ok) throw codedError(sel.reason, sel.code);
     if (!this.modelManager.isModelDownloaded(modelId)) {
-      throw new Error(`Model ${modelId} is not downloaded`);
+      throw codedError(`Model ${modelId} is not downloaded`, 'not-installed');
     }
     this.activeModelId = modelId;
     this._saveConfig();
@@ -261,9 +258,15 @@ class LocalSidecarAdapter {
       label: m.label,
       detail: m.detail,
       group: 'local',
-      state: m.downloaded
-        ? (m.id === this.activeModelId ? 'loaded' : 'available')
-        : 'download',
+      publisher: m.publisher,
+      languages: m.languages,
+      status: m.status,
+      statusReason: m.statusReason,
+      state: m.selectable === false
+        ? 'unavailable'
+        : m.downloaded
+          ? (m.id === this.activeModelId ? 'loaded' : 'available')
+          : 'download',
     }));
   }
 

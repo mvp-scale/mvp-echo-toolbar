@@ -1,0 +1,755 @@
+{
+  "schema": 1,
+  "notes": [
+    "sha256 not yet recorded; WP7 mirror tooling fills it",
+    "Rows are never deleted: obsolete rows get status \"retired\".",
+    "bytes/sha256 null means not verified; a row with a null bytes entry cannot be installed."
+  ],
+  "models": [
+    {
+      "id": "local-fast",
+      "engine": "local",
+      "loader": "sherpa-nemo-ctc",
+      "status": "ready",
+      "statusReason": null,
+      "label": "English CPU (fast)",
+      "publisher": "NVIDIA",
+      "languages": [
+        "en"
+      ],
+      "version": "110m-ctc-int8",
+      "storeKey": "",
+      "bundled": true,
+      "defaultVariant": "int8",
+      "variants": {
+        "int8": {
+          "files": [
+            {
+              "name": "model.int8.onnx",
+              "arg": "--nemo-ctc-model",
+              "bytes": 131652171,
+              "sha256": null
+            },
+            {
+              "name": "tokens.txt",
+              "arg": "--tokens",
+              "bytes": 9953,
+              "sha256": null
+            }
+          ]
+        }
+      },
+      "loaderOptions": {
+        "numThreads": 4
+      },
+      "requires": {
+        "backend": "cpu",
+        "shaderF16": null,
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": "1.12"
+      },
+      "licence": {
+        "spdx": "CC-BY-4.0",
+        "attribution": "NVIDIA Parakeet TDT-CTC 110M by NVIDIA, licensed CC-BY-4.0",
+        "url": "https://huggingface.co/nvidia/parakeet-tdt_ctc-110m",
+        "notice": "Converted to int8 ONNX for sherpa-onnx. Bundled in the installer, never downloaded."
+      },
+      "upstream": {
+        "repo": "nvidia/parakeet-tdt_ctc-110m",
+        "revision": null
+      },
+      "mirror": null,
+      "measured": null,
+      "notes": [
+        "Bundled in the installer; launchCheck and adoptLegacy skip it. sha256 not recorded (not downloaded)."
+      ]
+    },
+    {
+      "id": "webgpu-parakeet-0.6b",
+      "engine": "webgpu",
+      "loader": "parakeet-js",
+      "status": "ready",
+      "statusReason": null,
+      "label": "Parakeet 0.6B v2 (GPU)",
+      "publisher": "NVIDIA",
+      "languages": [
+        "en"
+      ],
+      "version": "v2",
+      "storeKey": "",
+      "legacyNames": true,
+      "defaultVariant": "fp16",
+      "variants": {
+        "fp16": {
+          "files": [
+            {
+              "name": "encoder-model.fp16.onnx",
+              "key": "encoderUrl",
+              "bytes": 1238960452,
+              "sha256": null
+            },
+            {
+              "name": "decoder_joint-model.int8.onnx",
+              "key": "decoderUrl",
+              "bytes": 8998286,
+              "sha256": null
+            },
+            {
+              "name": "vocab.txt",
+              "key": "tokenizerUrl",
+              "bytes": 10409,
+              "sha256": null
+            }
+          ]
+        },
+        "fp32": {
+          "files": [
+            {
+              "name": "encoder-model.onnx",
+              "key": "encoderUrl",
+              "bytes": 41770866,
+              "sha256": null
+            },
+            {
+              "name": "encoder-model.onnx.data",
+              "key": "encoderDataUrl",
+              "parts": [
+                "encoder-model.onnx.data.part0",
+                "encoder-model.onnx.data.part1"
+              ],
+              "bytes": 2435420160,
+              "sha256": null
+            },
+            {
+              "name": "decoder_joint-model.int8.onnx",
+              "key": "decoderUrl",
+              "bytes": 8998286,
+              "sha256": null
+            },
+            {
+              "name": "vocab.txt",
+              "key": "tokenizerUrl",
+              "bytes": 10409,
+              "sha256": null
+            }
+          ]
+        },
+        "int8": {
+          "files": [
+            {
+              "name": "encoder-model.int8.onnx",
+              "key": "encoderUrl",
+              "bytes": 652184014,
+              "sha256": null
+            },
+            {
+              "name": "decoder_joint-model.int8.onnx",
+              "key": "decoderUrl",
+              "bytes": 8998286,
+              "sha256": null
+            },
+            {
+              "name": "vocab.txt",
+              "key": "tokenizerUrl",
+              "bytes": 10409,
+              "sha256": null
+            }
+          ]
+        }
+      },
+      "loaderOptions": {},
+      "requires": {
+        "backend": "webgpu",
+        "shaderF16": "fp16 variant",
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": null
+      },
+      "licence": {
+        "spdx": "CC-BY-4.0",
+        "attribution": "NVIDIA Parakeet TDT 0.6B v2 by NVIDIA, licensed CC-BY-4.0",
+        "url": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2",
+        "notice": "Re-exported to ONNX (fp16, fp32, int8). Redistributed from our GitHub release under CC-BY-4.0."
+      },
+      "upstream": {
+        "repo": "nvidia/parakeet-tdt-0.6b-v2",
+        "revision": null
+      },
+      "mirror": {
+        "tag": "models-parakeet-tdt-0.6b-v2"
+      },
+      "measured": null,
+      "notes": [
+        "Sizes are exact byte counts from model-store.js MANIFEST (size check is the authority today). sha256 null: not recorded yet.",
+        "Legacy flat store names: adopted in place, never moved."
+      ]
+    },
+    {
+      "id": "local-cohere-nano",
+      "engine": "local",
+      "loader": "sherpa-cohere",
+      "status": "unavailable",
+      "statusReason": "Needs a sherpa-onnx release newer than v2.0.4. Cohere support is merged upstream but not yet released.",
+      "label": "Cohere Transcribe 2 Nano (CPU)",
+      "publisher": "Cohere Labs",
+      "languages": [
+        "en"
+      ],
+      "version": "2.0-nano-int8",
+      "storeKey": "cohere-nano",
+      "defaultVariant": null,
+      "variants": {},
+      "loaderOptions": {},
+      "requires": {
+        "backend": "cpu",
+        "shaderF16": null,
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": ">2.0.4"
+      },
+      "licence": {
+        "spdx": "Apache-2.0",
+        "attribution": "Cohere Transcribe 2.0 Nano by Cohere Labs, licensed Apache-2.0",
+        "url": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
+        "notice": "Ship the Apache-2.0 licence and NOTICE with the model."
+      },
+      "upstream": {
+        "repo": "CohereLabs/cohere-transcribe-2.0-nano",
+        "revision": null
+      },
+      "mirror": null,
+      "measured": null,
+      "notes": [
+        "Official int8 sherpa archive is 515,904,224 B (verified); extracted file names and sherpa flags not found, so no files are listed."
+      ]
+    },
+    {
+      "id": "webgpu-cohere-nano",
+      "engine": "webgpu",
+      "loader": "earshot",
+      "status": "unavailable",
+      "statusReason": "Needs the Earshot WebGPU decoder, which this version does not include.",
+      "label": "Cohere Transcribe 2 Nano (GPU)",
+      "publisher": "Cohere Labs",
+      "languages": [
+        "en"
+      ],
+      "version": "2.0-nano-q4",
+      "storeKey": "cohere-nano-gpu",
+      "defaultVariant": null,
+      "variants": {},
+      "loaderOptions": {},
+      "requires": {
+        "backend": "webgpu",
+        "shaderF16": null,
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": null
+      },
+      "licence": {
+        "spdx": "Apache-2.0",
+        "attribution": "Cohere Transcribe 2.0 Nano by Cohere Labs, licensed Apache-2.0; q4 ONNX conversion by rjwittams",
+        "url": "https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4",
+        "notice": "Ship the Apache-2.0 licence and NOTICE. Earshot code, if ported, keeps its own licence."
+      },
+      "upstream": {
+        "repo": "rjwittams/cohere-transcribe-2-nano-onnx-q4",
+        "revision": null
+      },
+      "mirror": null,
+      "measured": null,
+      "notes": [
+        "q4 package is about 0.29 GB (enc-fp16 .data 213 MB, decoder.bin 57.7 MB, align 14.5 MB, graphs); exact per-file bytes not recorded, so no files are listed."
+      ]
+    },
+    {
+      "id": "local-fluid-speech-pro",
+      "engine": "local",
+      "loader": "sherpa-transducer",
+      "status": "experimental",
+      "statusReason": "Experimental: not yet tested in this app. Runs on the built-in CPU engine (sherpa-onnx transducer).",
+      "label": "Fluid Speech Pro (CPU)",
+      "publisher": "FluidVoice",
+      "languages": [
+        "en"
+      ],
+      "version": "int8",
+      "storeKey": "fluidpro",
+      "defaultVariant": "int8",
+      "variants": {
+        "int8": {
+          "files": [
+            {
+              "name": "encoder-model.int8.onnx",
+              "arg": "--encoder",
+              "note": "graph is about 0.96 MB; exact bytes not recorded",
+              "bytes": null,
+              "sha256": null
+            },
+            {
+              "name": "encoder-model.int8.onnx.data",
+              "sidecarOf": "encoder-model.int8.onnx",
+              "bytes": 745971712,
+              "sha256": null
+            },
+            {
+              "name": "decoder.int8.onnx",
+              "arg": "--decoder",
+              "note": "about 47.3 MB; exact bytes not recorded",
+              "bytes": null,
+              "sha256": null
+            },
+            {
+              "name": "joiner.int8.onnx",
+              "arg": "--joiner",
+              "note": "about 6.6 MB; exact bytes not recorded",
+              "bytes": null,
+              "sha256": null
+            },
+            {
+              "name": "vocab.txt",
+              "arg": "--tokens",
+              "bytes": 93939,
+              "sha256": null
+            }
+          ]
+        }
+      },
+      "loaderOptions": {
+        "modelType": "nemo_transducer",
+        "numThreads": 4
+      },
+      "requires": {
+        "backend": "cpu",
+        "shaderF16": null,
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": "1.12 (unverified)"
+      },
+      "licence": {
+        "spdx": "CC-BY-4.0",
+        "attribution": "Fluid Speech Pro by FluidVoice (CC-BY-4.0)",
+        "url": "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx",
+        "notice": "Credit \"Fluid Speech Pro by FluidVoice\". v3-derived int8 may drop speech (sherpa-onnx issue 4509)."
+      },
+      "upstream": {
+        "repo": "FluidVoice-Labs/fluid-speech-pro-onnx",
+        "revision": null
+      },
+      "mirror": null,
+      "measured": null,
+      "notes": [
+        "About 0.80 GB. File names and flags from the plan (D), not run in this app; the .data file name is the graph name + \".data\" (A). Null bytes are listed on purpose: the installer must treat them as unknown."
+      ]
+    },
+    {
+      "id": "webgpu-fluid-speech-pro",
+      "engine": "webgpu",
+      "loader": "parakeet-js",
+      "status": "experimental",
+      "statusReason": "Experimental: not yet tested in this app. 2.67 GB download, fp32 only; needs a GPU with 8 GB or more.",
+      "label": "Fluid Speech Pro (GPU, fp32)",
+      "publisher": "FluidVoice",
+      "languages": [
+        "en"
+      ],
+      "version": "fp32",
+      "storeKey": "fluidpro-gpu",
+      "defaultVariant": "fp32",
+      "variants": {
+        "fp32": {
+          "files": [
+            {
+              "name": "encoder-model.onnx",
+              "key": "encoderUrl",
+              "note": "graph; exact bytes not recorded",
+              "bytes": null,
+              "sha256": null
+            },
+            {
+              "name": "encoder-model.onnx.data",
+              "key": "encoderDataUrl",
+              "parts": [
+                "encoder-model.onnx.data.part0",
+                "encoder-model.onnx.data.part1"
+              ],
+              "bytes": 2594971648,
+              "sha256": null
+            },
+            {
+              "name": "decoder_joint-model.onnx",
+              "key": "decoderUrl",
+              "note": "about 72.5 MB; exact bytes not recorded",
+              "bytes": null,
+              "sha256": null
+            },
+            {
+              "name": "vocab.txt",
+              "key": "tokenizerUrl",
+              "bytes": 93939,
+              "sha256": null
+            }
+          ]
+        }
+      },
+      "loaderOptions": {
+        "encoderQuant": "fp32",
+        "filenames": {
+          "encoder": "encoder-model.onnx",
+          "decoder": "decoder_joint-model.onnx"
+        }
+      },
+      "requires": {
+        "backend": "webgpu",
+        "shaderF16": false,
+        "minVramMB": 8192,
+        "ramMB": null,
+        "sherpaMin": null
+      },
+      "licence": {
+        "spdx": "CC-BY-4.0",
+        "attribution": "Fluid Speech Pro by FluidVoice (CC-BY-4.0)",
+        "url": "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx",
+        "notice": "Credit \"Fluid Speech Pro by FluidVoice\". Mark any conversion as ours."
+      },
+      "upstream": {
+        "repo": "FluidVoice-Labs/fluid-speech-pro-onnx",
+        "revision": null
+      },
+      "mirror": null,
+      "measured": null,
+      "notes": [
+        "About 2.67 GB; the .data file exceeds 2 GB so the mirror publishes it in parts (names A). loaderOptions values A until probed. 3090-class GPU only."
+      ]
+    },
+    {
+      "id": "local-parakeet-redux",
+      "engine": "local",
+      "loader": "sherpa-transducer",
+      "status": "experimental",
+      "statusReason": "Experimental: not yet tested in this app. Its int8 CPU build is reported to be less accurate than the full model.",
+      "label": "Parakeet Redux (CPU)",
+      "publisher": "Moondream",
+      "languages": [
+        "en"
+      ],
+      "version": "int8",
+      "storeKey": "redux",
+      "defaultVariant": "int8",
+      "variants": {
+        "int8": {
+          "files": [
+            {
+              "name": "encoder.int8.onnx",
+              "arg": "--encoder",
+              "note": "file names A: archive listing not read",
+              "bytes": null,
+              "sha256": null
+            },
+            {
+              "name": "decoder.int8.onnx",
+              "arg": "--decoder",
+              "note": "file names A",
+              "bytes": null,
+              "sha256": null
+            },
+            {
+              "name": "joiner.int8.onnx",
+              "arg": "--joiner",
+              "note": "file names A",
+              "bytes": null,
+              "sha256": null
+            },
+            {
+              "name": "tokens.txt",
+              "arg": "--tokens",
+              "note": "file names A",
+              "bytes": null,
+              "sha256": null
+            }
+          ]
+        }
+      },
+      "loaderOptions": {
+        "modelType": "nemo_transducer",
+        "numThreads": 4
+      },
+      "requires": {
+        "backend": "cpu",
+        "shaderF16": null,
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": "1.12 (unverified)"
+      },
+      "licence": {
+        "spdx": "CC-BY-4.0",
+        "attribution": "Parakeet Redux by Moondream, licensed CC-BY-4.0",
+        "url": "https://huggingface.co/moondream/parakeet-redux",
+        "notice": "Credit Moondream. Mirror the exact files that were measured."
+      },
+      "upstream": {
+        "repo": "moondream/parakeet-redux",
+        "revision": null
+      },
+      "mirror": null,
+      "measured": null,
+      "notes": [
+        "Official sherpa archive 327,703,955 B with a published sha256 (verified; value not copied here until the file list is known); about 0.67 GB unpacked. Per-file names and bytes unknown, so the install is blocked until WP7 fills them."
+      ]
+    },
+    {
+      "id": "webgpu-parakeet-redux",
+      "engine": "webgpu",
+      "loader": "parakeet-js",
+      "status": "unavailable",
+      "statusReason": "No WebGPU build exists. Parakeet Redux is published only for Moondream's Photon runtime.",
+      "label": "Parakeet Redux (GPU)",
+      "publisher": "Moondream",
+      "languages": [
+        "en"
+      ],
+      "version": "none",
+      "storeKey": "redux-gpu",
+      "defaultVariant": null,
+      "variants": {},
+      "loaderOptions": {},
+      "requires": {
+        "backend": "webgpu",
+        "shaderF16": null,
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": null
+      },
+      "licence": {
+        "spdx": "CC-BY-4.0",
+        "attribution": "Parakeet Redux by Moondream, licensed CC-BY-4.0",
+        "url": "https://huggingface.co/moondream/parakeet-redux",
+        "notice": "No weights are shipped for this row."
+      },
+      "upstream": {
+        "repo": "moondream/parakeet-redux",
+        "revision": null
+      },
+      "mirror": null,
+      "measured": null,
+      "notes": [
+        "No fp16/fp32 ONNX export exists (verified by search)."
+      ]
+    },
+    {
+      "id": "local-phonon-2.5-en",
+      "engine": "local",
+      "loader": "sherpa-transducer",
+      "status": "unavailable",
+      "statusReason": "No CPU build for this app. Phonon's CPU engine is a Python package and no sherpa-onnx export is published.",
+      "label": "Phonon 2.5 English (CPU)",
+      "publisher": "Fermion Research",
+      "languages": [
+        "en"
+      ],
+      "version": "none",
+      "storeKey": "phonon25-cpu",
+      "defaultVariant": null,
+      "variants": {},
+      "loaderOptions": {},
+      "requires": {
+        "backend": "cpu",
+        "shaderF16": null,
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": null
+      },
+      "licence": {
+        "spdx": "CC-BY-4.0",
+        "attribution": "Phonon 2.5 English by Fermion Research (CC-BY-4.0); WebGPU export by mrfakename",
+        "url": "https://huggingface.co/FermionResearch/Phonon-2.5-English",
+        "notice": "No weights are shipped for this row."
+      },
+      "upstream": {
+        "repo": "FermionResearch/Phonon-2.5-English",
+        "revision": null
+      },
+      "mirror": null,
+      "measured": null,
+      "notes": [
+        "Needs our own sherpa export (combined decoder_joint is not taken by the transducer loader, A)."
+      ]
+    },
+    {
+      "id": "webgpu-phonon-2.5-en",
+      "engine": "webgpu",
+      "loader": "parakeet-js",
+      "status": "experimental",
+      "statusReason": "Experimental: not yet tested in this app. Community WebGPU export (1.26 GB).",
+      "label": "Phonon 2.5 English (GPU)",
+      "publisher": "Fermion Research",
+      "languages": [
+        "en"
+      ],
+      "version": "community-export",
+      "storeKey": "phonon25",
+      "defaultVariant": "fp16",
+      "variants": {
+        "fp16": {
+          "files": [
+            {
+              "name": "encoder-model.fp16.onnx",
+              "key": "encoderUrl",
+              "bytes": 1239032439,
+              "sha256": null
+            },
+            {
+              "name": "decoder_joint-model.int8.onnx",
+              "key": "decoderUrl",
+              "note": "decoder file name A (same layout as v2)",
+              "bytes": 18202001,
+              "sha256": null
+            },
+            {
+              "name": "vocab.txt",
+              "key": "tokenizerUrl",
+              "bytes": 93939,
+              "sha256": null
+            }
+          ]
+        },
+        "fp32": {
+          "files": [
+            {
+              "name": "encoder-model.onnx",
+              "key": "encoderUrl",
+              "note": "graph; exact bytes not recorded",
+              "bytes": null,
+              "sha256": null
+            },
+            {
+              "name": "encoder-model.onnx.data",
+              "key": "encoderDataUrl",
+              "parts": [
+                "encoder-model.onnx.data.part0",
+                "encoder-model.onnx.data.part1"
+              ],
+              "bytes": 2435420160,
+              "sha256": null
+            },
+            {
+              "name": "decoder_joint-model.int8.onnx",
+              "key": "decoderUrl",
+              "note": "decoder file name A (same layout as v2)",
+              "bytes": 18202001,
+              "sha256": null
+            },
+            {
+              "name": "vocab.txt",
+              "key": "tokenizerUrl",
+              "bytes": 93939,
+              "sha256": null
+            }
+          ]
+        }
+      },
+      "loaderOptions": {},
+      "requires": {
+        "backend": "webgpu",
+        "shaderF16": "fp16 variant",
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": null
+      },
+      "licence": {
+        "spdx": "CC-BY-4.0",
+        "attribution": "Phonon 2.5 English by Fermion Research (CC-BY-4.0); WebGPU export by mrfakename",
+        "url": "https://huggingface.co/mrfakename/phonon-2.5-english-webgpu-weights",
+        "notice": "Ship the exporter NOTICE (it exists upstream). One-person export: pin the revision and sha256."
+      },
+      "upstream": {
+        "repo": "mrfakename/phonon-2.5-english-webgpu-weights",
+        "revision": null
+      },
+      "mirror": null,
+      "measured": null,
+      "notes": [
+        "fp16 1.26 GB total; fp32 2.55 GB. Community Space runs it on ORT-web 1.30, not parakeet.js 1.4.4 / ORT 1.24.1 (not verified in-app). Variant chosen by the fp16 verdict."
+      ]
+    },
+    {
+      "id": "local-whistle",
+      "engine": "local",
+      "loader": "cactus",
+      "status": "unavailable",
+      "statusReason": "Needs the Cactus engine, which this version does not include.",
+      "label": "Cactus Whistle (CPU)",
+      "publisher": "Cactus Compute",
+      "languages": [
+        "en"
+      ],
+      "version": "cact",
+      "storeKey": "whistle",
+      "defaultVariant": null,
+      "variants": {},
+      "loaderOptions": {},
+      "requires": {
+        "backend": "cpu",
+        "shaderF16": null,
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": null
+      },
+      "licence": {
+        "spdx": "Apache-2.0",
+        "attribution": "Whistle by Cactus Compute, licensed Apache-2.0",
+        "url": "https://huggingface.co/Cactus-Compute/whistle",
+        "notice": "Ship the Apache-2.0 licence and NOTICE."
+      },
+      "upstream": {
+        "repo": "Cactus-Compute/whistle",
+        "revision": null
+      },
+      "mirror": null,
+      "measured": null,
+      "notes": [
+        ".cact package is 16.9 MB (verified); not listed until the Cactus engine exists."
+      ]
+    },
+    {
+      "id": "webgpu-whistle",
+      "engine": "webgpu",
+      "loader": "whistle-js",
+      "status": "unavailable",
+      "statusReason": "Needs the Whistle WebGPU runtime, which this version does not include.",
+      "label": "Cactus Whistle (GPU)",
+      "publisher": "Cactus Compute",
+      "languages": [
+        "en"
+      ],
+      "version": "community-pack",
+      "storeKey": "whistle-gpu",
+      "defaultVariant": null,
+      "variants": {},
+      "loaderOptions": {},
+      "requires": {
+        "backend": "webgpu",
+        "shaderF16": null,
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": null
+      },
+      "licence": {
+        "spdx": "Apache-2.0",
+        "attribution": "Whistle by Cactus Compute, licensed Apache-2.0",
+        "url": "https://huggingface.co/Cactus-Compute/whistle",
+        "notice": "Ship the Apache-2.0 licence and NOTICE."
+      },
+      "upstream": {
+        "repo": "Cactus-Compute/whistle",
+        "revision": null
+      },
+      "mirror": null,
+      "measured": null,
+      "notes": [
+        "Community whistle.pack 17 MB plus small ONNX graphs (verified); not listed until the runtime exists."
+      ]
+    }
+  ]
+}

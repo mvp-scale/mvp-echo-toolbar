@@ -1,0 +1,37 @@
+{
+  "comment": "Existing locations of registry model ids / store file names outside the registry. Only ever remove entries.",
+  "allowed": [
+    {
+      "file": "app/renderer/app/capture-plan.ts",
+      "literal": "local-fast"
+    },
+    {
+      "file": "app/renderer/app/CaptureApp.tsx",
+      "literal": "local-fast"
+    },
+    {
+      "file": "app/stt/engine-manager.js",
+      "literal": "local-fast"
+    },
+    {
+      "file": "app/stt/engine-state.js",
+      "literal": "local-fast"
+    },
+    {
+      "file": "app/stt/local-model-manager.js",
+      "literal": "local-fast"
+    },
+    {
+      "file": "app/stt/local-model-manager.js",
+      "literal": "model.int8.onnx"
+    },
+    {
+      "file": "app/stt/local-model-manager.js",
+      "literal": "tokens.txt"
+    },
+    {
+      "file": "app/stt/webgpu-model-manager.js",
+      "literal": "webgpu-parakeet-0.6b"
+    }
+  ]
+}

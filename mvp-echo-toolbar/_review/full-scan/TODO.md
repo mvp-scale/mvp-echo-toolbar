@@ -30,3 +30,12 @@ Detail: `status-3.2.0.md`, `../../FULL_SCAN.md`. Update this file when an item c
 | 23 | MM3 follow-ups: drill D (config) and E (init gate), then recheck A (fp16 clock case) | NEXT |
 | 24 | Model registry refactor (plan phase 2): one data row per model, no model names in code; tests on Linux | PROPOSED (needs your go) |
 | 25 | Zero-code Windows probe: official sherpa archives (v2-int8, Ultra, 110m transducer) with the bundled exe | YOU (both PCs) |
+| 26 | Architecture audit done (`architecture-audit.md`); corrections C1-C9 next, then MM3 validate, then build | DONE (audit) / NEXT (corrections) |
+| 27 | Decision: keep the existing flow; user picks CPU, local GPU or remote URL, their choice is final; no first-run probe or auto GPU-first (C3 reduced) | DECIDED |
+| 28 | Step 1 build: registry, installer, picker, 5 models (adapters), live transcribe + 2nd keybind, scripts | DONE on Linux (gate 1584, Opus review fixed, MM3 0014-0017); not on Windows |
+| 29 | Step 2: commit, push dev, Windows build | NEXT (GOALS.md Step 2) |
+| 30 | Windows tests per model (CPU and WebGPU), live transcribe, offline relaunch, `[timing]` | YOU (after #29) |
+| 31 | Mirror experimental models (`npm run mirror-model`), fill sha256 and sizes, then flip rows to ready on evidence | NEXT |
+| 32 | Wire `gen-notice` into the build; real `eval-models` transcribers; per-model `live` field; delete dead `listModels` | later |
+| 33 | C9 flaky test found and fixed (`download-stall.test.js`, fixed 40 ms wait under load) | DONE |
+

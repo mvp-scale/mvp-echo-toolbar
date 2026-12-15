@@ -52,10 +52,13 @@ class TrayManager {
     this.baseline = { state: 'ready' };
     /** The label of a hotkey that could not be registered, or null. */
     this.hotkeyProblem = null;
+    /** The label of a live-transcribe hotkey that could not be registered, or null. */
+    this.liveHotkeyProblem = null;
     this.doneTimeout = null;
     this.onTogglePopup = null;
     this.onQuit = null;
     this.onRetryLast = null;
+    this.onToggleLive = null;
     /** True while the capture window is holding a failed recording. */
     this.retryAvailable = false;
     this.iconCache = {};
@@ -86,6 +89,7 @@ class TrayManager {
     this.onTogglePopup = callbacks.onTogglePopup || (() => {});
     this.onQuit = callbacks.onQuit || (() => {});
     this.onRetryLast = callbacks.onRetryLast || (() => {});
+    this.onToggleLive = callbacks.onToggleLive || null;
 
     // Update ready tooltip with configured shortcut
     if (callbacks.shortcutLabel) {
@@ -116,6 +120,9 @@ class TrayManager {
       ...(this.retryAvailable
         ? [{ label: 'Retry last recording', click: () => this.onRetryLast() }]
         : []),
+      ...(this.onToggleLive
+        ? [{ label: 'Start / stop live transcribe', click: () => this.onToggleLive() }]
+        : []),
       { type: 'separator' },
       {
         label: 'Quit',
@@ -142,6 +149,15 @@ class TrayManager {
   /** A hotkey that is not registered must not be advertised (UX-05). */
   setHotkeyProblem(label) {
     this.hotkeyProblem = label || null;
+    this._render();
+  }
+
+  /**
+   * A live hotkey that is not registered is reported in the tooltip only. The icon
+   * stays as it is: "Ready" is a claim about the dictation key.
+   */
+  setLiveHotkeyProblem(label) {
+    this.liveHotkeyProblem = label || null;
     this._render();
   }
 
@@ -200,6 +216,11 @@ class TrayManager {
     } else if (this.detail) {
       // A download's detail is its percentage; any other replaces the text.
       tooltip = this.state === 'downloading' ? `${base} ${this.detail}` : `MVP-Echo - ${this.detail}`;
+    }
+    if (this.liveHotkeyProblem) {
+      // Keep the suffix whole: cut the front, not the claim about the live key.
+      const suffix = ` · live hotkey ${this.liveHotkeyProblem} not working`;
+      tooltip = tooltip.slice(0, Math.max(0, MAX_TOOLTIP - suffix.length)) + suffix;
     }
     tooltip = tooltip.slice(0, MAX_TOOLTIP);
 

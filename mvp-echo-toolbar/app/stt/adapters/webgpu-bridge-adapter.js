@@ -16,7 +16,7 @@
 const { app } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { WebGpuModelManager, MODEL_ID } = require('../webgpu-model-manager');
+const { WebGpuModelManager } = require('../webgpu-model-manager');
 const { log } = require('../../main/logger');
 const { writeJsonAtomic } = require('../atomic-json');
 const { loadConfigJson } = require('../config-store');
@@ -87,8 +87,12 @@ const GPU_PROBE_SOURCE = `
 `;
 
 class WebGpuBridgeAdapter {
-  constructor() {
-    this.modelManager = new WebGpuModelManager();
+  /**
+   * @param {object} [opts]
+   * @param {object|null} [opts.registry]  injected registry; null = none; omitted = the shipped one
+   */
+  constructor({ registry } = {}) {
+    this.modelManager = new WebGpuModelManager({ registry });
     this.activeModelId = null;
     this.configPath = path.join(app.getPath('userData'), 'webgpu-adapter-config.json');
     this._gpuCapability = null; // cached from renderer probe
@@ -212,8 +216,11 @@ class WebGpuBridgeAdapter {
   // ── Engine Port: switchModel ──
 
   async switchModel(modelId) {
-    if (modelId !== MODEL_ID) {
-      throw new Error(`Unknown WebGPU model: ${modelId}`);
+    // A registry check, not a literal id: any WebGPU row can be selected unless
+    // its status says the build cannot run it.
+    const sel = this.modelManager.selectable(modelId);
+    if (!sel.ok) {
+      throw Object.assign(new Error(sel.reason), { code: sel.code });
     }
     // Don't gate on download status — parakeet.js downloads in the renderer
     // after the switch. CaptureApp detects the webgpu-* model and initializes
@@ -230,10 +237,24 @@ class WebGpuBridgeAdapter {
       id: m.id,
       label: m.label,
       group: 'webgpu',
-      state: m.downloaded
-        ? (m.id === this.activeModelId ? 'loaded' : 'available')
-        : 'download',
+      publisher: m.publisher,
+      languages: m.languages,
+      status: m.status,
+      statusReason: m.statusReason,
+      state: m.selectable === false
+        ? 'unavailable'
+        : m.downloaded
+          ? (m.id === this.activeModelId ? 'loaded' : 'available')
+          : 'download',
     }));
+  }
+
+  /**
+   * The spec the renderer worker loads a model from, built from its registry row.
+   * @see WebGpuModelManager#buildLoadSpec
+   */
+  buildLoadSpec(modelId, variant, urlFor) {
+    return this.modelManager.buildLoadSpec(modelId, variant, urlFor);
   }
 
   // ── Engine Port: getConfig ──

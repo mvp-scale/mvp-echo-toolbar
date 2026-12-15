@@ -1,0 +1,54 @@
+mak:
+  verb: class
+  goal: The Settings model picker lists CPU, WebGPU and server models and never lets an unavailable model be installed or a selected or bundled model be removed
+  depth: quick
+  where:
+    - mvp-echo-toolbar/app/renderer/app/components/SettingsPanel.tsx:252-290
+    - mvp-echo-toolbar/app/renderer/app/components/SettingsPanel.tsx:440-470
+    - mvp-echo-toolbar/app/renderer/app/components/SettingsPanel.tsx:551-625
+    - mvp-echo-toolbar/app/renderer/app/components/ModelCard.tsx
+    - mvp-echo-toolbar/app/renderer/app/model-catalog-view.ts
+  ask:
+    concerns:
+      groups:
+        family: correctness
+        pass: yes
+        need: all
+        tags: [picker, groups]
+        1: Does `mvp-echo-toolbar/app/renderer/app/components/SettingsPanel.tsx` render a titled CPU, WebGPU and server group of model cards?
+        2: Does `mvp-echo-toolbar/app/renderer/app/model-catalog-view.ts` groupCatalog put each row in exactly one group?
+        3: Does `mvp-echo-toolbar/app/renderer/app/components/SettingsPanel.tsx` list rows this build cannot run only under the not available heading?
+      actions:
+        family: correctness
+        pass: yes
+        need: all
+        tags: [picker, actions]
+        4: Does `mvp-echo-toolbar/app/renderer/app/model-catalog-view.ts` actionsFor offer only Cancel while a model is queued or downloading?
+        5: Does `mvp-echo-toolbar/app/renderer/app/model-catalog-view.ts` chipFor give each model state its own chip label and tone?
+        6: Does `mvp-echo-toolbar/app/renderer/app/components/SettingsPanel.tsx` handleAction send cancel to the model bridge and then refresh the catalog?
+      safe:
+        family: design-risk
+        pass: no
+        need: all
+        tags: [picker, safety]
+        7: Can `mvp-echo-toolbar/app/renderer/app/model-catalog-view.ts` actionsFor return an install action for an unavailable row?
+        8: Do `mvp-echo-toolbar/app/renderer/app/components/ModelCard.tsx` or `SettingsPanel.tsx` call window.confirm?
+        9: Can `mvp-echo-toolbar/app/renderer/app/model-catalog-view.ts` actionsFor offer Remove for the selected or a bundled model?
+    decisions:
+      severity:
+        pass: [none, low]
+        10:
+          scale: How severe is the worst way an unavailable model could be installed or a protected model removed here?
+          levels: [none, low, medium, high, critical]
+      scope:
+        pass: [enough]
+        11:
+          choice: Can this be answered from the code shown?
+          options: [enough, partial, missing]
+mdl:
+  why: validate
+  area: ui
+  stage: review
+  change: feature
+  risk: medium
+  problem: Picker must not offer unusable installs or unsafe removes

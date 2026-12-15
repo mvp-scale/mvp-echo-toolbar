@@ -484,3 +484,91 @@ describe('download progress is forwarded, not just logged', () => {
     assert.strictEqual(orch.isReady(), true);
   });
 });
+
+describe('the load spec and the loaded model id', () => {
+  const SPEC = { modelId: 'row-a', loader: 'parakeet-js', variant: 'fp16', urls: { encoderUrl: 'e' }, filenames: { encoder: 'n', decoder: 'd' }, loaderOptions: {} };
+
+  test('a spec travels to the worker as `spec`, untouched', async () => {
+    const { orch, latest } = makeOrchestrator(500);
+    const init = orch.initialize('webgpu-hybrid', undefined, 'fp16', SPEC);
+    await flush();
+    const msg = latest().posted.find((m) => m.type === 'init');
+    assert.deepStrictEqual(msg, { type: 'init', backend: 'webgpu-hybrid', encoderQuant: 'fp16', spec: SPEC });
+    latest().emit({ type: 'ready', modelId: 'row-a' });
+    await init;
+    assert.strictEqual(orch.getModelId(), 'row-a');
+  });
+
+  test('a bare urls map still goes as `urls` (older callers), and the worker names the model', async () => {
+    const { orch, latest } = makeOrchestrator(500);
+    const init = orch.initialize('webgpu-hybrid', undefined, 'fp16', { encoderUrl: 'e' });
+    await flush();
+    const msg = latest().posted.find((m) => m.type === 'init');
+    assert.deepStrictEqual(msg.urls, { encoderUrl: 'e' });
+    assert.ok(!('spec' in msg));
+    latest().emit({ type: 'ready', modelId: 'from-worker' });
+    await init;
+    assert.strictEqual(orch.getModelId(), 'from-worker');
+  });
+
+  test('no spec at all (--no-model-store) posts neither', async () => {
+    const { orch, latest } = makeOrchestrator(500);
+    const init = orch.initialize('wasm');
+    await flush();
+    const msg = latest().posted.find((m) => m.type === 'init');
+    assert.ok(!('spec' in msg) && msg.urls === undefined);
+    latest().emit({ type: 'ready' });
+    await init;
+    assert.strictEqual(orch.getModelId(), null, 'nothing to name');
+  });
+
+  test('the model id is gone after dispose and after a loss', async () => {
+    const { orch, latest } = makeOrchestrator(500);
+    const init = orch.initialize('webgpu-hybrid', undefined, 'fp16', SPEC);
+    await flush();
+    latest().emit({ type: 'ready', modelId: 'row-a' });
+    await init;
+    latest().emit({ type: 'device-lost', reason: 'unknown' });
+    assert.strictEqual(orch.getModelId(), null);
+    assert.strictEqual(orch.isReady(), false);
+  });
+
+  test('a loader refusal rejects with its phase and code, and counts as a failure', async () => {
+    const { orch, latest } = makeOrchestrator(500);
+    const init = orch.initialize('webgpu-hybrid', undefined, 'fp16', SPEC).catch((e) => e);
+    await flush();
+    latest().emit({ type: 'error', message: 'unavailable: nope', phase: 'loader', code: 'loader-unavailable' });
+    const err = await init;
+    assert.strictEqual(err.phase, 'loader');
+    assert.strictEqual(err.code, 'loader-unavailable');
+    assert.strictEqual(orch.getModelId(), null);
+  });
+
+  test('transcribe: the default call posts exactly what it always did', async () => {
+    const { orch, latest } = makeOrchestrator(500);
+    const init = orch.initialize('wasm');
+    await flush();
+    latest().emit({ type: 'ready' });
+    await init;
+    const p = orch.transcribe(new Float32Array(160), 16000);
+    await flush();
+    const posted = latest().posted.find((m) => m.type === 'transcribe');
+    assert.deepStrictEqual(Object.keys(posted).sort(), ['audio', 'sampleRate', 'type']);
+    latest().emit({ type: 'transcription-result', text: 'hi', processingTime: 3 });
+    const result = await p;
+    assert.deepStrictEqual(result, { text: 'hi', processingTime: 3, confidence: undefined, metrics: undefined });
+  });
+
+  test('transcribe {words:true} posts the flag and returns the words', async () => {
+    const { orch, latest } = makeOrchestrator(500);
+    const init = orch.initialize('wasm');
+    await flush();
+    latest().emit({ type: 'ready' });
+    await init;
+    const p = orch.transcribe(new Float32Array(160), 16000, { words: true });
+    await flush();
+    assert.strictEqual(latest().posted.find((m) => m.type === 'transcribe').words, true);
+    latest().emit({ type: 'transcription-result', text: 'hi', words: [{ text: 'hi', start: 0, end: 0.2 }], processingTime: 3 });
+    assert.deepStrictEqual((await p).words, [{ text: 'hi', start: 0, end: 0.2 }]);
+  });
+});

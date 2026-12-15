@@ -7,13 +7,15 @@ import {
 import { createTrayFlasher } from './tray-flash';
 import { createBoundedInit } from './init-gate';
 import {
-  initOnEngineState, initOnHotkey, resolveStoreUrls, releaseIfUnwanted, handleModelLost,
+  initOnEngineState, initOnHotkey, resolveLoadSpec, releaseIfUnwanted, handleModelLost,
 } from './init-wiring';
 import {
-  baselineSignal, refusalSignal, retryRefusal, micErrorSignal, EVENT_SIGNALS, type Signal,
+  baselineSignal, refusalSignal, retryRefusal, micErrorSignal, EVENT_SIGNALS, LIVE_SIGNALS, type Signal,
 } from './state-signal';
+import { useLiveTranscribe } from './live/use-live-transcribe';
 import { describeFailure, errorForLog, type Failure } from './webgpu/failure-kind';
 import { createFp16Verdict } from './webgpu/fp16-verdict';
+import { encoderQuantFor } from './webgpu/loaders/quant';
 import {
   withDeadline, createActivitySignal,
   INIT_MAX_STRIKES, APP_VERSION_DEADLINE_MS, MODEL_ENSURE_SILENCE_MS,
@@ -126,7 +128,12 @@ export default function CaptureApp() {
    */
   const reportReadiness = useCallback(() => {
     const ipc = (window as any).electron?.ipcRenderer;
-    ipc?.invoke('webgpu:model-ready', orchestratorRef.current.isReady());
+    const orchestrator = orchestratorRef.current;
+    const ready = orchestrator.isReady();
+    // The model that is actually loaded, else the one selected: main files the
+    // report against that id, not against whatever the selection says now.
+    const modelId = orchestrator.getModelId() || engineStateRef.current?.modelId;
+    ipc?.invoke('webgpu:model-ready', { ready, ...(modelId ? { modelId } : {}) });
   }, []);
 
   /**
@@ -147,7 +154,7 @@ export default function CaptureApp() {
   }, []);
 
   /** Tell main a load failed, and why. Main owns what the record then says. */
-  const reportFailed = useCallback((modelId: string | undefined, failure: Failure) => {
+  const reportFailed = useCallback((modelId: string | undefined, failure: Failure & { code?: string }) => {
     const ipc = (window as any).electron?.ipcRenderer;
     ipc?.invoke('webgpu:model-failed', { modelId, ...failure })?.catch?.(() => {});
   }, []);
@@ -171,8 +178,8 @@ export default function CaptureApp() {
       // Which encoder this machine downloads is a CAPABILITY question, answered
       // here, on this machine, every launch — never a build-time constant.
       //
-      //   shader-f16 present -> encoder-model.fp16.onnx      1,182 MB, self-contained
-      //   absent             -> encoder-model.onnx + .data   2,362 MB
+      //   shader-f16 present -> the fp16 encoder      1,182 MB, self-contained
+      //   absent             -> the fp32 encoder + .data   2,362 MB
       //
       // fp16 also halves resident VRAM, which is what makes a 4GB card viable at
       // all. It is NOT assumed from having a GPU: plenty of adapters expose
@@ -190,37 +197,38 @@ export default function CaptureApp() {
       try {
         appVersion = await withDeadline<string | undefined>(api?.getAppVersion?.(), APP_VERSION_DEADLINE_MS, 'getAppVersion');
       } catch { /* cache versioning is best-effort */ }
-      // Put the model on disk before touching the orchestrator. Returns
-      // instantly when the files are already there at the right size — which is
-      // the entire point, one download per machine rather than one per cache
-      // eviction. A failure here is not fatal: `urls` stays undefined and the
-      // worker falls back to fetching from the hub as before. A timeout is the
-      // exception: it fails the attempt (see resolveStoreUrls).
-      // OPT-IN until the serving mechanism is proven on Windows.
+      // Put the model on disk before touching the orchestrator, and get back the
+      // spec the worker loads it from (main builds it from the registry row).
+      // Returns instantly when the files are already there at the right size, so
+      // there is one download per machine. The same path serves the wasm
+      // fallback (a GPU choice on a machine with no WebGPU adapter).
       //
-      // The URL shape is now http://127.0.0.1:<port>/<token>/<file>, served by
-      // a loopback server in main. The previous model:// scheme could not work:
-      // Chromium refuses a cross-origin fetch from a file:// document to
-      // anything outside chrome/chrome-extension/chrome-untrusted/data/http/
-      // https, and `supportFetchAPI` does not help because the origin check runs
-      // first. Loopback IS on that list, and a probe under Electron 43 confirmed
-      // a real file:// module worker can fetch it byte-identically.
+      // A failure here is NOT answered with a download from the Hugging Face hub:
+      // it throws, the catch below reports the reason, and the record shows a
+      // failed state. A timeout still fails the attempt so the gate retries the
+      // store. Only `--no-model-store` (an explicit debug switch) skips the store.
       //
-      // It STAYS behind --model-store regardless, until a Windows build has
-      // actually loaded a model this way. Wiring the last mechanism on by
-      // default replaced a WORKING fp16 path with a broken one and cost a user
-      // their 1.2GB encoder. A passing probe is not a passing build.
-      let urls;
-      if (backend === 'webgpu-hybrid' && (window as any).electronAPI?.modelStoreEnabled) {
-        const ipc = (window as any).electron?.ipcRenderer;
-        urls = await resolveStoreUrls(() => withDeadline<any>(
-          ipc?.invoke('model:ensure', encoderQuant, engineStateRef.current?.modelId),
-          MODEL_ENSURE_SILENCE_MS, 'model:ensure', { activity: downloadActivityRef.current },
-        ));
+      // The URL shape is http://127.0.0.1:<port>/<token>/<file>, served by a
+      // loopback server in main: Chromium refuses a cross-origin fetch from a
+      // file:// document to a custom scheme, and loopback is on its short list.
+      const ipc = (window as any).electron?.ipcRenderer;
+      const spec = await resolveLoadSpec(() => withDeadline<any>(
+        ipc?.invoke('model:ensure', encoderQuant, modelId),
+        MODEL_ENSURE_SILENCE_MS, 'model:ensure', { activity: downloadActivityRef.current },
+      ), { storeEnabled: api?.modelStoreEnabled === true, modelId, variant: encoderQuant });
+
+      // main answers with the variant the row publishes; an fp32-only model on an
+      // fp16 GPU loads fp32, and everything keyed on the quantisation follows it.
+      if (spec) {
+        const carried = encoderQuantFor(spec, encoderQuant);
+        if (carried !== encoderQuant) {
+          console.log(`CaptureApp: the model publishes ${carried} only - loading that, not ${encoderQuant}`);
+          encoderQuant = carried;
+        }
       }
 
-      console.log(`CaptureApp: Initializing parakeet.js orchestrator (${backend}, encoder=${encoderQuant}, source=${urls ? 'disk' : 'hub'}, v=${appVersion ?? 'unknown'})...`);
-      await orchestratorRef.current.initialize(backend, appVersion, encoderQuant, urls, reportDownloadProgress);
+      console.log(`CaptureApp: Initializing parakeet.js orchestrator (${backend}, encoder=${encoderQuant}, source=${spec ? 'disk' : 'hub'}, v=${appVersion ?? 'unknown'})...`);
+      await orchestratorRef.current.initialize(backend, appVersion, encoderQuant, spec, reportDownloadProgress);
       // fp16 proved itself on this machine.
       fp16Verdict.noteSuccess(encoderQuant);
       console.log('CaptureApp: WebGPU orchestrator ready');
@@ -230,7 +238,11 @@ export default function CaptureApp() {
       // for a load from its store: a hub load replaces nothing on disk.
       if (backend === 'webgpu-hybrid') {
         (window as any).electron?.ipcRenderer
-          ?.invoke('webgpu:model-loaded', { variant: encoderQuant, source: urls ? 'disk' : 'hub' })
+          ?.invoke('webgpu:model-loaded', {
+            variant: encoderQuant,
+            source: spec ? 'disk' : 'hub',
+            ...(orchestratorRef.current.getModelId() || modelId ? { modelId: orchestratorRef.current.getModelId() || modelId } : {}),
+          })
           ?.catch?.(() => {});
       }
       releaseIfUnwanted(engineStateRef.current, () => deferredDispose.request());
@@ -252,7 +264,7 @@ export default function CaptureApp() {
       // RETRACT the readiness claim, on every path: a claim that can only be
       // raised is not a status. A cancelled load is not a failed one.
       if (failure.kind === 'cancelled') reportReadiness();
-      else reportFailed(modelId, failure);
+      else reportFailed(modelId, { ...failure, ...(typeof (e as any)?.code === 'string' ? { code: (e as any).code } : {}) });
       throw e; // the gate counts the strike and schedules any retry
     }
   }, []);
@@ -281,9 +293,43 @@ export default function CaptureApp() {
     },
   }));
 
+  /**
+   * The loaded GPU model is not the selected one (the user switched between two
+   * GPU models). Release it so the init that follows loads the selected one; an
+   * orchestrator that stays ready would otherwise keep serving the old model.
+   * Never under a recording or a load in flight. True when it released.
+   */
+  const releaseStaleModel = (state: EngineStateRecord | null): boolean => {
+    const orchestrator = orchestratorRef.current;
+    const loaded = orchestrator.getModelId();
+    if (!state || state.engine !== 'webgpu' || !loaded || loaded === state.modelId) return false;
+    if (isRecordingRef.current || isStartingRef.current || isProcessingRef.current || live.isBusy() || orchestrator.isLoading()) return false;
+    console.log('CaptureApp: the selected GPU model changed — releasing the loaded one');
+    orchestrator.dispose();
+    reportReadiness();
+    return true;
+  };
+
+  /** The loaded GPU model is not the selected one (so it must not be reported ready). */
+  const loadedModelIsStale = (state: EngineStateRecord | null): boolean => {
+    const loaded = orchestratorRef.current.getModelId();
+    return !!state && state.engine === 'webgpu' && !!loaded && loaded !== state.modelId;
+  };
+
+  /**
+   * Called wherever the app goes idle. A model switch that arrived during a
+   * recording or live session could not release the old model then; do it now,
+   * and load the selected one, or the old model would keep serving dictations
+   * under the new label.
+   */
+  const reconcileStaleModel = () => {
+    const state = engineStateRef.current;
+    if (releaseStaleModel(state)) void initGate.init();
+  };
+
   /** webgpu:dispose-orchestrator, held back until no recording is in flight. */
   const [deferredDispose] = useState(() => createDeferredDispose({
-    isBusy: () => isRecordingRef.current || isStartingRef.current || isProcessingRef.current,
+    isBusy: () => isRecordingRef.current || isStartingRef.current || isProcessingRef.current || live.isBusy(),
     isLoading: () => orchestratorRef.current.isLoading(),
     stillWantsGpu: () => engineStateRef.current?.engine === 'webgpu',
     dispose: () => {
@@ -291,6 +337,34 @@ export default function CaptureApp() {
       reportReadiness();
     },
   }));
+  /** Every path that returns the app to idle: flush held-back work, then fix a stale model. */
+  const idleChecks = () => {
+    deferredDispose.flush();
+    reconcileStaleModel();
+  };
+
+
+  /**
+   * Live transcribe (plan 3c): its own shortcut, its own state machine. It and a
+   * dictation never run together: each refuses the other's press.
+   */
+  const live = useLiveTranscribe({
+    audio: audioCapture.current,
+    orchestrator: orchestratorRef.current,
+    getState: () => engineStateRef.current,
+    getLanguage: () => selectedLanguageRef.current,
+    signal: (s) => signalRef.current(s),
+    batch: {
+      recording: () => isRecordingRef.current,
+      starting: () => isStartingRef.current,
+      processing: () => isProcessingRef.current,
+    },
+    kickInit: () => initOnHotkey(initGate, engineStateRef.current, orchestratorRef.current),
+    refusal: () => refusalSignal(engineStateRef.current, initGate.pressCanRetry()),
+    kept: keptRecording,
+    onIdle: () => idleChecks(),
+    api: () => (window as any).electronAPI ?? {},
+  });
 
   // Load saved config on mount.
   // If a WebGPU model was previously selected, auto-init the orchestrator —
@@ -318,11 +392,11 @@ export default function CaptureApp() {
       // Main must not become a second writer, or a progress tick lands on top
       // of 'recording'.
       if (!isRecordingRef.current && !isProcessingRef.current && !isStartingRef.current
-          && !trayFlashRef.current.pending()) {
+          && !live.isBusy() && !trayFlashRef.current.pending()) {
         const base = baselineSignal(state, initGate.pressCanRetry());
         pushTrayRef.current(base.tray, base.detail, true);
       }
-      initOnEngineState(initGate, state, orchestratorRef.current.isReady(), reportReadiness);
+      initOnEngineState(initGate, state, orchestratorRef.current.isReady(), reportReadiness, () => releaseStaleModel(state), () => loadedModelIsStale(state));
     };
 
     // preload's on() returns nothing, so the handler is held for removeListener
@@ -399,6 +473,7 @@ export default function CaptureApp() {
 
     const unsub = api.onWebgpuInitOrchestrator(() => {
       console.log('CaptureApp: Received webgpu:init-orchestrator from main');
+      releaseStaleModel(engineStateRef.current);
       initWebGpuOrchestrator();
     });
 
@@ -499,13 +574,14 @@ export default function CaptureApp() {
     // flip just means "press received"; THIS tone is the signal to start speaking,
     // so early speech no longer lands in the device's unmute/warm-up dead window.
     audioCapture.current.onCaptureReady = (latencyMs: number) => {
+      if (live.handleReady(latencyMs)) return; // a live session owns this capture
       if (!isRecordingRef.current) return; // ignore a late fire after stop/reset
       signalRef.current(EVENT_SIGNALS.micLive); // the cue, and the live colour re-asserted
       ilog(`● live in ${latencyMs}ms`);
       sendDiag(`ready: keypress→live ${latencyMs}ms`);
     };
     audioCapture.current.onFirstFrame = (via) => {
-      if (!isRecordingRef.current) return;
+      if (!isRecordingRef.current) return; // timing mark for dictation only
       logTiming('t_first_frame', performance.now() - hotkeyAtRef.current, { via });
     };
     audioCapture.current.recoveryEnabled = captureRecoveryOptedIn(localStorage);
@@ -587,7 +663,7 @@ export default function CaptureApp() {
       clearCountdown();
       audioCapture.current.cleanup();
       paintBaselineRef.current();
-      deferredDispose.flush();
+      idleChecks();
     };
 
     /** Say that the audio survived, and how to get it back. */
@@ -822,7 +898,7 @@ export default function CaptureApp() {
         if (!isStale()) {
           isProcessingRef.current = false;
           rawPcmActiveRef.current = false;
-          deferredDispose.flush();
+          idleChecks();
         }
         console.log('CaptureApp: performStop complete, state=ready');
       }
@@ -836,7 +912,7 @@ export default function CaptureApp() {
         Promise.resolve(api.setRetryAvailable?.(false)).catch(() => {});
         return;
       }
-      if (!canRetry({ recording: isRecordingRef.current, starting: isStartingRef.current, processing: isProcessingRef.current })) {
+      if (live.isBusy() || !canRetry({ recording: isRecordingRef.current, starting: isStartingRef.current, processing: isProcessingRef.current })) {
         console.warn('CaptureApp: retry ignored — a recording is in progress');
         return;
       }
@@ -864,7 +940,7 @@ export default function CaptureApp() {
       } finally {
         if (!isStale()) {
           isProcessingRef.current = false;
-          deferredDispose.flush();
+          idleChecks();
         }
       }
     };
@@ -874,6 +950,7 @@ export default function CaptureApp() {
     // a silently truncated transcription looks identical to "you said nothing".
     // With enough audio already captured, transcribe it; otherwise abort.
     audioCapture.current.onCaptureLost = (reason: string) => {
+      if (live.handleLost(reason)) return;
       if (!isRecordingRef.current) return;
       const seconds = audioCapture.current.capturedSeconds();
       console.error(`CaptureApp: capture lost mid-recording (${reason}) after ${seconds.toFixed(1)}s`);
@@ -900,6 +977,7 @@ export default function CaptureApp() {
     // "talk now" was never cued. The engine is rebuilt (bounded) at the next
     // press; this press is not retried.
     audioCapture.current.onCaptureStalled = () => {
+      if (live.handleStalled()) return;
       if (!isRecordingRef.current) return;
       isRecordingRef.current = false;
       rawPcmActiveRef.current = false;
@@ -908,12 +986,20 @@ export default function CaptureApp() {
       api.stopRecording('capture-stalled');
       ilog('✗ microphone delivered no audio — press the hotkey again');
       signalRef.current(EVENT_SIGNALS.micSilent);
-      deferredDispose.flush();
+      idleChecks();
     };
 
     const unsubscribe = api.onGlobalShortcutToggle(() => {
       const pressedAt = performance.now();
       console.log('CaptureApp: Global shortcut toggle received');
+
+      // A live session owns the microphone: a dictation press is refused, and
+      // the session carries on.
+      if (live.isBusy()) {
+        console.log('CaptureApp: Ignoring shortcut — live transcribe is running');
+        signalRef.current(LIVE_SIGNALS.busyLive);
+        return;
+      }
 
       // Ignore presses while processing OR while a start is still in flight.
       // The start guard is the fix for the re-entrancy race: a second press
@@ -1023,7 +1109,7 @@ export default function CaptureApp() {
             // tear it down so it can't leak a live mic.
             if (!isRecordingRef.current) {
               audioCapture.current.cleanup();
-              deferredDispose.flush();
+              idleChecks();
             }
           });
       }

@@ -1,0 +1,479 @@
+/**
+ * Live transcribe in the capture window (plan 3c): the state machine that ties
+ * the shortcut press, the audio capture, the rolling-chunk session and the
+ * clipboard together. CaptureApp has no UI; this has none either.
+ *
+ *   idle -> starting -> live -> finishing -> idle
+ *
+ * `createLiveController` is plain TypeScript with every effect injected, so it
+ * is tested without a browser. `useLiveTranscribe` is the thin React wrapper
+ * CaptureApp mounts: it owns the one controller and the shortcut subscription.
+ *
+ * Rules held here:
+ *  - raw PCM only; audio is read, never filtered (AudioCapture.readRaw);
+ *  - the routing plan is frozen at start, exactly as in batch dictation;
+ *  - a live session and a batch recording never run together;
+ *  - the final text is the stitched chunks, copied through the same verified
+ *    clipboard call as batch, and stored for the popup the same way;
+ *  - dictated text is never logged (counts and codes only).
+ */
+import { useEffect, useState } from 'react';
+import { planCapture, FALLBACK_MODEL, type CapturePlan, type EngineStateRecord } from '../capture-plan';
+import { emptyReason, safetyTimeoutMs, shouldSalvage, type KeptRecording } from '../recording-job';
+import {
+  EVENT_SIGNALS, LIVE_SIGNALS, liveRefusedSignal, liveStoppedSignal, micErrorSignal, type Signal,
+} from '../state-signal';
+import { CAPTURE_STOP_DEADLINE_MS, START_WATCHDOG_MS, withDeadline } from '../deadlines';
+import { CLIPBOARD_DEADLINE_MS } from '../ipc-deadlines';
+import { logTiming } from '../timing';
+import { ilog } from '../diag';
+import { resampleTo16k } from '../audio/AudioCapture';
+import type { TimedWord } from '../webgpu/chunk-plan';
+import { liveConfigFor, LIVE_MAX_S, LIVE_WARN_S, type LiveConfig, type LiveMode } from './live-config';
+import { createLiveSession, type ChunkResult, type LiveSession } from './live-session';
+import type { ChunkSpec } from './rolling-chunker';
+import { liveApi, type LiveApi, type LiveView } from './live-api';
+
+export type LivePhase = 'idle' | 'starting' | 'live' | 'finishing';
+
+/** What the controller needs from AudioCapture (a subset, so tests can fake it). */
+export interface LiveCapture {
+  startRawRecording(): Promise<void>;
+  stopRawRecording(): Promise<{ pcm: Float32Array; sampleRate: number; diag?: Record<string, any> }>;
+  abortRawRecording(): void;
+  cleanup(): void;
+  readRaw(fromS: number, toS: number): { pcm: Float32Array; rate: number };
+  capturedSeconds(): number;
+  onPcmProgress?: (capturedS: number) => void;
+}
+
+type Api = Partial<LiveApi> & {
+  copyToClipboard?: (text: string) => Promise<{ success?: boolean } | undefined>;
+  webgpuStoreTranscription?: (v: Record<string, unknown>) => Promise<unknown> | void;
+};
+
+export interface LiveDeps {
+  audio: LiveCapture;
+  orchestrator: {
+    isReady(): boolean;
+    transcribe(pcm: Float32Array, rate?: number, opts?: { words?: boolean }): Promise<{
+      text: string; processingTime?: number; words?: Array<Record<string, unknown>>;
+    }>;
+  };
+  getState(): EngineStateRecord | null;
+  getLanguage(): string;
+  signal(s: Signal): void;
+  /** What a batch dictation is doing right now. */
+  batch: { recording(): boolean; starting(): boolean; processing(): boolean };
+  /** A dictation press lets a not-ready GPU model recover; a live press does the same. */
+  kickInit(): void;
+  /** What to say when the chosen engine cannot record yet (the dictation refusal). */
+  refusal(): Signal;
+  kept: KeptRecording;
+  /** Live ended (any way): the caller flushes deferred work and repaints the baseline. */
+  onIdle(): void;
+  api?: () => Api;
+  to16k?: (pcm: Float32Array, rate: number) => Promise<Float32Array>;
+  now?: () => number;
+}
+
+export interface LiveController {
+  /** The live shortcut was pressed. */
+  toggle(): Promise<void>;
+  phase(): LivePhase;
+  /** True from the press until it has fully ended: a batch press must be refused. */
+  isBusy(): boolean;
+  /** The capture callbacks; true means live consumed the event. */
+  handleReady(latencyMs: number): boolean;
+  handleLost(reason: string): boolean;
+  handleStalled(): boolean;
+  dispose(): void;
+}
+
+const LIVE_SUPPORT_DEADLINE_MS = 3_000;
+/** One chunk is at most 20 s of audio; a slow CPU model still answers well inside this. */
+const LIVE_CHUNK_DEADLINE_MS = 120_000;
+const RATE = 16000;
+
+const copyOf = (pcm: Float32Array): Float32Array => pcm.slice();
+
+function toTimedWords(words: Array<Record<string, unknown>> | undefined): TimedWord[] | undefined {
+  if (!Array.isArray(words)) return undefined;
+  const out: TimedWord[] = [];
+  for (const w of words) {
+    const text = String(w?.text ?? w?.word ?? '').trim();
+    const start = Number(w?.start_time ?? w?.start);
+    const end = Number(w?.end_time ?? w?.end);
+    if (text && Number.isFinite(start) && Number.isFinite(end)) out.push({ text, start_time: start, end_time: end });
+  }
+  return out;
+}
+
+export function createLiveController(d: LiveDeps): LiveController {
+  const now = d.now ?? (() => performance.now());
+  const to16k = d.to16k ?? resampleTo16k;
+  const api = (): Api => (d.api ? d.api() : (liveApi() as Api));
+
+  let phase: LivePhase = 'idle';
+  let gen = 0; // a late result after abort, reset or dispose is dropped
+  let session: LiveSession | null = null;
+  let plan: CapturePlan | null = null;
+  let cfg: LiveConfig | null = null;
+  let startedAt = 0;
+  let warned = false;
+  let firstPartialLogged = false;
+  let terminalReason: string | null = null;
+
+  const log = (line: string) => { try { ilog(line); } catch { /* logging must not break live */ } };
+
+  function sendView(v: LiveView) {
+    try { Promise.resolve(api().liveUpdate?.(v)).catch(() => {}); } catch { /* popup view is best-effort */ }
+  }
+
+  /** Back to idle from any path. The popup is told live ended, whatever else failed. */
+  function finish() {
+    phase = 'idle';
+    session = null;
+    plan = null;
+    cfg = null;
+    warned = false;
+    terminalReason = null;
+    d.audio.onPcmProgress = undefined;
+    d.onIdle();
+  }
+
+  /** Throw the session away: nothing it still returns will land. */
+  function abortAll(opts: { audio?: boolean } = {}) {
+    gen++;
+    const s = session;
+    d.audio.onPcmProgress = undefined;
+    try { s?.abort(); } catch { /* ok */ }
+    if (opts.audio) { try { d.audio.abortRawRecording(); } catch { /* ok */ } }
+  }
+
+  /** CPU and remote models may not be able to do short offline calls; ask main, bounded. */
+  async function decide(p: CapturePlan): Promise<{ cfg: LiveConfig } | { refuse: string }> {
+    if (p.engine === 'webgpu') return { cfg: liveConfigFor('webgpu') };
+    let mode: LiveMode | undefined;
+    try {
+      const ask = api().liveSupport;
+      if (ask) {
+        const r = await withDeadline(ask(p.modelId), LIVE_SUPPORT_DEADLINE_MS, 'live:support');
+        if (r && r.supported === false) return { refuse: r.reason || 'this model cannot run live' };
+        if (r && (r.mode === 'none' || r.mode === 'text')) mode = r.mode;
+      }
+    } catch { /* unanswered: rely on the first chunk's own terminal error */ }
+    return { cfg: liveConfigFor(p.engine, mode) };
+  }
+
+  function transcribeChunk(p: CapturePlan, c: LiveConfig, language: string) {
+    return async (pcm16k: Float32Array, chunk: ChunkSpec): Promise<ChunkResult> => {
+      if (p.engine === 'webgpu') {
+        if (!d.orchestrator.isReady()) {
+          return { ok: false, code: 'model-unavailable', error: 'The GPU model is not loaded', terminal: true };
+        }
+        try {
+          const r = await d.orchestrator.transcribe(copyOf(pcm16k), RATE, c.mode === 'timestamps' ? { words: true } : undefined);
+          const words = toTimedWords(r.words);
+          return { ok: true, text: typeof r.text === 'string' ? r.text : '', ...(words ? { words } : {}) };
+        } catch {
+          return { ok: false, code: 'run-failed', error: 'The GPU model could not transcribe this chunk', terminal: false };
+        }
+      }
+      const send = api().liveTranscribeChunk;
+      if (!send) return { ok: false, code: 'live-unsupported', error: 'Live is not available in this build', terminal: true };
+      try {
+        const copy = copyOf(pcm16k);
+        const reply = await withDeadline(
+          send(copy.buffer as ArrayBuffer, { model: p.modelId, language, seq: chunk.seq }),
+          LIVE_CHUNK_DEADLINE_MS, 'live:transcribe-chunk',
+        );
+        if (reply?.success) return { ok: true, text: typeof reply.text === 'string' ? reply.text : '' };
+        return {
+          ok: false, code: String(reply?.code || 'run-failed'),
+          error: String(reply?.error || 'The model could not transcribe this chunk'),
+          terminal: reply?.terminal === true,
+        };
+      } catch (e: any) {
+        return { ok: false, code: e?.name === 'DeadlineError' ? 'timeout' : 'transport', error: 'The model did not answer', terminal: false };
+      }
+    };
+  }
+
+  function makeSession(p: CapturePlan, c: LiveConfig, language: string): LiveSession {
+    const myGen = gen;
+    return createLiveSession({
+      cfg: c,
+      readRaw: (a, b) => d.audio.readRaw(a, b),
+      to16k,
+      transcribe: transcribeChunk(p, c, language),
+      publish: (v) => {
+        if (myGen !== gen) return;
+        if (!firstPartialLogged && v.active && v.committed) {
+          firstPartialLogged = true;
+          logTiming('t_live_first_partial', now() - startedAt, { mode: c.mode });
+        }
+        sendView(v);
+      },
+      onTerminal: (reason) => {
+        if (myGen !== gen) return;
+        terminalReason = reason;
+        log('live: the model ended the session');
+        // From inside a chunk: leave the chunk first, then stop.
+        if (phase === 'live') queueMicrotask(() => { if (myGen === gen) void stop(); });
+      },
+      log,
+    });
+  }
+
+  async function start(): Promise<void> {
+    d.kickInit();
+    const state = d.getState() ?? ({ engine: 'local', modelId: FALLBACK_MODEL } as EngineStateRecord);
+    const p = planCapture(state, { orchestratorReady: d.orchestrator.isReady() });
+    if (p.blocked) {
+      log(`live: not recording — ${p.reason}`);
+      d.signal(d.refusal());
+      return;
+    }
+    const myGen = ++gen;
+    phase = 'starting';
+    plan = p;
+    startedAt = now();
+    warned = false;
+    firstPartialLogged = false;
+    terminalReason = null;
+    d.signal(LIVE_SIGNALS.recording);
+
+    const decided = await decide(p);
+    if (myGen !== gen) return;
+    if ('refuse' in decided) {
+      log('live: refused by the model');
+      d.signal(liveRefusedSignal(decided.refuse));
+      finish();
+      return;
+    }
+    cfg = decided.cfg;
+    const language = d.getLanguage();
+    const s = makeSession(p, cfg, language);
+    session = s;
+    if (cfg.mode === 'none') d.signal(LIVE_SIGNALS.noPreview);
+    sendView({ active: true, committed: '', tentative: '', seq: 0 });
+
+    d.audio.onPcmProgress = (capturedS: number) => {
+      if (myGen !== gen || (phase !== 'live' && phase !== 'starting')) return;
+      s.onAudio(capturedS);
+      if (phase !== 'live') return;
+      if (!warned && capturedS >= LIVE_WARN_S) {
+        warned = true;
+        d.signal(EVENT_SIGNALS.countdownWarning);
+      }
+      if (capturedS >= LIVE_MAX_S) {
+        log(`live: auto-stopping at ${Math.round(capturedS)}s`);
+        void stop();
+      }
+    };
+
+    const watchdog = setTimeout(() => {
+      if (myGen !== gen || phase !== 'starting') return;
+      log(`live: START WATCHDOG — start did not complete in ${START_WATCHDOG_MS / 1000}s`);
+      abortAll({ audio: true });
+      sendView({ active: false, committed: '', tentative: '', seq: 0 });
+      d.audio.cleanup();
+      d.signal(EVENT_SIGNALS.startTimedOut);
+      finish();
+    }, START_WATCHDOG_MS);
+
+    try {
+      await d.audio.startRawRecording();
+    } catch (error) {
+      clearTimeout(watchdog);
+      if (myGen !== gen) return;
+      log('live: start failed');
+      abortAll();
+      sendView({ active: false, committed: '', tentative: '', seq: 0 });
+      d.audio.cleanup(); // tear down any half-opened stream or context
+      d.signal(micErrorSignal(error));
+      finish();
+      return;
+    }
+    clearTimeout(watchdog);
+    if (myGen !== gen) {
+      // Reset while the mic was opening: do not leak the just-acquired stream.
+      d.audio.cleanup();
+      return;
+    }
+    phase = 'live';
+    d.signal(cfg.mode === 'none' ? LIVE_SIGNALS.noPreview : LIVE_SIGNALS.recording);
+    // A terminal answer that arrived while the mic was still opening.
+    if (terminalReason) queueMicrotask(() => { if (myGen === gen) void stop(); });
+  }
+
+  /** Stop recording, finish the last chunk, deliver. */
+  async function stop(): Promise<void> {
+    if (phase !== 'live' || !session || !plan) return;
+    const myGen = gen;
+    const s = session;
+    const p = plan;
+    const t0 = now();
+    phase = 'finishing';
+    d.audio.onPcmProgress = undefined;
+    d.signal(EVENT_SIGNALS.processing);
+
+    let rec: Awaited<ReturnType<LiveCapture['stopRawRecording']>>;
+    try {
+      rec = await withDeadline(d.audio.stopRawRecording(), CAPTURE_STOP_DEADLINE_MS, 'stopRawRecording');
+    } catch {
+      if (myGen !== gen) return;
+      log('live: could not stop the capture');
+      abortAll();
+      sendView({ active: false, committed: '', tentative: '', seq: 0 });
+      d.audio.cleanup();
+      d.signal(EVENT_SIGNALS.stopTimedOut);
+      finish();
+      return;
+    }
+    if (myGen !== gen) return;
+
+    const pcm = rec.pcm ?? new Float32Array(0);
+    const durationSec = pcm.length / RATE;
+    const mutedMs = Number(rec.diag?.mutedMs ?? 0) || 0;
+    if (pcm.length === 0) {
+      abortAll();
+      sendView({ active: false, committed: '', tentative: '', seq: 0 });
+      d.signal(EVENT_SIGNALS.noAudio);
+      finish();
+      return;
+    }
+    const job = {
+      plan: { modelId: p.modelId }, language: d.getLanguage(), durationSec, mutedMs, pcm, sampleRate: RATE,
+    };
+
+    let result: { text: string; chunks: number; failedChunks: number };
+    try {
+      result = await withDeadline(s.stop({ pcm16k: pcm }), safetyTimeoutMs(durationSec), 'live-finish');
+    } catch {
+      if (myGen !== gen) return;
+      log('live: finishing took too long');
+      abortAll();
+      sendView({ active: false, committed: '', tentative: '', seq: 0 });
+      if (p.engine === 'webgpu') d.kept.keep(job);
+      d.signal(EVENT_SIGNALS.timedOut);
+      finish();
+      return;
+    }
+    if (myGen !== gen) return;
+
+    const text = (result.text ?? '').trim();
+    const failed = result.failedChunks > 0;
+    logTiming('t_live_final', now() - t0, { chunks: result.chunks, failed: result.failedChunks, chars: text.length });
+
+    if (!text) {
+      if (terminalReason) d.signal(liveStoppedSignal(terminalReason));
+      else if (failed) {
+        d.signal(EVENT_SIGNALS.transcriptionFailed);
+        if (p.engine === 'webgpu') d.kept.keep(job);
+      } else if (emptyReason(mutedMs, durationSec) === 'muted') d.signal(EVENT_SIGNALS.micMuted);
+      else d.signal(EVENT_SIGNALS.nothingHeard);
+      finish();
+      return;
+    }
+
+    // Same clipboard call as batch: no answer is "not verified".
+    let copied = false;
+    try {
+      const r = await withDeadline<{ success?: boolean } | undefined>(
+        Promise.resolve(api().copyToClipboard?.(text)), CLIPBOARD_DEADLINE_MS, 'copyToClipboard',
+      );
+      copied = !!r?.success;
+    } catch { copied = false; }
+    if (myGen !== gen) return;
+
+    // The popup keeps the text for a manual copy whatever happened above.
+    try {
+      Promise.resolve(api().webgpuStoreTranscription?.({
+        text,
+        processingTime: Math.round(now() - t0),
+        engine: `live · ${p.engine} (${p.modelId})`,
+        model: p.modelId,
+        language: 'en',
+      })).catch(() => {});
+    } catch { /* ok */ }
+
+    // Only a GPU recording can be retried (batch routes held PCM to the GPU).
+    if (p.engine === 'webgpu' && (failed || !copied)) d.kept.keep(job, { transcribed: copied || !failed });
+    log(`live: ${text.length} chars · ${result.chunks} chunks · ${result.failedChunks} failed · ${copied ? 'copied' : 'copy FAILED'}`);
+
+    if (!copied) d.signal(EVENT_SIGNALS.copyFailed);
+    else if (terminalReason) d.signal(liveStoppedSignal(terminalReason));
+    else if (failed) d.signal(LIVE_SIGNALS.partlyFailed);
+    else d.signal(EVENT_SIGNALS.delivered);
+    finish();
+  }
+
+  return {
+    async toggle() {
+      if (phase === 'starting') { d.signal(EVENT_SIGNALS.busyStarting); return; }
+      if (phase === 'finishing') { d.signal(EVENT_SIGNALS.busyProcessing); return; }
+      if (phase === 'live') { await stop(); return; }
+      // idle: a live session never starts over a dictation
+      if (d.batch.processing()) { d.signal(EVENT_SIGNALS.busyProcessing); return; }
+      if (d.batch.starting()) { d.signal(EVENT_SIGNALS.busyStarting); return; }
+      if (d.batch.recording()) { d.signal(LIVE_SIGNALS.blockedByDictation); return; }
+      await start();
+    },
+    phase: () => phase,
+    isBusy: () => phase !== 'idle',
+    handleReady(latencyMs) {
+      if (phase !== 'starting' && phase !== 'live') return false;
+      d.signal(EVENT_SIGNALS.micLive); // the "talk now" cue
+      d.signal(cfg?.mode === 'none' ? LIVE_SIGNALS.noPreview : LIVE_SIGNALS.recording);
+      ilog(`● live in ${latencyMs}ms`);
+      return true;
+    },
+    handleLost(reason) {
+      if (phase !== 'starting' && phase !== 'live') return false;
+      const seconds = d.audio.capturedSeconds();
+      log(`live: capture lost mid-session (${reason}) after ${seconds.toFixed(1)}s`);
+      if (phase === 'live' && shouldSalvage(seconds)) {
+        void stop();
+        // After the stop has painted 'processing', so the reason stays visible.
+        d.signal(EVENT_SIGNALS.micSalvaged);
+        return true;
+      }
+      abortAll();
+      sendView({ active: false, committed: '', tentative: '', seq: 0 });
+      d.audio.cleanup();
+      d.signal(EVENT_SIGNALS.micLost);
+      finish();
+      return true;
+    },
+    handleStalled() {
+      if (phase !== 'starting' && phase !== 'live') return false;
+      abortAll({ audio: true });
+      sendView({ active: false, committed: '', tentative: '', seq: 0 });
+      d.signal(EVENT_SIGNALS.micSilent);
+      finish();
+      return true;
+    },
+    dispose() {
+      if (phase === 'idle') return;
+      abortAll({ audio: true });
+      sendView({ active: false, committed: '', tentative: '', seq: 0 });
+      phase = 'idle';
+      session = null;
+    },
+  };
+}
+
+/** Mounted by CaptureApp: one controller for the window's life, bound to the live shortcut. */
+export function useLiveTranscribe(deps: LiveDeps): LiveController {
+  const [controller] = useState(() => createLiveController(deps));
+  useEffect(() => {
+    const unsubscribe = ((deps.api ? deps.api() : liveApi()) as Api).onLiveShortcutToggle?.(() => { void controller.toggle(); });
+    return () => {
+      if (typeof unsubscribe === 'function') unsubscribe();
+      controller.dispose();
+    };
+  }, []);
+  return controller;
+}

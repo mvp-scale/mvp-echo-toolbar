@@ -10,7 +10,6 @@
  *   cloud:configure        - updates active adapter config
  *   cloud:test-connection  - availability + health check
  *   engine:switch-model    - delegate model switch to active adapter
- *   engine:list-models     - delegate model listing to active adapter
  *   processAudio           - main transcription entry point
  */
 
@@ -34,6 +33,11 @@ const { mark, sinceStart } = require('../main/timing');
 const RemoteAdapter = require('./adapters/remote-adapter');
 const LocalSidecarAdapter = require('./adapters/local-sidecar-adapter');
 const WebGpuBridgeAdapter = require('./adapters/webgpu-bridge-adapter');
+const { resolveRegistry, rowFor, selectability } = require('./registry-handle');
+const { encodeWav16 } = require('./wav-encode');
+
+/** Live chunks are always 16 kHz mono; the renderer resamples before it sends. */
+const LIVE_SAMPLE_RATE = 16000;
 
 /** The audio bytes as a Buffer. Anything that is not bytes is refused. */
 function toAudioBuffer(data) {
@@ -43,15 +47,21 @@ function toAudioBuffer(data) {
 }
 
 class EngineManager {
-  constructor() {
+  /**
+   * @param {object} [opts]
+   * @param {object|null} [opts.registry]  injected model registry; null = none; omitted = the shipped one
+   */
+  constructor({ registry } = {}) {
+    this._registryOpt = registry;
+
     /** @type {RemoteAdapter} */
     this.remoteAdapter = new RemoteAdapter();
 
     /** @type {LocalSidecarAdapter} */
-    this.localSidecarAdapter = new LocalSidecarAdapter();
+    this.localSidecarAdapter = new LocalSidecarAdapter({ registry });
 
     /** @type {WebGpuBridgeAdapter} */
-    this.webgpuAdapter = new WebGpuBridgeAdapter();
+    this.webgpuAdapter = new WebGpuBridgeAdapter({ registry });
 
     /**
      * Currently active adapter.  Starts as remote; initialize() may change it.
@@ -596,6 +606,9 @@ class EngineManager {
         processingTime: 0,
         engine: `${this.activeAdapterName} (error)`,
         error: error.message,
+        // Why it failed, when the adapter knows: loader-unavailable,
+        // model-unavailable, not-installed or damaged.
+        ...(error.code && typeof error.code === 'string' ? { code: error.code } : {}),
       };
     } finally {
       // Always clean up temp files
@@ -605,26 +618,62 @@ class EngineManager {
   }
 
   /**
-   * Switch between adapters (e.g. 'remote' or 'local-sidecar').
-   * @param {string} adapterName
-   * @returns {{success: boolean, adapter: string, error?: string}}
+   * One live chunk: raw 16 kHz mono float PCM in, text out. No webm and no ffmpeg:
+   * the PCM is wrapped as a 16-bit WAV and goes to the adapter that runs the
+   * model (CPU sidecar or remote server). Never touches `lastTranscription`:
+   * the stitched result is stored by the renderer when the session stops.
+   *
+   * The WebGPU model runs in the capture window, so it is refused here.
+   * Never throws. Logs sizes only (the text is dictation).
+   *
+   * @param {Float32Array} pcm
+   * @param {{model?: string, language?: string}} [options]
+   * @returns {Promise<{success: boolean, text: string, processingTime: number, error?: string, code?: string}>}
    */
-  switchAdapter(adapterName) {
-    switch (adapterName) {
-      case 'remote':
-        this.activeAdapter = this.remoteAdapter;
-        this.activeAdapterName = 'remote';
-        return { success: true, adapter: 'remote' };
-      case 'local-sidecar':
-        this.activeAdapter = this.localSidecarAdapter;
-        this.activeAdapterName = 'local-sidecar';
-        return { success: true, adapter: 'local-sidecar' };
-      case 'webgpu':
-        this.activeAdapter = this.webgpuAdapter;
-        this.activeAdapterName = 'webgpu';
-        return { success: true, adapter: 'webgpu' };
-      default:
-        return { success: false, adapter: this.activeAdapterName, error: `Unknown adapter: ${adapterName}` };
+  async processPcm(pcm, options = {}) {
+    const started = Date.now();
+    const failure = (error, code) => ({
+      success: false, text: '', processingTime: Date.now() - started, error, ...(code ? { code } : {}),
+    });
+    let wavPath = null;
+    try {
+      if (!(pcm instanceof Float32Array) || pcm.length === 0) {
+        return failure('live chunk: expected non-empty 32-bit float PCM', 'bad-input');
+      }
+      const adapter = this._adapterForModel(options.model);
+      if (adapter === this.webgpuAdapter) {
+        return failure('Live transcribe for this model runs in the capture window, not here.', 'live-unsupported');
+      }
+      if (adapter === this.remoteAdapter && !adapter.isConfigured) {
+        return failure('Remote endpoint not configured. Please configure in Settings.', 'not-configured');
+      }
+
+      wavPath = path.join(
+        os.tmpdir(),
+        `mvp-echo-audio-live-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.wav`,
+      );
+      const wav = encodeWav16(pcm, LIVE_SAMPLE_RATE);
+      fs.writeFileSync(wavPath, wav);
+      log(`EngineManager: live chunk ${options.seq ?? '?'}: ${pcm.length} samples, ${wav.length} bytes`);
+
+      const result = await adapter.transcribe(wavPath, {
+        model: options.model,
+        language: options.language,
+        ...(adapter === this.remoteAdapter ? { filename: 'chunk.wav', contentType: 'audio/wav' } : {}),
+      });
+      return {
+        success: true,
+        text: result.text || '',
+        processingTime: result.processingTime ?? Date.now() - started,
+      };
+    } catch (error) {
+      log('EngineManager: live chunk failed:', error && error.message);
+      return failure(
+        (error && error.message) || 'live chunk failed',
+        error && typeof error.code === 'string' ? error.code : undefined,
+      );
+    } finally {
+      if (wavPath) this._cleanupTempFile(wavPath);
     }
   }
 
@@ -665,6 +714,16 @@ class EngineManager {
    * @returns {Promise<{success: boolean, modelId?: string, warning?: string, error?: string}>}
    */
   async switchModel(modelId) {
+    // A row the registry says this build cannot run is refused before anything
+    // changes: the current selection keeps working and the row's own reason is
+    // what the user reads. Unknown ids and remote ids are not the registry's to refuse.
+    const row = rowFor(resolveRegistry(this._registryOpt), modelId);
+    const selectable = selectability(row);
+    if (!selectable.ok) {
+      log(`EngineManager: refusing ${modelId}: ${selectable.reason}`);
+      return { success: false, error: selectable.reason, code: selectable.code };
+    }
+
     const start = Date.now();
     let previous = this.state || createState();
     // If the record could not be read at startup, `previous` is a stand-in.
@@ -895,10 +954,6 @@ class EngineManager {
       return await this.switchModel(modelId);
     });
 
-    ipcMain.handle('engine:list-models', async () => {
-      return await this.listModels();
-    });
-
     // ── Audio processing (used by CaptureApp via preload) ──
 
     ipcMain.handle('processAudio', async (_event, audio, options) => {
@@ -928,8 +983,21 @@ class EngineManager {
     });
 
     // Notify main that parakeet.js model is loaded in renderer
-    ipcMain.handle('webgpu:model-ready', async (_event, ready) => {
-      this.webgpuAdapter.modelManager.setReady(ready);
+    ipcMain.handle('webgpu:model-ready', async (_event, report) => {
+      // A bare boolean (today) or `{ready, modelId}`. Without a model id, the
+      // selected model is the one that loaded.
+      const named = report !== null && typeof report === 'object';
+      const ready = named ? !!report.ready : report;
+      const selectedGpuId = this.state && this.state.engine === 'webgpu' ? this.state.modelId : undefined;
+      const readyId = (named && report.modelId) || selectedGpuId;
+      // A report about a model other than the selected one is stale (the user
+      // switched while it loaded or while a session held it). Applying it would
+      // label the selected model ready on the strength of another's files.
+      if (selectedGpuId && readyId !== selectedGpuId) {
+        log(`EngineManager: ignoring a stale model-ready report for ${readyId} (selected: ${selectedGpuId})`);
+        return { success: true, ignored: true };
+      }
+      this.webgpuAdapter.modelManager.setReady(ready, readyId);
       // Fold it into the record and rebroadcast. This is the one fact main
       // cannot observe for itself, and without it `status` sat at 'unknown'
       // forever — so planCapture kept falling back to CPU with "GPU model still

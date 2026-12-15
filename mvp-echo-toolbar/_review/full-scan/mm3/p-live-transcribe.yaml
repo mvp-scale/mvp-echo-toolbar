@@ -1,0 +1,54 @@
+mak:
+  verb: class
+  goal: Live transcribe starts from its own shortcut, copies the final text on stop, never logs dictated text and leaves batch dictation untouched
+  depth: quick
+  where:
+    - mvp-echo-toolbar/app/main/live-ipc.js
+    - mvp-echo-toolbar/app/main/main-simple.js:1085-1195
+    - mvp-echo-toolbar/app/renderer/app/live/live-session.ts
+    - mvp-echo-toolbar/app/renderer/app/live/stitch.ts
+    - mvp-echo-toolbar/app/renderer/app/live/use-live-transcribe.ts
+  ask:
+    concerns:
+      shortcut:
+        family: correctness
+        pass: yes
+        need: all
+        tags: [live, shortcut]
+        1: Does `mvp-echo-toolbar/app/main/main-simple.js` register the live key as its own accelerator, separate from the dictation key?
+        2: Does `mvp-echo-toolbar/app/main/main-simple.js` register the live key through registerShortcut, the same function the dictation key uses?
+        3: Does `mvp-echo-toolbar/app/main/main-simple.js` log a failed live registration and flag the tray without changing the dictation key status?
+      result:
+        family: correctness
+        pass: yes
+        need: all
+        tags: [live, clipboard]
+        4: Does `mvp-echo-toolbar/app/renderer/app/live/use-live-transcribe.ts` copy the final text to the clipboard when the session stops?
+        5: Does `mvp-echo-toolbar/app/renderer/app/live/use-live-transcribe.ts` still use the stitched text and signal partly failed when some chunks failed?
+        6: Does `mvp-echo-toolbar/app/renderer/app/live/stitch.ts` merge chunk texts in sequence order without dropping earlier text?
+      safe:
+        family: design-risk
+        pass: no
+        need: all
+        tags: [live, safety]
+        7: Can dictated text reach a log call in `mvp-echo-toolbar/app/renderer/app/live/use-live-transcribe.ts` or `mvp-echo-toolbar/app/main/live-ipc.js`?
+        8: Can a failed chunk in `mvp-echo-toolbar/app/renderer/app/live/live-session.ts` discard the text of earlier chunks?
+        9: Can `mvp-echo-toolbar/app/renderer/app/live/use-live-transcribe.ts` change batch dictation behaviour while its phase is idle?
+    decisions:
+      severity:
+        pass: [none, low]
+        10:
+          scale: How severe is the worst way live transcribe could lose text, log text or disturb batch dictation?
+          levels: [none, low, medium, high, critical]
+      scope:
+        pass: [enough]
+        11:
+          choice: Can this be answered from the code shown?
+          options: [enough, partial, missing]
+mdl:
+  why: validate
+  area: ui
+  stage: review
+  change: feature
+  risk: medium
+  problem: Live transcribe must be a separate, safe path next to batch dictation

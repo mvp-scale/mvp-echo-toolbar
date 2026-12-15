@@ -5,6 +5,7 @@
 import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert';
 import { fakeWindow, mount, settle } from '../testkit/ui-harness.mjs';
+import { row, fakeModelBridge } from './model-picker-fixtures.mjs';
 
 // PopupApp decides "am I in Electron" as it loads.
 fakeWindow({ api: {} });
@@ -13,11 +14,12 @@ const { default: SettingsPanel } = await import('../app/renderer/app/components/
 const { CLIPBOARD_DEADLINE_MS, NO_REPLY_MESSAGE } = await import('../app/renderer/app/ipc-deadlines.ts');
 
 const never = () => new Promise(() => {});
-const GPU_ID = 'webgpu-parakeet-0.6b';
-const SERVER_MODELS = [
-  { id: 'parakeet-tdt-0.6b-v2-int8', label: 'English', group: 'gpu', state: 'available' },
-  { id: GPU_ID, label: 'English GPU', group: 'webgpu', state: 'available' },
-  { id: 'local-fast', label: 'English CPU', group: 'local', state: 'available' },
+// Fixture ids: the picker is built from the catalog, so what they are called is irrelevant.
+const GPU_ID = 'webgpu-fixture';
+const CATALOG = [
+  row('hosted-fixture', { label: 'Hosted English', group: 'server', state: 'installed' }),
+  row(GPU_ID, { label: 'GPU English', group: 'webgpu', state: 'installed' }),
+  row('local-fixture', { label: 'CPU English', state: 'installed', selected: true }),
 ];
 
 const mounted = [];
@@ -35,7 +37,7 @@ const advance = async (t, ms) => { await settle(); t.mock.timers.tick(ms); await
 
 async function render(Component, { ipc = {}, api = {}, props = {} } = {}) {
   const page = fakeWindow({
-    ipc: { 'engine:list-models': () => SERVER_MODELS, ...ipc },
+    ipc: { ...ipc },
     api: {
       getLastTranscription: async () => null,
       onTranscriptionUpdated: () => () => {},
@@ -43,6 +45,7 @@ async function render(Component, { ipc = {}, api = {}, props = {} } = {}) {
       ...api,
     },
   });
+  page.window.electron.model = fakeModelBridge(CATALOG);
   const ui = mount(Component, props);
   mounted.push(ui);
   await settle();
@@ -51,9 +54,9 @@ async function render(Component, { ipc = {}, api = {}, props = {} } = {}) {
 
 const urlField = (ui) => ui.input((p) => String(p.placeholder).startsWith('http'));
 const keyField = (ui) => ui.input((p) => p.type === 'password');
-/** The hosted card; clicking it is what opens the endpoint fields. */
-const hostedCard = (ui) => ui.all((n) => n.tag === 'button' && /^English(recommended|needs endpoint)?99%/.test(ui.text(n)))[0];
-const gpuCard = (ui) => ui.all((n) => n.tag === 'button' && /^(English GPU|Download)/.test(ui.text(n)))[0];
+/** A card's button by its label. */
+const cardButton = (ui, id, label) =>
+  ui.all((n) => n.tag === 'button' && ui.text(n) === label, ui.one((n) => n.props?.['data-model-id'] === id, id))[0];
 
 describe('PopupApp — hotkey banner', () => {
   test('an unregistered hotkey is said, asked again on focus, and the listener is removed', async (t) => {
@@ -117,6 +120,7 @@ describe('SettingsPanel — endpoint', () => {
         'cloud:configure': () => ({ success: false, error: 'Not a web address' }),
       },
     });
+    await ui.click(ui.button('Set server address'));
     await ui.type(urlField(ui), 'ftp://x');
     await advance(t, 700);
     assert.deepStrictEqual(page.asked('cloud:configure'), [[{ endpointUrl: 'ftp://x', apiKey: '' }]]);
@@ -136,7 +140,7 @@ describe('SettingsPanel — endpoint', () => {
       },
     });
     await advance(t, 120_000); // the wait expires; the panel carries on
-    await ui.click(hostedCard(ui));
+    await ui.click(ui.button('Set server address'));
     await ui.type(urlField(ui), 'http://typed');
     await advance(t, 700);
     assert.deepStrictEqual(page.asked('cloud:configure'), [], 'an unloaded key must not be saved as blank');
@@ -157,6 +161,7 @@ describe('SettingsPanel — endpoint', () => {
         'cloud:configure': () => ({ success: false, error: 'Not a web address' }),
       },
     });
+    await ui.click(ui.button('Set server address'));
     await ui.click(ui.button('Test Connection'));
     assert.deepStrictEqual(page.asked('cloud:test-connection'), []);
     assert.match(ui.text(), /Not a web address/);
@@ -165,7 +170,7 @@ describe('SettingsPanel — endpoint', () => {
   test('a model switch main never answers says so on the card', async (t) => {
     clock(t);
     const { ui } = await render(SettingsPanel, { ipc: { 'engine:switch-model': never } });
-    const clicked = ui.click(hostedCard(ui));
+    const clicked = ui.click(cardButton(ui, 'hosted-fixture', 'Use'));
     await advance(t, 180_000);
     await clicked;
     assert.ok(ui.text().includes(NO_REPLY_MESSAGE), ui.text());
@@ -186,26 +191,21 @@ describe('SettingsPanel — GPU status and failed loads', () => {
     assert.match(failed.ui.text(), /WebGPU: Not available/);
   });
 
-  test('a failed load stops the poll, says so on the card, and the card still takes a click', async (t) => {
+  test('a failed load says so on the card, nothing polls, and the card still takes a click', async (t) => {
     clock(t);
     const { ui, page } = await render(SettingsPanel, {
-      ipc: {
-        'engine:switch-model': () => ({ success: true }),
-        'webgpu:model-status': () => ({ downloaded: false }),
-      },
+      ipc: { 'engine:switch-model': () => ({ success: true }), 'webgpu:model-status': () => ({ downloaded: false }) },
     });
-    await ui.click(gpuCard(ui));
+    await ui.click(cardButton(ui, GPU_ID, 'Use'));
     await advance(t, 2000);
-    assert.strictEqual(page.asked('webgpu:model-status').length, 1, 'polling while it downloads');
+    assert.deepStrictEqual(page.asked('webgpu:model-status'), [], 'no 2 s poll waits on the download any more');
 
     await ui.update({ engineState: { engine: 'webgpu', modelId: GPU_ID, status: 'failed' } });
     await advance(t, 2000);
-    await advance(t, 2000);
-    assert.strictEqual(page.asked('webgpu:model-status').length, 1, 'the poll stopped');
-    const card = ui.button('Failed: click to retry');
-    assert.ok(!card.props.disabled);
-    await ui.click(card);
+    assert.match(ui.text(), /Failed to load/);
+    await ui.click(cardButton(ui, GPU_ID, 'Retry'));
     assert.strictEqual(page.asked('engine:switch-model').length, 2);
+    assert.deepStrictEqual(page.asked('webgpu:model-status'), []);
   });
 });
 
@@ -281,5 +281,54 @@ describe('SettingsPanel — sounds (UX-12)', () => {
     await ui.click(ui.button(MUTE));
     await advance(t, 30_000);
     assert.match(ui.text(), /Not saved\. No reply from the app/);
+  });
+});
+
+describe('PopupApp — live transcribe', () => {
+  const alerts = (ui) => ui.all((n) => n.props.role === 'alert').map((n) => ui.text(n));
+  const live = (status) => ({ ipc: { 'hotkey:get-status': () => ({ label: 'Ctrl+Alt+Z', registered: true }), 'hotkey:get-live-status': () => status } });
+
+  test('a live hotkey that did not register is said, and dictation is not blamed', async () => {
+    const { ui } = await render(PopupApp, live({ label: 'Ctrl+Alt+Shift+Z', registered: false, reason: null }));
+    assert.strictEqual(alerts(ui).length, 1);
+    assert.match(alerts(ui)[0], /Live hotkey Ctrl\+Alt\+Shift\+Z is not working/);
+    assert.match(alerts(ui)[0], /Dictation is not affected/);
+  });
+
+  test('a live hotkey that is off on purpose, or working, shows no banner', async () => {
+    for (const status of [
+      { label: 'Ctrl+Alt+Shift+Z', registered: false, reason: 'Off: same as the dictation hotkey' },
+      { label: 'Ctrl+Alt+Shift+Z', registered: true, reason: null },
+    ]) {
+      const { ui } = await render(PopupApp, live(status));
+      assert.deepStrictEqual(alerts(ui), []);
+      ui.unmount();
+    }
+  });
+
+  test('partial text replaces the transcript while live runs, settled and tentative apart, and goes away when it ends', async () => {
+    let push;
+    const { ui } = await render(PopupApp, {
+      ipc: live({ label: 'Ctrl+Alt+Shift+Z', registered: true, reason: null }).ipc,
+      api: { onLivePartial: (cb) => { push = cb; return () => {}; } },
+    });
+    assert.strictEqual(ui.all((n) => n.props['data-testid'] === 'live-transcript').length, 0);
+    push({ active: true, committed: 'hello there', tentative: 'my fri', seq: 2 });
+    await settle();
+    const view = ui.one((n) => n.props['data-testid'] === 'live-transcript', 'live view');
+    assert.match(ui.text(view), /hello there my fri/);
+    const grey = ui.all((n) => n.tag === 'span' && ui.text(n) === 'my fri', view);
+    assert.strictEqual(grey.length, 1, 'the tentative words are their own element');
+    push({ active: false, committed: 'hello there my friend', tentative: '', seq: 3 });
+    await settle();
+    assert.strictEqual(ui.all((n) => n.props['data-testid'] === 'live-transcript').length, 0);
+  });
+
+  test('before any word, the live view says it is listening', async () => {
+    let push;
+    const { ui } = await render(PopupApp, { api: { onLivePartial: (cb) => { push = cb; return () => {}; } } });
+    push({ active: true, committed: '', tentative: '', seq: 0 });
+    await settle();
+    assert.match(ui.text(), /Listening/);
   });
 });

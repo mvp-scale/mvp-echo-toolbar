@@ -52,6 +52,44 @@ export class AudioInterruptedError extends Error {
   }
 }
 
+/**
+ * Bring raw capture to 16 kHz: only when the context did NOT honour 16 kHz.
+ * Shared by the stop path and live transcribe, so both resample identically.
+ */
+export async function resampleTo16k(rawPcm: Float32Array, rate: number): Promise<Float32Array> {
+  let pcm: Float32Array;
+  if (rate !== RAW_PCM_SAMPLE_RATE && rawPcm.length > 0) {
+    dlog(`[AudioCapture] Resampling ${rate}Hz → ${RAW_PCM_SAMPLE_RATE}Hz...`);
+    const duration = rawPcm.length / rate;
+    const outputLength = Math.ceil(duration * RAW_PCM_SAMPLE_RATE);
+    try {
+      // Inside the try: these allocate in proportion to the recording.
+      const sourceBuffer = new AudioBuffer({
+        length: rawPcm.length,
+        numberOfChannels: 1,
+        sampleRate: rate,
+      });
+      sourceBuffer.getChannelData(0).set(rawPcm);
+      const offlineCtx = new OfflineAudioContext(1, outputLength, RAW_PCM_SAMPLE_RATE);
+      const source = offlineCtx.createBufferSource();
+      source.buffer = sourceBuffer;
+      source.connect(offlineCtx.destination);
+      source.start();
+      const rendered = await withDeadline<AudioBuffer>(
+        offlineCtx.startRendering(), RESAMPLE_DEADLINE_MS, 'resample',
+      );
+      pcm = rendered.getChannelData(0);
+    } catch (err) {
+      console.warn(`[AudioCapture] resample ${err instanceof DeadlineError ? 'timed out' : 'failed'}; interpolating instead:`, err);
+      pcm = interpolate(rawPcm, rate, RAW_PCM_SAMPLE_RATE);
+    }
+    dlog(`[AudioCapture] Resampled: ${pcm.length} samples`);
+  } else {
+    pcm = rawPcm;
+  }
+  return pcm;
+}
+
 export class AudioCapture {
   private mediaRecorder?: MediaRecorder;
   private audioChunks: Blob[] = [];
@@ -117,6 +155,15 @@ export class AudioCapture {
    * the graph is dead. No "talk now" cue is played for it.
    */
   onCaptureStalled?: () => void;
+
+  /**
+   * Live transcribe tap: seconds captured so far, at most every PCM_PROGRESS_MS.
+   * Read-only: the samples are neither copied nor altered. Unset, nothing runs.
+   */
+  onPcmProgress?: (capturedS: number) => void;
+  private static readonly PCM_PROGRESS_MS = 100;
+  private pcmSamples = 0;
+  private pcmProgressAt = 0;
 
   // ── Dead-engine recovery (CW-03) ──
   // Opt-in (see CAPTURE_RECOVERY_KEY). Off: the fallback always cues and nothing
@@ -657,6 +704,7 @@ export class AudioCapture {
     const ctx = this.rawContext;
     this.rawContext = undefined; // first: its closing statechange is ours, and a rebuild must not reuse it
     this.pcmChunks = [];
+    this.pcmSamples = 0;
     // The stream is already gone, so a deferred release has nothing left to do.
     // Leaving the flag set would leak it into the NEXT recording and force a
     // spurious release there, silently defeating keep-ready for that cycle.
@@ -744,6 +792,8 @@ export class AudioCapture {
     this.rawSource = ctx.createMediaStreamSource(this.rawStream!);
 
     this.pcmChunks = [];
+    this.pcmSamples = 0;
+    this.pcmProgressAt = 0;
     this.workletMsgCount = 0;
     // Warm streams need far less proof than cold ones (the device is already
     // open), but they do still need some — see READY_SECONDS_WARM.
@@ -754,6 +804,8 @@ export class AudioCapture {
       if (this.workletMsgCount === 1) this.onFirstFrame?.('worklet');
       const chunk = e.data as Float32Array;
       this.pcmChunks.push(chunk);
+      this.pcmSamples += chunk.length;
+      this.notePcmProgress();
       // Per-chunk RMS for the readiness gate. Cheap (~128 samples/quantum).
       // ENERGY — not mere frame arrival — is what tells us the mic is actually
       // delivering audio rather than streaming cold-ramp silence.
@@ -849,16 +901,50 @@ export class AudioCapture {
     if (this.rawWorklet) { this.rawWorklet.port.onmessage = null; try { this.rawWorklet.disconnect(); } catch { /* ok */ } this.rawWorklet = undefined; }
     if (this.rawSource) { try { this.rawSource.disconnect(); } catch { /* ok */ } this.rawSource = undefined; }
     this.pcmChunks = [];
+    this.pcmSamples = 0;
     this.endMuteMeter();
     this.micReleasePending = false;
     this.releaseMicStream();
     if (this.rawContext && this.rawContext.state === 'running') this.rawContext.suspend().catch(() => {});
   }
 
+  private notePcmProgress(): void {
+    const cb = this.onPcmProgress;
+    if (!cb) return;
+    const now = Date.now();
+    if (now - this.pcmProgressAt < AudioCapture.PCM_PROGRESS_MS) return;
+    this.pcmProgressAt = now;
+    try { cb(this.pcmSamples / (this.rawContextRate || RAW_PCM_SAMPLE_RATE)); } catch { /* a listener must not break capture */ }
+  }
+
+  /**
+   * A copy of the captured raw audio between two times (seconds from the start
+   * of this recording), at the capture rate. Clamped to what exists; never
+   * mutates or consumes the capture. Live transcribe reads through this.
+   */
+  readRaw(fromS: number, toS: number): { pcm: Float32Array; rate: number } {
+    const rate = this.rawContextRate || RAW_PCM_SAMPLE_RATE;
+    const from = Math.min(this.pcmSamples, Math.max(0, Math.round(fromS * rate)));
+    const to = Math.min(this.pcmSamples, Math.max(from, Math.round(toS * rate)));
+    const out = new Float32Array(to - from);
+    let at = 0; // first sample of the current chunk
+    for (const chunk of this.pcmChunks) {
+      const end = at + chunk.length;
+      if (end > from && at < to) {
+        const a = Math.max(from, at) - at;
+        const b = Math.min(to, end) - at;
+        out.set(chunk.subarray(a, b), Math.max(from, at) - from);
+      }
+      at = end;
+      if (at >= to) break;
+    }
+    return { pcm: out, rate };
+  }
+
   /** Seconds of audio a lost mic would take with it. */
   capturedSeconds(): number {
     if (this.rawWorklet) {
-      return this.pcmChunks.reduce((n, c) => n + c.length, 0) / (this.rawContextRate || RAW_PCM_SAMPLE_RATE);
+      return this.pcmSamples / (this.rawContextRate || RAW_PCM_SAMPLE_RATE);
     }
     if (this.mediaRecorder) return (Date.now() - this.captureStartTs) / 1000;
     return 0;
@@ -982,6 +1068,7 @@ export class AudioCapture {
       offset += chunk.length;
     }
     this.pcmChunks = [];
+    this.pcmSamples = 0;
 
     // Signal stats — answer "is there REAL, varying audio here?" without guessing.
     // peak = loudest point; min/max = does it swing both ways (peaks AND valleys);
@@ -1021,36 +1108,7 @@ export class AudioCapture {
 
     // Resample only if the context did NOT honor 16kHz. Last, so that nothing
     // below it can run late against a newer recording.
-    let pcm: Float32Array;
-    if (rate !== RAW_PCM_SAMPLE_RATE && rawPcm.length > 0) {
-      dlog(`[AudioCapture] Resampling ${rate}Hz → ${RAW_PCM_SAMPLE_RATE}Hz...`);
-      const duration = rawPcm.length / rate;
-      const outputLength = Math.ceil(duration * RAW_PCM_SAMPLE_RATE);
-      try {
-        // Inside the try: these allocate in proportion to the recording.
-        const sourceBuffer = new AudioBuffer({
-          length: rawPcm.length,
-          numberOfChannels: 1,
-          sampleRate: rate,
-        });
-        sourceBuffer.getChannelData(0).set(rawPcm);
-        const offlineCtx = new OfflineAudioContext(1, outputLength, RAW_PCM_SAMPLE_RATE);
-        const source = offlineCtx.createBufferSource();
-        source.buffer = sourceBuffer;
-        source.connect(offlineCtx.destination);
-        source.start();
-        const rendered = await withDeadline<AudioBuffer>(
-          offlineCtx.startRendering(), RESAMPLE_DEADLINE_MS, 'resample',
-        );
-        pcm = rendered.getChannelData(0);
-      } catch (err) {
-        console.warn(`[AudioCapture] resample ${err instanceof DeadlineError ? 'timed out' : 'failed'}; interpolating instead:`, err);
-        pcm = interpolate(rawPcm, rate, RAW_PCM_SAMPLE_RATE);
-      }
-      dlog(`[AudioCapture] Resampled: ${pcm.length} samples`);
-    } else {
-      pcm = rawPcm;
-    }
+    const pcm = await resampleTo16k(rawPcm, rate);
 
     return { pcm, sampleRate: RAW_PCM_SAMPLE_RATE, peak, rms, diag };
   }
@@ -1088,6 +1146,7 @@ export class AudioCapture {
       this.workletNode = undefined;
     }
     this.pcmChunks = [];
+    this.pcmSamples = 0;
 
     if (this.sourceNode) {
       this.sourceNode.disconnect();

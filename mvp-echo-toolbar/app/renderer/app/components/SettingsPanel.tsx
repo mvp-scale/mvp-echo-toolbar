@@ -2,134 +2,31 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { endpointStatusLabel, type EndpointProbe } from '../engine-status-label';
 import { saveEndpoint, saveAndTestEndpoint, saveAppSetting } from '../endpoint-save';
 import type { EngineStateRecord } from '../capture-plan';
-import { DeadlineError } from '../deadlines';
+import { DeadlineError, withDeadline } from '../deadlines';
 import {
-  boundedIpc, ipcDeadlineMs, settleOrLate, gpuInfoAfterCheckError, NO_REPLY_MESSAGE,
+  boundedIpc, ipcDeadlineMs, settleOrLate, gpuInfoAfterCheckError, NO_REPLY_MESSAGE, IPC_REPLY_DEADLINE_MS,
 } from '../ipc-deadlines';
+import { callModel, getModelBridge, type InstallProgressEvent } from '../model-api';
+import {
+  GROUP_TITLES, NOT_AVAILABLE_TITLE, freedBytesFor, freedByReply, groupCatalog, installAcknowledged,
+  installSucceeded, needsExperimentalConfirm, normalizeCatalog, replyCancelled, replyError, formatBytes,
+  type ActionId, type CardContext, type ModelEntry,
+} from '../model-catalog-view';
+import ModelCard, { type CardConfirm } from './ModelCard';
+import ShortcutsRow from './ShortcutsRow';
 
-// 'error' exists because a model card was previously incapable of expressing
-// failure: a rejected switch logged to a console nobody was reading and then
-// silently re-fetched the list, so the card snapped back and the click looked
-// like it had done nothing at all.
-type ModelState = 'loaded' | 'available' | 'switching' | 'downloading' | 'download' | 'error';
+/** Verifying hashes a multi-GB file; allow far longer than an ordinary reply. */
+const VERIFY_DEADLINE_MS = 10 * 60_000;
 
-interface ModelOption {
-  id: string;
-  label: string;
-  quality: string;
-  speed: string;
-  rating: number; // out of 5, supports halves (e.g. 2.5)
-  group: 'gpu' | 'local' | 'webgpu';
-  state: ModelState;
-  note?: string;
-  /** Populated only when state === 'error'; shown to the user on the card. */
+/** What one card is doing or saying right now. Cleared by the next action on it. */
+interface CardUi {
+  /** An install call from this window is in flight. */
+  installing?: boolean;
+  pending?: 'switch' | 'remove' | 'verify';
   error?: string;
-}
-
-// Map server model IDs → client-side display properties
-const GPU_MODEL_MAP: Record<string, { label: string; quality: string; speed: string; rating: number; isDefault: boolean }> = {
-  'parakeet-tdt-0.6b-v2-int8': { label: 'English', quality: '99%', speed: '<300ms', rating: 5, isDefault: true },
-  'parakeet-tdt-0.6b-v3-int8': { label: 'Multilingual', quality: '97%', speed: '<500ms', rating: 4, isDefault: false },
-};
-
-const WEBGPU_MODEL_META: Record<string, { label: string; quality: string; speed: string; rating: number }> = {
-  'webgpu-parakeet-0.6b': { label: 'English GPU', quality: '98%', speed: '<400ms', rating: 4.5 },
-};
-
-const DEFAULT_MODELS: ModelOption[] = [
-  { id: 'gpu-english', label: 'English', quality: '99%', speed: '<300ms', rating: 5, group: 'gpu', state: 'available' },
-  { id: 'gpu-multilingual', label: 'Multilingual', quality: '97%', speed: '<500ms', rating: 4, group: 'gpu', state: 'available' },
-  { id: 'local-fast', label: 'English CPU', quality: '80%', speed: '<2s', rating: 2.5, group: 'local', state: 'available' },
-];
-
-const LOCAL_MODELS: ModelOption[] = [
-  { id: 'local-fast', label: 'English CPU', quality: '80%', speed: '<2s', rating: 2.5, group: 'local', state: 'available' },
-];
-
-function StarRating({ rating }: { rating: number }) {
-  const dots = [];
-  for (let i = 1; i <= 5; i++) {
-    if (i <= Math.floor(rating)) {
-      dots.push(<span key={i} className="w-1.5 h-1.5 rounded-full bg-blue-400" />);
-    } else if (i - 0.5 === rating) {
-      dots.push(
-        <span key={i} className="w-1.5 h-1.5 rounded-full overflow-hidden relative bg-muted-foreground/20">
-          <span className="absolute inset-y-0 left-0 w-1/2 bg-blue-400" />
-        </span>
-      );
-    } else {
-      dots.push(<span key={i} className="w-1.5 h-1.5 rounded-full bg-muted-foreground/20" />);
-    }
-  }
-  return <span className="flex items-center gap-0.5">{dots}</span>;
-}
-
-function ModelCard(
-  { model, onSelect, downloadPct }:
-  { model: ModelOption; onSelect: (m: ModelOption) => void; downloadPct?: number | null },
-) {
-  const isActive = model.state === 'loaded';
-  const isSwitching = model.state === 'switching';
-  const isDownloading = model.state === 'downloading';
-  const needsDownload = model.state === 'download';
-  const isError = model.state === 'error';
-  const isBusy = isSwitching || isDownloading;
-  // The real number, from the record. This card used to say "Downloading..."
-  // and point at a console — the only string in the product that asked the user
-  // to open developer tools to find out what was happening.
-  const downloadLabel = Number.isFinite(downloadPct)
-    ? `Downloading ${downloadPct}%`
-    : 'Downloading...';
-
-  return (
-    <button
-      onClick={() => onSelect(model)}
-      disabled={isBusy}
-      className={`w-full flex items-center px-2 py-1 rounded transition-colors text-left ${
-        isActive ? 'bg-primary/10' : isBusy ? '' : 'hover:bg-muted/50'
-      } ${isBusy ? 'cursor-wait' : ''}`}
-    >
-      <div className="flex-1 flex items-center gap-1.5 min-w-0">
-        {isActive && <span className="w-1.5 h-1.5 rounded-full bg-green-400 shrink-0" />}
-        {isSwitching && <span className="w-1.5 h-1.5 rounded-full bg-orange-500 animate-pulse shrink-0" />}
-        {isDownloading && <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse shrink-0" />}
-        {isError && <span className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0" />}
-        {(model.state === 'available' || needsDownload) && <span className="w-1.5 h-1.5 rounded-full border border-muted-foreground/40 shrink-0" />}
-        <span className={`text-[10px] ${
-          isSwitching ? 'text-orange-400 font-semibold' :
-          isDownloading ? 'text-blue-500 font-semibold' :
-          isError ? 'text-red-400 font-semibold' :
-          'text-foreground'
-        }`}>
-          {isSwitching ? 'Switching...' : isDownloading ? downloadLabel : model.label}
-        </span>
-        {/* Shown on a SELECTED card too, not just a failed one. A hosted model
-            whose server has no /v1/models/switch route is still your selection;
-            the 404 is a note attached to it, not a reason to undo the click. */}
-        {model.error && (
-          <span
-            className={`text-[7px] px-1 py-0.5 truncate ${isError ? 'text-red-400' : 'text-amber-400'}`}
-            title={model.error}
-          >
-            {model.error}
-          </span>
-        )}
-        {needsDownload && (
-          <span className="text-[7px] bg-blue-50 text-blue-500 px-1 py-0.5 rounded font-medium">
-            download
-          </span>
-        )}
-        {model.note && !isBusy && !needsDownload && (
-          <span className="text-[7px] bg-primary/10 text-primary px-1 py-0.5 rounded font-medium">
-            {model.note}
-          </span>
-        )}
-      </div>
-      <span className="w-[44px] text-right text-[9px] text-foreground font-bold">{model.quality}</span>
-      <span className="w-[44px] text-right text-[9px] text-foreground font-bold">{model.speed}</span>
-      <span className="w-[52px] flex justify-end"><StarRating rating={model.rating} /></span>
-    </button>
-  );
+  note?: string;
+  info?: string;
+  confirm?: CardConfirm;
 }
 
 type MicReadinessMode = 'keep-ready' | 'release-each';
@@ -146,13 +43,6 @@ const SAVE_DEBOUNCE_MS = 700;
  * poll it already had to fix once.
  */
 export default function SettingsPanel({ engineState = null }: { engineState?: EngineStateRecord | null }) {
-  // Keyed on the model the bytes are FOR, never on whichever card is busy —
-  // the same rule the record itself applies. A percentage on the wrong card is
-  // worse than no percentage.
-  const downloadPctFor = (modelId: string): number | null =>
-    (engineState?.status === 'downloading' && engineState.modelId === modelId
-      ? engineState.progress?.pct ?? null
-      : null);
   // Starts EMPTY. It used to be seeded with a real LAN address, so the field
   // displayed a URL that had never been saved — the endpoint looked configured
   // while the adapter had none, and selecting a hosted model failed with
@@ -161,8 +51,15 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
   // example belongs.
   const [endpointUrl, setEndpointUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
-  const [models, setModels] = useState<ModelOption[]>(DEFAULT_MODELS);
-  const [selectedModelId, setSelectedModelId] = useState('local-fast');
+  /** The picker's rows, from `model:catalog`. null until the first answer. */
+  const [catalog, setCatalog] = useState<ModelEntry[] | null>(null);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  /** Empty until config, the catalog or the engine record says which model is chosen. */
+  const [selectedModelId, setSelectedModelId] = useState('');
+  const [cardUi, setCardUi] = useState<Record<string, CardUi>>({});
+  /** Download percent per model, from `model:install-progress`. */
+  const [progress, setProgress] = useState<Record<string, number>>({});
+  const [showUnavailable, setShowUnavailable] = useState(false);
   // What the last Test Connection actually observed. `null` means never tested,
   // which is a different thing from "not working" and is now shown as such.
   const [endpointProbe, setEndpointProbe] = useState<EndpointProbe | null>(null);
@@ -178,42 +75,21 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
   const [settingSaveError, setSettingSaveError] = useState<string | null>(null);
   const [soundMuted, setSoundMuted] = useState(false);
   const ipcRef = useRef<any>(null);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   /** Set by the input handlers, so loading config cannot look like an edit. */
   const dirtyRef = useRef(false);
-  // Mirror selectedModelId so fetchModels can reconcile state without
-  // becoming stale or triggering re-renders via dependency churn.
-  const selectedModelIdRef = useRef(selectedModelId);
-  useEffect(() => { selectedModelIdRef.current = selectedModelId; }, [selectedModelId]);
+  /** False once unmounted: a late reply must not set state on a gone panel. */
+  const aliveRef = useRef(true);
+  /** Newest catalog request wins; an older answer arriving late is dropped. */
+  const catalogSeqRef = useRef(0);
+  /** Installs the user started with "Install and use": switch only after they succeed. */
+  const useAfterInstallRef = useRef<Set<string>>(new Set());
+  /** Installs main only acknowledged; the catalog says when they finish. */
+  const ackedInstallsRef = useRef<Set<string>>(new Set());
+  const catalogRef = useRef<ModelEntry[]>([]);
 
-  // Always clear the WebGPU model-status poll on unmount. The popup that hosts
-  // this panel is created/destroyed repeatedly, so a poll left running (panel
-  // closed mid-download, or a model that never reports ready) would otherwise
-  // leak an interval firing IPC every 2s forever.
-  useEffect(() => () => { if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; } }, []);
-
-  const reconcileLoadedState = useCallback((list: ModelOption[]): ModelOption[] => {
-    const selected = selectedModelIdRef.current;
-    return list.map(m => {
-      if (m.state === 'switching' || m.state === 'downloading' || m.state === 'download') return m;
-      if (m.id === selected) return m.state === 'loaded' ? m : { ...m, state: 'loaded' as ModelState };
-      return m.state === 'loaded' ? { ...m, state: 'available' as ModelState } : m;
-    });
+  const patchUi = useCallback((id: string, patch: Partial<CardUi>) => {
+    setCardUi((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
   }, []);
-
-  // A failed load ends the wait: stop polling, and leave the card clickable --
-  // selecting it again is how the user retries.
-  const failedModelId = engineState?.status === 'failed' ? engineState.modelId : null;
-  useEffect(() => {
-    if (!failedModelId) return;
-    if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
-    setModels(prev => prev.map(m =>
-      (m.id === failedModelId && m.state === 'downloading' ? { ...m, state: 'loaded' as ModelState } : m)));
-  }, [failedModelId]);
-
-  const hostedModels = models.filter(m => m.group === 'gpu');
-  const localAllModels = models.filter(m => m.group === 'webgpu' || m.group === 'local');
-  const isLocalMode = selectedModelId.startsWith('local-') || selectedModelId.startsWith('webgpu-');
 
   /**
    * Reveal the endpoint fields even while a local/webgpu model is selected.
@@ -222,96 +98,198 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
    * are hidden whenever a local model is active, and selecting a hosted model
    * FAILS with "Remote endpoint not configured" — so the selection never
    * changes, isLocalMode stays true, and the form you need in order to fix it
-   * never appears. Clicking a hosted card now opens it.
+   * never appears. Clicking a server card, or "Set server address", opens it.
    */
   const [showEndpointForm, setShowEndpointForm] = useState(false);
+  const isLocalMode = !selectedModelId
+    || selectedModelId.startsWith('local-') || selectedModelId.startsWith('webgpu-');
   const endpointFieldsVisible = !isLocalMode || showEndpointForm;
 
-  // Fetch real model list from engine manager via IPC
-  const fetchModels = useCallback(async () => {
+  /** Switch the engine to one model. Instant for anything already installed. */
+  const selectModel = useCallback(async (entry: ModelEntry, { auto = false }: { auto?: boolean } = {}) => {
+    const id = entry.id;
+    // A selection the user makes cancels every pending "Install and use": the
+    // later explicit choice wins. Only the install's own follow-up (auto) keeps them.
+    if (!auto) useAfterInstallRef.current.clear();
+    // Clicking a server model always opens the endpoint fields, whether or not
+    // the switch then succeeds: that failure is the most likely reason someone
+    // needs them.
+    setShowEndpointForm(entry.group === 'server');
+    patchUi(id, { pending: 'switch', error: undefined, note: undefined, info: undefined, confirm: undefined });
     const ipc = ipcRef.current;
-    if (!ipc) return;
-
+    if (!ipc) { patchUi(id, { pending: undefined }); setSelectedModelId(id); return; }
     try {
-      const serverModels: Array<{ id: string; label: string; group: string; state: string }> =
-        await ipc.invoke('engine:list-models');
-
-      if (!serverModels || serverModels.length === 0) return;
-
-      // Map server GPU models, applying client-side display properties
-      const gpuFromServer: ModelOption[] = serverModels
-        .filter(m => m.group === 'gpu')
-        .filter(m => GPU_MODEL_MAP[m.id])
-        .map(m => {
-          const info = GPU_MODEL_MAP[m.id];
-          return {
-            id: m.id,
-            label: info.label,
-            quality: info.quality,
-            speed: info.speed,
-            rating: info.rating,
-            group: 'gpu' as const,
-            state: m.state as ModelState,
-            note: info.isDefault ? 'recommended' : undefined,
-          };
-        });
-
-      // Map WebGPU models
-      const webgpuFromServer: ModelOption[] = serverModels
-        .filter(m => m.group === 'webgpu')
-        .map(m => {
-          const meta = WEBGPU_MODEL_META[m.id];
-          return {
-            id: m.id,
-            label: meta?.label || m.label || 'English GPU',
-            quality: meta?.quality || '98%',
-            speed: meta?.speed || '<400ms',
-            rating: meta?.rating || 4.5,
-            group: 'webgpu' as const,
-            state: m.state as ModelState,
-            note: 'local',
-          };
-        });
-
-      // Map local models from server
-      const localFromServer: ModelOption[] = serverModels
-        .filter(m => m.group === 'local')
-        .map(m => {
-          const staticMatch = LOCAL_MODELS.find(lm => lm.id === m.id);
-          return staticMatch
-            ? { ...staticMatch, state: m.state as ModelState }
-            : { id: m.id, label: m.label || m.id, quality: '80%', speed: '<2s', rating: 2.5, group: 'local' as const, state: m.state as ModelState };
-        });
-
-      // Hosted fallback cards carry placeholder ids ('gpu-english') that no
-      // server accepts — the real ids are the GPU_MODEL_MAP keys
-      // ('parakeet-tdt-0.6b-v2-int8'). They are shown so the feature is
-      // discoverable, but labelled, because selecting one can only fail until
-      // an endpoint is configured and a real list is fetched.
-      const gpuList = gpuFromServer.length > 0
-        ? gpuFromServer
-        : DEFAULT_MODELS.filter(m => m.group === 'gpu').map(m => ({ ...m, note: 'needs endpoint' }));
-      const localList = localFromServer.length > 0 ? localFromServer : LOCAL_MODELS;
-
-      setModels(reconcileLoadedState([...gpuList, ...webgpuFromServer, ...localList]));
+      const result = await ipc.invoke('engine:switch-model', id);
+      if (!aliveRef.current) return;
+      if (result?.success) {
+        // Main keeps each adapter in step with the engine record; the old
+        // `cloud:configure({model})` that echoed a local id into the endpoint
+        // config is gone. `warning` is a problem WITH the selection, not a
+        // failure OF it: the card stays selected and carries the note.
+        setSelectedModelId(id);
+        patchUi(id, { pending: undefined, note: result.warning });
+        if (result.warning) console.warn('Selected, with a warning:', result.warning);
+      } else {
+        console.error('Model selection rejected:', result?.error);
+        patchUi(id, { pending: undefined, error: result?.error || 'Selection rejected' });
+      }
     } catch (e) {
-      console.error('Failed to fetch models:', e);
+      if (!aliveRef.current) return;
+      console.error('Model switch error:', e);
+      patchUi(id, {
+        pending: undefined,
+        error: e instanceof DeadlineError ? NO_REPLY_MESSAGE : e instanceof Error ? e.message : 'Switch failed',
+      });
     }
-  }, [reconcileLoadedState]);
+  }, [patchUi]);
 
-  /**
-   * Mark one card as failed, with the reason, then resync after a beat.
-   *
-   * The card has to hold the error long enough to be read — an immediate
-   * fetchModels() overwrites it and reproduces the original "nothing happened"
-   * behaviour that made a rejected switch indistinguishable from a dead button.
-   */
-  const showSwitchError = useCallback((modelId: string, message: string) => {
-    setModels(prev => prev.map(m =>
-      m.id === modelId ? { ...m, state: 'error' as ModelState, error: message } : m
-    ));
-    setTimeout(() => { fetchModels(); }, 6000);
-  }, [fetchModels]);
+  const refreshCatalog = useCallback(async () => {
+    const bridge = getModelBridge();
+    if (!bridge) { setCatalogError('The model list is not available in this build.'); return; }
+    const seq = ++catalogSeqRef.current;
+    const reply = await callModel(() => withDeadline(bridge.catalog(), IPC_REPLY_DEADLINE_MS, 'model:catalog'));
+    if (!aliveRef.current || seq !== catalogSeqRef.current) return;
+    if (!reply.success) { setCatalogError(reply.error || 'Could not list the models'); return; }
+    const entries = normalizeCatalog(reply.data);
+    catalogRef.current = entries;
+    setCatalog(entries);
+    setCatalogError(null);
+    const chosen = entries.find((e) => e.selected);
+    if (chosen) setSelectedModelId(chosen.id);
+
+    // An install main only acknowledged: the catalog tells us how it ended.
+    for (const id of [...ackedInstallsRef.current]) {
+      const entry = entries.find((e) => e.id === id);
+      if (entry && (entry.state === 'queued' || entry.state === 'downloading')) continue;
+      ackedInstallsRef.current.delete(id);
+      patchUi(id, { installing: false });
+      if (useAfterInstallRef.current.delete(id) && entry?.state === 'installed') void selectModel(entry, { auto: true });
+    }
+  }, [patchUi, selectModel]);
+
+  // The picker lives off main's pushes: one refetch per catalog change, progress
+  // straight into the card. There is no timer: the 2 s `webgpu:model-status`
+  // poll that used to wait for a download is gone.
+  useEffect(() => {
+    aliveRef.current = true;
+    const bridge = getModelBridge();
+    void refreshCatalog();
+    const offChanged = bridge?.onCatalogChanged?.(() => { void refreshCatalog(); });
+    const offProgress = bridge?.onInstallProgress?.((event: InstallProgressEvent) => {
+      if (!event?.modelId) return;
+      const pct = Number.isFinite(event.pct) ? (event.pct as number)
+        : event.total ? Math.round(((event.loaded ?? 0) / event.total) * 100) : null;
+      if (pct !== null) setProgress((prev) => ({ ...prev, [event.modelId]: pct }));
+    });
+    return () => {
+      aliveRef.current = false;
+      if (typeof offChanged === 'function') offChanged();
+      if (typeof offProgress === 'function') offProgress();
+    };
+  }, [refreshCatalog]);
+
+  // The engine's own record is the truth about which model is chosen.
+  const engineModelId = engineState?.modelId ?? null;
+  useEffect(() => { if (engineModelId) setSelectedModelId(engineModelId); }, [engineModelId]);
+
+  const runInstall = useCallback(async (entry: ModelEntry, useAfter: boolean) => {
+    const bridge = getModelBridge();
+    const id = entry.id;
+    if (!bridge) return;
+    patchUi(id, { installing: true, error: undefined, note: undefined, info: undefined, confirm: undefined });
+    if (useAfter) useAfterInstallRef.current.add(id);
+    const reply = await callModel(() => bridge.install(id, entry.variant));
+    if (!aliveRef.current) return;
+    if (installAcknowledged(reply)) {
+      ackedInstallsRef.current.add(id);
+      void refreshCatalog();
+      return;
+    }
+    setProgress((prev) => { const { [id]: _gone, ...rest } = prev; return rest; });
+    if (installSucceeded(reply)) {
+      patchUi(id, { installing: false });
+      await refreshCatalog();
+      // "Install and use" switches only here, after the files are in place:
+      // until then the current model keeps working.
+      if (useAfterInstallRef.current.delete(id) && aliveRef.current) await selectModel({ ...entry, selected: false }, { auto: true });
+      return;
+    }
+    useAfterInstallRef.current.delete(id);
+    patchUi(id, { installing: false, error: replyCancelled(reply) ? undefined : replyError(reply, 'Install failed') });
+    void refreshCatalog();
+  }, [patchUi, refreshCatalog, selectModel]);
+
+  const runRemove = useCallback(async (entry: ModelEntry) => {
+    const bridge = getModelBridge();
+    if (!bridge) return;
+    patchUi(entry.id, { pending: 'remove', error: undefined, confirm: undefined });
+    const reply = await callModel(() => withDeadline(bridge.remove(entry.id, entry.variant), IPC_REPLY_DEADLINE_MS, 'model:remove'));
+    if (!aliveRef.current) return;
+    if (reply.success) {
+      const freed = freedByReply(reply) ?? freedBytesFor(entry);
+      patchUi(entry.id, { pending: undefined, info: freed !== null ? `Removed. Freed ${formatBytes(freed)}.` : 'Removed.' });
+    } else {
+      patchUi(entry.id, { pending: undefined, error: replyError(reply, 'Remove failed') });
+    }
+    void refreshCatalog();
+  }, [patchUi, refreshCatalog]);
+
+  const runVerify = useCallback(async (entry: ModelEntry) => {
+    const bridge = getModelBridge();
+    if (!bridge) return;
+    patchUi(entry.id, { pending: 'verify', error: undefined, info: undefined });
+    const reply = await callModel(() => withDeadline(bridge.verify(entry.id, entry.variant, { wait: true }), VERIFY_DEADLINE_MS, 'model:verify'));
+    if (!aliveRef.current) return;
+    if (!reply.success) {
+      patchUi(entry.id, { pending: undefined, error: replyError(reply, 'Verify failed') });
+    } else if ((reply.data as any)?.ok === false || reply.ok === false) {
+      const bad = ((reply.data as any)?.damaged ?? reply.damaged) as unknown[] | undefined;
+      patchUi(entry.id, {
+        pending: undefined,
+        error: `Damaged: ${Array.isArray(bad) && bad.length ? `${bad.length} file(s)` : 'files'} did not match. Use Repair.`,
+      });
+    } else {
+      patchUi(entry.id, { pending: undefined, info: 'Verified: every file matches.' });
+    }
+    void refreshCatalog();
+  }, [patchUi, refreshCatalog]);
+
+  const handleAction = useCallback((entry: ModelEntry, action: ActionId) => {
+    switch (action) {
+      case 'use': void selectModel(entry); break;
+      case 'install':
+      case 'install-use':
+        if (needsExperimentalConfirm(entry, action)) patchUi(entry.id, { confirm: { kind: 'experimental', action }, error: undefined });
+        else void runInstall(entry, action === 'install-use');
+        break;
+      case 'retry':
+      case 'repair': void runInstall(entry, false); break;
+      case 'cancel': {
+        const bridge = getModelBridge();
+        if (!bridge) break;
+        void callModel(() => withDeadline(bridge.cancel(entry.id, entry.variant), IPC_REPLY_DEADLINE_MS, 'model:cancel'))
+          .then((reply) => {
+            if (!aliveRef.current) return;
+            if (!reply.success) patchUi(entry.id, { error: replyError(reply, 'Could not cancel') });
+            void refreshCatalog();
+          });
+        break;
+      }
+      case 'remove':
+        patchUi(entry.id, { confirm: { kind: 'remove', freedBytes: freedBytesFor(entry) }, error: undefined, info: undefined });
+        break;
+      case 'verify': void runVerify(entry); break;
+    }
+  }, [selectModel, runInstall, runVerify, patchUi, refreshCatalog]);
+
+  const handleConfirm = useCallback((entry: ModelEntry) => {
+    const confirm = cardUi[entry.id]?.confirm;
+    if (!confirm) return;
+    if (confirm.kind === 'remove') void runRemove(entry);
+    else void runInstall(entry, confirm.action === 'install-use');
+  }, [cardUi, runInstall, runRemove]);
+
+  const handleDismiss = useCallback((entry: ModelEntry) => patchUi(entry.id, { confirm: undefined }), [patchUi]);
 
   // Detect WebGPU on mount
   useEffect(() => {
@@ -345,7 +323,8 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
             // nor leave an untouched one blank for autosave to write back.
             if (config?.endpointUrl) setEndpointUrl((typed) => typed || config.endpointUrl);
             if (config?.apiKey) setApiKey((typed) => typed || config.apiKey);
-            if (config?.selectedModel) setSelectedModelId(config.selectedModel);
+            // Only a fallback: the catalog and the engine record know better.
+            if (config?.selectedModel) setSelectedModelId((chosen) => chosen || config.selectedModel);
             // Nothing here may set a connection state. Loading a saved URL tells
             // you a string was saved, not that anything is reachable — treating
             // those as the same fact is what turned the dot green on a typed URL.
@@ -358,8 +337,8 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
         setConfigLoaded(true);
       }
     };
-    loadConfig().then(() => fetchModels());
-  }, [fetchModels]);
+    void loadConfig();
+  }, []);
 
   // Load mic readiness and sound settings from app-config on mount
   useEffect(() => {
@@ -372,16 +351,6 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
       if (typeof cfg?.soundMuted === 'boolean') setSoundMuted(cfg.soundMuted);
     }).catch(() => {});
   }, []);
-
-  // Reconcile model "loaded" state when selectedModelId changes.
-  // (fetchModels also reconciles on each fetch — this catches selection
-  //  changes that don't trigger a re-fetch.)
-  useEffect(() => {
-    setModels(prev => {
-      const next = reconcileLoadedState(prev);
-      return next.some((m, i) => m !== prev[i]) ? next : prev;
-    });
-  }, [selectedModelId, reconcileLoadedState]);
 
   // Save the endpoint after typing stops — not on every keystroke.
   //
@@ -422,13 +391,13 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
         (channel, ...args) => ipc.invoke(channel, ...args), { endpointUrl, apiKey },
       );
       setEndpointProbe(probe);
-      if (probe.ok) await fetchModels();
+      if (probe.ok) await refreshCatalog();
     } catch (error) {
       setEndpointProbe({ ok: false, error: error instanceof Error ? error.message : 'Test failed' });
     } finally {
       setTestingEndpoint(false);
     }
-  }, [endpointUrl, apiKey, fetchModels]);
+  }, [endpointUrl, apiKey, refreshCatalog]);
 
   // Editing the endpoint or key invalidates what the last test proved. Leaving
   // a stale green dot above a changed URL is the same lie in slower motion.
@@ -465,131 +434,46 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
     void saveSetting(volume === null ? { soundMuted: true } : { soundVolume: volume, soundMuted: false });
   }, []);
 
-  const handleSelectModel = useCallback(async (model: ModelOption) => {
-    if (model.state === 'switching' || model.state === 'downloading') return;
-
-    // Cancel any in-flight WebGPU readiness poll BEFORE anything else.
-    //
-    // The poll closes over the model that started it, so a poll left running
-    // from a previous GPU selection would later call its own completeSwitch()
-    // and re-select that GPU model — silently undoing the choice just made.
-    // That is why switching from English GPU back to English CPU appeared to
-    // do nothing: the switch succeeded, then the orphaned poll reverted it a
-    // couple of seconds later. It was previously cleared only on unmount, on
-    // another WebGPU switch, and on its own completion — never when moving to
-    // a non-WebGPU model.
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
-    }
-
-    // Clicking a hosted model always opens the endpoint fields, whether or not
-    // the switch then succeeds — that failure is the most likely reason someone
-    // needs them.
-    setShowEndpointForm(model.group === 'gpu');
-
-    const previousSelectedId = selectedModelId;
-    const isWebGpu = model.group === 'webgpu';
-
-    // WebGPU models: click "download" → show "Downloading..." → stays until model-ready IPC
-    // Other models: click → show "Switching..." → completes on engine:switch-model success
-    const pendingState: ModelState = isWebGpu ? 'downloading' : 'switching';
-
-    setModels(prev => prev.map(m => ({
-      ...m,
-      state: m.id === model.id ? pendingState :
-             m.id === previousSelectedId ? 'available' as ModelState :
-             m.state === 'loaded' ? 'available' as ModelState :
-             m.state
-    })));
-
-    const ipc = ipcRef.current;
-
-    /**
-     * Commit the click. `warning` is a problem WITH the selection, not a
-     * failure OF it — the card stays selected and carries the note.
-     */
-    const completeSwitch = (warning?: string) => {
-      setModels(prev => prev.map(m => ({
-        ...m,
-        state: m.id === model.id ? 'loaded' as ModelState :
-               (m.state === 'switching' || m.state === 'downloading') ? 'available' as ModelState :
-               m.state === 'loaded' ? 'available' as ModelState :
-               m.state,
-        error: m.id === model.id ? warning : undefined,
-      })));
-      setSelectedModelId(model.id);
+  // --- the picker's view of the catalog ---
+  const viewEntry = (e: ModelEntry): ModelEntry => {
+    const ui = cardUi[e.id];
+    const pct = progress[e.id];
+    const live = (e.state === 'queued' || e.state === 'downloading' || ui?.installing) && Number.isFinite(pct);
+    return {
+      ...e,
+      selected: e.id === selectedModelId,
+      state: live ? 'downloading' : e.state,
+      pct: live ? pct : e.pct,
     };
-
-    if (!ipc) {
-      const delay = model.group === 'local' ? 500 : model.group === 'webgpu' ? 5000 : 3000;
-      setTimeout(completeSwitch, delay);
-      return;
-    }
-
-    try {
-      const result = await ipc.invoke('engine:switch-model', model.id);
-      if (result.success) {
-        if (isWebGpu) {
-          // WebGPU: selection recorded, model still downloading in renderer.
-          // Set selectedModelId so CaptureApp picks it up and starts the orchestrator.
-          //
-          // The `cloud:configure({model})` that used to follow is gone. It sent
-          // a local GPU model id down the ENDPOINT config channel, which set the
-          // remote adapter's selectedModel to "webgpu-parakeet-0.6b" and
-          // persisted it in toolbar-endpoint-config.json — one of the three
-          // config files that ended up disagreeing about the selection. Main
-          // keeps each adapter in step with the record now.
-          setSelectedModelId(model.id);
-
-          // Poll until the model is ready (orchestrator loaded in hidden window).
-          // Tracked in pollRef so it's cleared on unmount, and capped so a
-          // model that never reports ready can't poll forever.
-          if (pollRef.current) clearInterval(pollRef.current);
-          let attempts = 0;
-          const MAX_POLL_ATTEMPTS = 150; // 150 × 2s = 5 min ceiling
-          pollRef.current = setInterval(async () => {
-            attempts++;
-            try {
-              const status = await ipc.invoke('webgpu:model-status');
-              if (status?.downloaded || attempts >= MAX_POLL_ATTEMPTS) {
-                if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
-                if (status?.downloaded) {
-                  completeSwitch();
-                } else {
-                  console.warn('WebGPU model poll timed out after 5 min');
-                  fetchModels(); // resync UI state instead of leaving it stuck on "Downloading..."
-                }
-              }
-            } catch {
-              if (attempts >= MAX_POLL_ATTEMPTS && pollRef.current) {
-                clearInterval(pollRef.current); pollRef.current = null;
-                fetchModels();
-              }
-            }
-          }, 2000);
-        } else {
-          // result.warning means the selection was recorded but the engine
-          // reported a problem — a server with no switch route, say. The card
-          // shows selected, with the reason next to it.
-          completeSwitch(result.warning);
-          if (result.warning) console.warn('Selected, with a warning:', result.warning);
-        }
-      } else {
-        // Only a structurally impossible selection reaches here now. Show WHY
-        // on the card: re-fetching alone snapped it back with no explanation,
-        // which is what made "clicking the model does nothing" indistinguishable
-        // from a dead button.
-        console.error('Model selection rejected:', result.error);
-        showSwitchError(model.id, result.error || 'Selection rejected');
-      }
-    } catch (e) {
-      console.error('Model switch error:', e);
-      const reason = e instanceof DeadlineError ? NO_REPLY_MESSAGE
-        : e instanceof Error ? e.message : 'Switch failed';
-      showSwitchError(model.id, reason);
-    }
-  }, [selectedModelId, fetchModels, showSwitchError]);
+  };
+  const groups = groupCatalog((catalog ?? []).map(viewEntry));
+  const liveFor = (e: ModelEntry): CardContext['live'] => (
+    e.selected && engineState?.modelId === e.id
+      && (engineState.status === 'loading' || engineState.status === 'downloading' || engineState.status === 'failed')
+      ? { status: engineState.status, pct: engineState.progress?.pct ?? null }
+      : null);
+  const renderCard = (e: ModelEntry, engineTag: string | null = null) => {
+    const ui = cardUi[e.id] ?? {};
+    return (
+      <ModelCard
+        key={e.id}
+        entry={e}
+        ctx={{ installing: ui.installing, pending: ui.pending ?? null, live: liveFor(e) }}
+        note={ui.note ?? null}
+        info={ui.info ?? null}
+        error={ui.error ?? null}
+        confirm={ui.confirm ?? null}
+        onAction={handleAction}
+        onConfirm={handleConfirm}
+        onDismiss={handleDismiss}
+        engineTag={engineTag}
+      />
+    );
+  };
+  const groupTitle = (text: string) => (
+    <div className="text-[8px] font-semibold text-muted-foreground uppercase tracking-wider mt-1 mb-0.5 px-1">{text}</div>
+  );
+  const emptyNote = (text: string) => <div className="text-[8px] text-muted-foreground px-2">{text}</div>;
 
   return (
     <div className="border-t border-border px-3 py-2 bg-muted/20 max-h-[400px] overflow-y-auto">
@@ -667,29 +551,18 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
             Engine & Model
           </label>
 
-          {/* Hosted */}
-          <div className="text-[8px] font-semibold text-muted-foreground uppercase tracking-wider mt-1 mb-0.5 px-1">
-            Hosted — Fastest
-          </div>
-          {/* Column headers */}
-          <div className="flex items-center px-2 py-0.5 text-[8px] text-muted-foreground uppercase tracking-wider">
-            <span className="flex-1">Model</span>
-            <span className="w-[44px] text-right">Quality</span>
-            <span className="w-[44px] text-right">Speed</span>
-            <span className="w-[52px] text-right">Rating</span>
-          </div>
+          {catalog === null && !catalogError && emptyNote('Loading models...')}
+          {catalogError && <p className="text-[9px] text-red-500 px-1">{catalogError}</p>}
 
-          {hostedModels.map(model => (
-            <ModelCard key={model.id} model={model} onSelect={handleSelectModel} downloadPct={downloadPctFor(model.id)} />
-          ))}
+          {/* CPU */}
+          {groupTitle(GROUP_TITLES.cpu)}
+          {catalog !== null && groups.cpu.length === 0 && emptyNote('No CPU models listed.')}
+          {groups.cpu.map((e) => renderCard(e))}
 
-          {/* Divider */}
           <div className="my-1 border-t border-border" />
 
-          {/* Local */}
-          <div className="text-[8px] font-semibold text-muted-foreground uppercase tracking-wider mb-0.5 px-1">
-            Local — No Internet Required
-          </div>
+          {/* GPU */}
+          {groupTitle(GROUP_TITLES.webgpu)}
           {gpuInfo && (
             <div className="px-2 mb-0.5">
               {gpuInfo.available ? (
@@ -708,16 +581,40 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
               )}
             </div>
           )}
-          {localAllModels.map(model => (
-            <ModelCard
-              key={model.id}
-              model={model.id === failedModelId && model.state !== 'downloading'
-                ? { ...model, state: 'error' as ModelState, error: 'Failed: click to retry' }
-                : model}
-              onSelect={handleSelectModel}
-              downloadPct={downloadPctFor(model.id)}
-            />
-          ))}
+          {catalog !== null && groups.webgpu.length === 0 && emptyNote('No WebGPU models listed.')}
+          {groups.webgpu.map((e) => renderCard(e))}
+
+          <div className="my-1 border-t border-border" />
+
+          {/* Server */}
+          {groupTitle(GROUP_TITLES.server)}
+          {catalog !== null && groups.server.length === 0
+            && emptyNote('Enter a server address above and press Test Connection to list its models.')}
+          {groups.server.map((e) => renderCard(e))}
+          {isLocalMode && (
+            <button
+              onClick={() => setShowEndpointForm((open) => !open)}
+              className="px-2 py-0.5 text-[9px] text-muted-foreground hover:text-foreground"
+            >
+              {showEndpointForm ? 'Hide server address' : 'Set server address'}
+            </button>
+          )}
+
+          {/* Rows this build cannot run: the reason is shown as written, and there is nothing to click. */}
+          {groups.unavailable.length > 0 && (
+            <>
+              <div className="my-1 border-t border-border" />
+              <button
+                onClick={() => setShowUnavailable((open) => !open)}
+                aria-expanded={showUnavailable}
+                className="w-full text-left px-1 text-[8px] font-semibold text-muted-foreground uppercase tracking-wider hover:text-foreground"
+              >
+                {showUnavailable ? '▾' : '▸'} {NOT_AVAILABLE_TITLE} ({groups.unavailable.length})
+              </button>
+              {showUnavailable && groups.unavailable.map((e) =>
+                renderCard(e, e.group === 'cpu' ? 'CPU' : 'WebGPU'))}
+            </>
+          )}
         </div>
 
         {settingSaveError && (
@@ -749,6 +646,8 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
             Volume applies to every sound. Mute silences only the done sound and the countdown warning (the popup still counts down). The start chirp and problem sounds still play at your last volume.
           </p>
         </div>
+
+        <ShortcutsRow />
 
         {/* Microphone readiness */}
         <div>

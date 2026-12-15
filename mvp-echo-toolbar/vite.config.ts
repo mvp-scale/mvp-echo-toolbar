@@ -2,6 +2,8 @@ import { defineConfig, Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import fs from 'fs';
+import { ortAssetsPlugin, ortAlias } from './vite-ort-assets';
+import { ORT_ASSET_DIR } from './app/renderer/app/webgpu/ort-wasm';
 
 // Dev-only plugin: serves model files at /model-files/* from the local sherpa_onnx_models directory
 function serveModelFiles(): Plugin {
@@ -31,8 +33,16 @@ function serveModelFiles(): Plugin {
   };
 }
 
+// ORT's bundle names its wasm through `new URL(..., import.meta.url)`, which vite
+// would emit as a hashed second copy (25 MB). Pin it to the one place the worker's
+// wasmPaths points at, so the build holds a single copy. The ORT chunk is built by
+// the worker pipeline, so this applies to both it and the main build.
+const pinOrtWasm = (asset: { name?: string }) => (asset.name?.endsWith('.wasm')
+  ? `${ORT_ASSET_DIR}/[name][extname]`
+  : 'assets/[name]-[hash][extname]');
+
 export default defineConfig({
-  plugins: [react(), serveModelFiles()],
+  plugins: [react(), serveModelFiles(), ortAssetsPlugin(__dirname)],
   root: './app/renderer',
   base: './',
   build: {
@@ -44,12 +54,16 @@ export default defineConfig({
         popup: path.resolve(__dirname, 'app/renderer/popup.html'),
         welcome: path.resolve(__dirname, 'app/renderer/welcome.html'),
       },
+      output: { assetFileNames: pinOrtWasm },
     },
   },
   resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './app/renderer'),
-    },
+    alias: [
+      { find: '@', replacement: path.resolve(__dirname, './app/renderer') },
+      // One onnxruntime-web, the copy parakeet.js nests, so the wasm files the
+      // build copies (vite-ort-assets.ts) are the same build as the JS.
+      ortAlias(__dirname),
+    ],
   },
   server: {
     port: 5175,
@@ -69,5 +83,6 @@ export default defineConfig({
   },
   worker: {
     format: 'es',
+    rollupOptions: { output: { assetFileNames: pinOrtWasm } },
   },
 });

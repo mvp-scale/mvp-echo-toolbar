@@ -36,6 +36,31 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeAllListeners('global-shortcut-toggle');
   },
 
+  // Live transcribe (app/main/live-ipc.js documents every payload).
+  // Main -> capture window: the live shortcut was pressed. Receipt first, as for dictation.
+  onLiveShortcutToggle: (callback) => {
+    ipcRenderer.removeAllListeners('live-shortcut-toggle');
+    ipcRenderer.on('live-shortcut-toggle', (event, pressId) => {
+      ipcRenderer.invoke('capture:toggle-received', pressId)?.catch?.(() => {});
+      callback(event);
+    });
+    return () => ipcRenderer.removeAllListeners('live-shortcut-toggle');
+  },
+  // Capture -> main: one chunk of 16 kHz float PCM (CPU sidecar or remote models).
+  liveTranscribeChunk: (buf, opts) => ipcRenderer.invoke('live:transcribe-chunk', buf, opts),
+  // Capture -> main: can this model do live chunks over IPC?
+  liveSupport: (modelId) => ipcRenderer.invoke('live:support', modelId),
+  // Capture -> main: session state and text for the popup (never logged).
+  liveUpdate: (update) => ipcRenderer.invoke('live:update', update),
+  // Main -> popup: the same object, forwarded.
+  onLivePartial: (callback) => {
+    ipcRenderer.removeAllListeners('live:partial');
+    ipcRenderer.on('live:partial', (_event, data) => callback(data));
+    return () => ipcRenderer.removeAllListeners('live:partial');
+  },
+  // Popup: is the live key registered?
+  getLiveHotkeyStatus: () => ipcRenderer.invoke('hotkey:get-live-status'),
+
   // Countdown: hidden window sends updates to main, which forwards to popup
   sendCountdownUpdate: (data) => ipcRenderer.invoke('countdown:update', data),
 
@@ -117,18 +142,41 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
 // Cloud configuration IPC (used by popup settings panel)
 contextBridge.exposeInMainWorld('electron', {
+  /**
+   * The model picker (main: app/main/model-ipc.js). Every call answers
+   * `{success, data, error, code}`; the two `on...` methods subscribe to pushes
+   * and return an unsubscribe function.
+   */
+  model: {
+    catalog: () => ipcRenderer.invoke('model:catalog'),
+    install: (modelId, variant, opts) => ipcRenderer.invoke('model:install', modelId, variant, opts),
+    cancel: (modelId, variant) => ipcRenderer.invoke('model:cancel', modelId, variant),
+    remove: (modelId, variant) => ipcRenderer.invoke('model:remove', modelId, variant),
+    verify: (modelId, variant, opts) => ipcRenderer.invoke('model:verify', modelId, variant, opts),
+    onCatalogChanged: (callback) => {
+      const listener = (_event, data) => callback(data);
+      ipcRenderer.on('model:catalog-changed', listener);
+      return () => ipcRenderer.removeListener('model:catalog-changed', listener);
+    },
+    onInstallProgress: (callback) => {
+      const listener = (_event, data) => callback(data);
+      ipcRenderer.on('model:install-progress', listener);
+      return () => ipcRenderer.removeListener('model:install-progress', listener);
+    },
+  },
   ipcRenderer: {
     invoke: (channel, ...args) => {
       const validChannels = [
         'cloud:configure', 'cloud:test-connection', 'cloud:get-config',
-        'engine:list-models', 'engine:switch-model', 'engine:get-state',
+        'engine:switch-model', 'engine:get-state',
         'model:ensure',
+        'model:catalog', 'model:install', 'model:cancel', 'model:remove', 'model:verify',
         'debug:open-devtools', 'debug:renderer-log',
         'webgpu:check-availability', 'webgpu:model-status',
         'webgpu:model-ready', 'webgpu:download-progress',
         'webgpu:model-failed', 'webgpu:model-loaded', 'webgpu:backend',
         'diag:enabled', 'diag:record', 'diag:save-audio',
-        'app-config:get', 'app-config:set', 'hotkey:get-status',
+        'app-config:get', 'app-config:set', 'hotkey:get-status', 'hotkey:get-live-status',
       ];
       if (validChannels.includes(channel)) {
         return ipcRenderer.invoke(channel, ...args);

@@ -38,7 +38,9 @@ const matchAll = (src, re) => [...src.matchAll(re)].map((m) => m[1]);
 
 // ── The three lists ────────────────────────────────────────────────────────
 
-const HANDLER_SOURCES = ['app/main/main-simple.js', 'app/stt/engine-manager.js'];
+const HANDLER_SOURCES = [
+  'app/main/main-simple.js', 'app/main/model-ipc.js', 'app/main/live-ipc.js', 'app/stt/engine-manager.js',
+];
 
 const handlers = new Set(
   HANDLER_SOURCES.flatMap((f) => matchAll(read(f), /ipcMain\.handle\(\s*['"]([^'"]+)['"]/g)),
@@ -119,6 +121,14 @@ describe('IPC contract — no handler without a caller', () => {
     name: part.slice(0, part.indexOf(':')),
     channels: matchAll(part, /ipcRenderer\.invoke\(\s*['"]([^'"]+)['"]/g),
   }));
+  // The picker's calls go through `window.electron.model.<verb>` (preload's `model` block).
+  const modelBlock = preloadSrc.slice(preloadSrc.indexOf('  model: {'), preloadSrc.indexOf('  ipcRenderer: {'));
+  for (const part of modelBlock.split(/^ {4}(?=[A-Za-z]\w*:)/m).slice(1)) {
+    methods.push({
+      name: part.slice(0, part.indexOf(':')),
+      channels: matchAll(part, /ipcRenderer\.invoke\(\s*['"]([^'"]+)['"]/g),
+    });
+  }
   const used = (name) => new RegExp(`\\.\\s*${name}\\b`).test(sources);
 
   test('the methods were parsed', () => {
@@ -167,5 +177,66 @@ describe('the product never tells a user to open a console', () => {
 
     assert.deepStrictEqual(offenders, [],
       `these ask the user to open a console: ${offenders.join(', ')}`);
+  });
+});
+
+describe('IPC contract - the model picker channels', () => {
+  const { CATALOG_CHANGED, INSTALL_PROGRESS } = require('../app/main/model-ipc');
+  const PICKER = ['model:catalog', 'model:install', 'model:cancel', 'model:remove', 'model:verify'];
+
+  test('every picker channel has a handler, an allowlist entry and a renderer caller', () => {
+    const rendererSrc = walk('app/renderer', ['.ts', '.tsx']).map(read).join('\n');
+    for (const c of PICKER) {
+      assert.ok(handlers.has(c), `${c} has no ipcMain.handle`);
+      assert.ok(allowlist.has(c), `${c} is not on the preload allowlist`);
+      // The picker reaches them through window.electron.model.<verb>.
+      assert.match(preloadSrc, new RegExp(`ipcRenderer\\.invoke\\('${c}'`), `${c} is not behind a preload method`);
+    }
+    for (const verb of ['catalog', 'install', 'cancel', 'remove', 'verify']) {
+      assert.match(rendererSrc, new RegExp(`\\.${verb}\\(`), `the renderer never calls model.${verb}`);
+    }
+  });
+
+  test('the pushes main sends are the ones preload listens for', () => {
+    assert.strictEqual(CATALOG_CHANGED, 'model:catalog-changed');
+    assert.strictEqual(INSTALL_PROGRESS, 'model:install-progress');
+    assert.match(preloadSrc, /onCatalogChanged[\s\S]*?ipcRenderer\.on\('model:catalog-changed'/);
+    assert.match(preloadSrc, /onInstallProgress[\s\S]*?ipcRenderer\.on\('model:install-progress'/);
+  });
+});
+
+describe('IPC contract - engine:list-models is gone', () => {
+  // The picker reads `model:catalog`; nothing called this handler any more.
+  test('no handler, no allowlist entry, no renderer caller', () => {
+    assert.ok(!handlers.has('engine:list-models'));
+    assert.ok(!allowlist.has('engine:list-models'));
+    const callers = walk('app/renderer', ['.ts', '.tsx'])
+      .filter((f) => !f.endsWith('ipc-deadlines.ts'))
+      .filter((f) => /engine:list-models/.test(read(f)));
+    assert.deepStrictEqual(callers, []);
+  });
+});
+
+describe('IPC contract - live transcribe', () => {
+  const { CHANNELS } = require('../app/main/live-ipc');
+  const ipcChannels = ['live:transcribe-chunk', 'live:update', 'live:support', 'hotkey:get-live-status'];
+
+  test('every live channel has a handler and a preload method that invokes it', () => {
+    for (const c of ipcChannels) {
+      assert.ok(handlers.has(c), `${c} has no ipcMain.handle`);
+      assert.match(preloadSrc, new RegExp(`ipcRenderer\\.invoke\\('${c}'`), `${c} is not behind a preload method`);
+    }
+  });
+
+  test('hotkey:get-live-status is also on the allowlist, like hotkey:get-status', () => {
+    assert.ok(allowlist.has('hotkey:get-live-status'));
+    assert.ok(allowlist.has('hotkey:get-status'));
+  });
+
+  test('the pushes main sends are the ones preload listens for, and presses are acknowledged', () => {
+    assert.strictEqual(CHANNELS.PARTIAL, 'live:partial');
+    assert.strictEqual(CHANNELS.TOGGLE, 'live-shortcut-toggle');
+    assert.match(preloadSrc, /onLivePartial[\s\S]*?ipcRenderer\.on\('live:partial'/);
+    assert.match(preloadSrc, /onLiveShortcutToggle[\s\S]*?ipcRenderer\.on\('live-shortcut-toggle'[\s\S]*?capture:toggle-received/);
   });
 });

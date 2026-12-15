@@ -2,8 +2,9 @@ import { useState, useEffect, useCallback } from 'react';
 import TranscriptionDisplay from './components/TranscriptionDisplay';
 import SettingsPanel from './components/SettingsPanel';
 import StatusIndicator from './components/StatusIndicator';
+import LiveTranscript, { type LivePartial } from './components/LiveTranscript';
 import type { EngineStateRecord } from './capture-plan';
-import { formatCountdown, hotkeyBanner } from './state-signal';
+import { formatCountdown, hotkeyBanner, liveHotkeyBanner } from './state-signal';
 import { withDeadline } from './deadlines';
 import { CLIPBOARD_DEADLINE_MS } from './ipc-deadlines';
 
@@ -100,6 +101,30 @@ export default function PopupApp() {
     return () => window.removeEventListener('focus', check);
   }, []);
   const banner = hotkeyBanner(hotkeyStatus);
+
+  // The live hotkey has its own status and its own banner; dictation is unaffected.
+  const [liveHotkey, setLiveHotkey] = useState<{ label: string; registered: boolean; reason?: string | null } | null>(null);
+  useEffect(() => {
+    const api = (window as any).electronAPI;
+    const ipc = (window as any).electron?.ipcRenderer;
+    const check = () => {
+      const ask = api?.getLiveHotkeyStatus ? api.getLiveHotkeyStatus() : ipc?.invoke('hotkey:get-live-status');
+      Promise.resolve(ask).then((s: any) => setLiveHotkey(s && typeof s.label === 'string' ? s : null)).catch(() => {});
+    };
+    check();
+    window.addEventListener('focus', check);
+    return () => window.removeEventListener('focus', check);
+  }, []);
+  const liveBanner = liveHotkeyBanner(liveHotkey);
+
+  // A live session's partial text, pushed from main. Shown without taking focus.
+  const [livePartial, setLivePartial] = useState<LivePartial | null>(null);
+  useEffect(() => {
+    const api = (window as any).electronAPI;
+    if (!api?.onLivePartial) return;
+    const unsubscribe = api.onLivePartial((v: LivePartial) => setLivePartial(v?.active ? v : null));
+    return () => { if (typeof unsubscribe === 'function') unsubscribe(); };
+  }, []);
 
   // Load last transcription on mount
   useEffect(() => {
@@ -217,10 +242,18 @@ export default function PopupApp() {
         </div>
       )}
 
+      {liveBanner && (
+        <div role="alert" className="flex-shrink-0 px-3 py-1.5 text-[10px] bg-red-500/10 text-red-500 border-b border-border">
+          {liveBanner}
+        </div>
+      )}
+
       {/* Scrollable content area — countdown replaces transcription when active */}
       <div className="flex-1 overflow-y-auto min-h-0">
         {countdown?.active ? (
           <CountdownDisplay remaining={countdown.remaining} />
+        ) : livePartial?.active ? (
+          <LiveTranscript partial={livePartial} />
         ) : (
           <>
             <TranscriptionDisplay

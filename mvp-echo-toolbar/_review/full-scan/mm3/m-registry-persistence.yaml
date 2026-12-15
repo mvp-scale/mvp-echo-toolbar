@@ -1,0 +1,52 @@
+mak:
+  verb: class
+  goal: Model choice and files persist across relaunch; no model file is deleted or re-downloaded without an explicit user action
+  depth: quick
+  where:
+    - mvp-echo-toolbar/app/main/model-installs.js
+    - mvp-echo-toolbar/app/main/model-installer.js:230-292
+    - mvp-echo-toolbar/app/main/model-installer.js:360-416
+    - mvp-echo-toolbar/app/main/model-ipc.js:400-440
+    - mvp-echo-toolbar/app/stt/model-registry.js
+  ask:
+    concerns:
+      persist:
+        family: correctness
+        pass: yes
+        need: all
+        tags: [persistence, launch]
+        1: Does `mvp-echo-toolbar/app/main/model-installs.js` launchCheck verify files by stat alone?
+        2: Does `mvp-echo-toolbar/app/main/model-installs.js` adoptLegacy write records without moving or deleting any file?
+        3: Does `mvp-echo-toolbar/app/main/model-ipc.js` launchCheck leave the selected model unchanged when it marks damage?
+      safe:
+        family: design-risk
+        pass: no
+        need: all
+        4: Can `mvp-echo-toolbar/app/main/model-installer.js` remove a file that another install record still lists?
+        5: Can `mvp-echo-toolbar/app/main/model-installer.js` delete a completed file when a later file in the same install fails?
+        6: Can `mvp-echo-toolbar/app/main/model-installer.js` remove the selected or bundled model?
+      registry:
+        family: correctness
+        pass: yes
+        need: all
+        7: Does `mvp-echo-toolbar/app/stt/model-registry.js` reject a row with a missing licence or a wrong id prefix?
+        8: Does `mvp-echo-toolbar/app/stt/model-registry.js` keep every row, so a saved id always resolves?
+        9: Does `mvp-echo-toolbar/app/stt/model-registry.js` reject two rows that share a store file name?
+    decisions:
+      severity:
+        pass: [none, low]
+        10:
+          scale: How severe is the worst path to a silent delete or re-download in this code?
+          levels: [none, low, medium, high, critical]
+      scope:
+        pass: [enough]
+        11:
+          choice: Can this be answered from the code shown?
+          options: [enough, partial, missing]
+mdl:
+  why: find
+  area: api
+  stage: review
+  change: feature
+  risk: high
+  problem: Maintainer needs model files and choice to persist with no surprise downloads

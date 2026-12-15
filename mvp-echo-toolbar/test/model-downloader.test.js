@@ -418,3 +418,166 @@ describe('downloadParts — concurrency comes from ranges, not part count', () =
     assert.deepStrictEqual(fs.readFileSync(dest), body);
   });
 });
+
+/**
+ * Per-call AbortSignal and the post-download sha256 check (model install flow).
+ * A cancel is the user's, not the process's: it must stop THIS download, remove
+ * its .part, and leave everything else alone.
+ */
+describe('per-call AbortSignal', () => {
+  const sha256 = (b) => require('crypto').createHash('sha256').update(b).digest('hex');
+
+  /** A GET that never answers until its request signal aborts. */
+  const hangingFetch = (body, onGet) => async (url, init = {}) => {
+    if (init.method === 'HEAD') {
+      return { ok: true, status: 200, headers: new Map([['content-length', String(body.length)]]) };
+    }
+    onGet?.();
+    return new Promise((_, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+    });
+  };
+
+  test('aborting mid-download rejects with the signal reason and removes the .part', async () => {
+    const dir = tmpdir();
+    const body = makeBody(10_000);
+    const dest = path.join(dir, 'f');
+    const controller = new AbortController();
+    const reason = new Error('user cancelled');
+
+    const p = downloadFile('https://example/f', dest, {
+      expectedBytes: body.length, signal: controller.signal,
+      fetchImpl: hangingFetch(body, () => controller.abort(reason)),
+    });
+
+    await assert.rejects(p, (e) => e === reason);
+    assert.strictEqual(fs.existsSync(dest), false);
+    assert.strictEqual(fs.existsSync(`${dest}.part`), false);
+  });
+
+  test('an already-aborted signal does no work at all', async () => {
+    const dir = tmpdir();
+    let requests = 0;
+    const controller = new AbortController();
+    controller.abort(new Error('nope'));
+
+    await assert.rejects(downloadFile('https://example/f', path.join(dir, 'f'), {
+      expectedBytes: 5, signal: controller.signal, fetchImpl: async () => { requests++; return { ok: false }; },
+    }), /nope/);
+    assert.strictEqual(requests, 0);
+    assert.deepStrictEqual(fs.readdirSync(dir), []);
+  });
+
+  test('aborting during the HEAD does not wait out the HEAD deadline', async () => {
+    const dir = tmpdir();
+    const controller = new AbortController();
+    const started = Date.now();
+    const p = downloadFile('https://example/f', path.join(dir, 'f'), {
+      expectedBytes: 5, signal: controller.signal,
+      fetchImpl: () => new Promise(() => {}), // a fetch that ignores its signal
+    });
+    setTimeout(() => controller.abort(new Error('cancel')), 20);
+    await assert.rejects(p, /cancel/);
+    assert.ok(Date.now() - started < 2000);
+  });
+
+  test('downloadParts honours the same signal', async () => {
+    const dir = tmpdir();
+    const controller = new AbortController();
+    const dest = path.join(dir, 'f');
+    const p = downloadParts(['https://example/p0', 'https://example/p1'], dest, {
+      expectedBytes: 100, signal: controller.signal,
+      fetchImpl: hangingFetch(makeBody(50), () => controller.abort(new Error('stop'))),
+    });
+    await assert.rejects(p, /stop/);
+    assert.strictEqual(fs.existsSync(`${dest}.part`), false);
+  });
+
+  test('one download aborted does not abort another with its own signal', async () => {
+    const dir = tmpdir();
+    const body = makeBody(8_000);
+    const a = new AbortController();
+    const first = downloadFile('https://example/a', path.join(dir, 'a'), {
+      expectedBytes: body.length, signal: a.signal, fetchImpl: hangingFetch(body, () => a.abort(new Error('a'))),
+    });
+    const second = downloadFile('https://example/b', path.join(dir, 'b'), {
+      expectedBytes: body.length, signal: new AbortController().signal, fetchImpl: fakeFetch(body),
+    });
+    await assert.rejects(first, /a/);
+    await second;
+    assert.deepStrictEqual(fs.readFileSync(path.join(dir, 'b')), body);
+  });
+
+  test('without a signal nothing changes', async () => {
+    const dir = tmpdir();
+    const body = makeBody(8_000);
+    await downloadFile('https://example/f', path.join(dir, 'f'), { expectedBytes: body.length, fetchImpl: fakeFetch(body) });
+    assert.deepStrictEqual(fs.readFileSync(path.join(dir, 'f')), body);
+  });
+
+  describe('sha256', () => {
+    test('a matching hash lets the file land', async () => {
+      const dir = tmpdir();
+      const body = makeBody(20_000);
+      const dest = path.join(dir, 'f');
+      await downloadFile('https://example/f', dest, {
+        expectedBytes: body.length, sha256: sha256(body).toUpperCase(), fetchImpl: fakeFetch(body),
+      });
+      assert.deepStrictEqual(fs.readFileSync(dest), body);
+    });
+
+    test('a mismatch rejects with SHA_MISMATCH, leaves no file and no .part', async () => {
+      const dir = tmpdir();
+      const body = makeBody(20_000);
+      const dest = path.join(dir, 'f');
+      await assert.rejects(downloadFile('https://example/f', dest, {
+        expectedBytes: body.length, sha256: sha256(Buffer.from('other')), fetchImpl: fakeFetch(body),
+      }), (e) => e.code === 'SHA_MISMATCH' && /sha256 mismatch/.test(e.message));
+      assert.strictEqual(fs.existsSync(dest), false);
+      assert.strictEqual(fs.existsSync(`${dest}.part`), false);
+    });
+
+    test('a mismatch never replaces a file already at the destination', async () => {
+      const dir = tmpdir();
+      const body = makeBody(20_000);
+      const dest = path.join(dir, 'f');
+      fs.writeFileSync(dest, Buffer.from('old but present'));
+      await assert.rejects(downloadFile('https://example/f', dest, {
+        expectedBytes: body.length, sha256: '0'.repeat(64), fetchImpl: fakeFetch(body),
+      }), (e) => e.code === 'SHA_MISMATCH');
+      assert.strictEqual(fs.readFileSync(dest, 'utf8'), 'old but present');
+    });
+
+    test('null or absent sha256 means there is nothing to check', async () => {
+      const dir = tmpdir();
+      const body = makeBody(20_000);
+      await downloadFile('https://example/f', path.join(dir, 'f'), { expectedBytes: body.length, sha256: null, fetchImpl: fakeFetch(body) });
+      assert.ok(fs.existsSync(path.join(dir, 'f')));
+    });
+
+    test('downloadParts checks the joined file', async () => {
+      const dir = tmpdir();
+      const body = makeBody(60_000);
+      const parts = [body.subarray(0, 30_000), body.subarray(30_000)];
+      const dest = path.join(dir, 'e');
+      const opts = { connections: 4, minChunkBytes: 1024, expectedBytes: body.length, fetchImpl: rangedPartFetch(parts) };
+
+      await assert.rejects(downloadParts(['https://example/p0', 'https://example/p1'], dest, { ...opts, sha256: '1'.repeat(64) }),
+        (e) => e.code === 'SHA_MISMATCH');
+      assert.strictEqual(fs.existsSync(dest), false);
+
+      await downloadParts(['https://example/p0', 'https://example/p1'], dest, { ...opts, sha256: sha256(body) });
+      assert.deepStrictEqual(fs.readFileSync(dest), body);
+    });
+
+    test('a cached file of the right size is not re-hashed or re-fetched', async () => {
+      const dir = tmpdir();
+      const dest = path.join(dir, 'f');
+      fs.writeFileSync(dest, Buffer.alloc(10));
+      const res = await downloadFile('https://example/f', dest, {
+        expectedBytes: 10, sha256: 'f'.repeat(64), fetchImpl: async () => { throw new Error('network'); },
+      });
+      assert.strictEqual(res.fromCache, true);
+    });
+  });
+});
