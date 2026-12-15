@@ -150,14 +150,20 @@ describe('model:catalog', () => {
 
   test('remote: the server list is appended, a saved remote choice stays visible when the server is silent', async () => {
     const live = harness({ selected: { engine: 'remote', modelId: 'srv-a' }, remote: [{ id: 'srv-a', label: 'A' }, { id: 'srv-b' }] });
+    await live.call('model:catalog');
+    await live.m.refreshRemote();   // the list arrives in the background
     const { data } = await live.call('model:catalog');
     assert.deepStrictEqual(data.groups.remote.map((e) => [e.id, e.selected, e.actions]), [['srv-a', true, []], ['srv-b', false, ['use']]]);
     const silent = harness({ selected: { engine: 'remote', modelId: 'srv-a' }, remote: [] });
+    await silent.call('model:catalog');
+    await silent.m.refreshRemote();
     const r = (await silent.call('model:catalog')).data.groups.remote;
     assert.strictEqual(r[0].id, 'srv-a');
     assert.strictEqual(r[0].reachable, false);
     const broken = harness({ remote: [] });
     broken.engine.remoteAdapter.listModels = async () => { throw new Error('down'); };
+    await broken.call('model:catalog');
+    await broken.m.refreshRemote();
     assert.deepStrictEqual((await broken.call('model:catalog')).data.groups.remote, []);
   });
 
@@ -720,11 +726,15 @@ describe('persistence: a relaunch with the files on disk and a saved choice make
     assert.strictEqual(r.engine.state.engine, 'remote');
     assert.strictEqual(r.engine.state.modelId, 'some-server-model');
     assert.strictEqual(r.m.launchCheck().checked, false);
+    await r.m.catalog();
+    await r.m.refreshRemote();
     const cat = await r.m.catalog();
     const sel = cat.groups.remote.find((e) => e.id === 'some-server-model');
     assert.ok(sel && sel.selected && sel.reachable === false);
     assert.strictEqual(r.fetches.length + r.downloads.length, 0);
     const live = await relaunch({ root, remote: [{ id: 'some-server-model', label: 'S' }, { id: 'another' }] });
+    await live.m.catalog();
+    await live.m.refreshRemote();
     assert.deepStrictEqual((await live.m.catalog()).groups.remote.map((e) => e.id), ['some-server-model', 'another']);
   });
 });
@@ -981,5 +991,77 @@ describe('picker v2: one detail log line per select, install and remove', () => 
     assert.match(lines[0], /^Model select: id=webgpu-fx variant=fp16 source=mirror/);
     assert.strictEqual(lines[1], 'Model select: id=some-server-model (server model)');
     assert.ok(!h.logs.join('\n').includes(h.root));
+  });
+});
+
+
+// ── The server list never blocks the picker ──
+
+describe('model:catalog with a server that never answers', () => {
+  const never = () => new Promise(() => {});
+  function slowHarness(extra = {}) {
+    const h = harness({ selected: { engine: 'remote', modelId: 'srv-a' }, ...extra });
+    h.engine.remoteAdapter.endpointUrl = 'http://127.0.0.1:9';
+    h.engine.remoteAdapter.listModels = never;
+    return h;
+  }
+  const rebuild = (h, ms) => {
+    const m = createModelIpc({
+      root: h.root, registry: createRegistry(FIXTURE), engine: h.engine, remoteRefreshMs: ms,
+      fetchImpl: () => { throw new Error('no network'); }, broadcast: (c, p) => h.pushes.push([c, p]),
+      startServer: async () => ({ port: 1 }), urlFor: (n) => n,
+    });
+    const handlers = new Map();
+    m.register({ handle: (c, fn) => handlers.set(c, fn) });
+    return { m, call: (c, ...a) => handlers.get(c)({}, ...a) };
+  };
+
+  test('answers at once with every local row, the saved server choice and a checking state', async () => {
+    const h = slowHarness();
+    const t0 = Date.now();
+    const { data } = await h.call('model:catalog');
+    assert.ok(Date.now() - t0 < 500, `took ${Date.now() - t0} ms`);
+    assert.strictEqual(data.groups.local.length + data.groups.webgpu.length, 6 - 0, 'every CPU and GPU row is there');
+    assert.strictEqual(data.remote.state, 'checking');
+    assert.deepStrictEqual(data.groups.remote.map((e) => [e.id, e.selected, e.reachable]), [['srv-a', true, true]]);
+  });
+
+  test('gives up after the short deadline, says unreachable, and pushes model:catalog-changed once', async () => {
+    const h = slowHarness();
+    const r = rebuild(h, 30);
+    await r.call('model:catalog');
+    await new Promise((res) => setTimeout(res, 120));
+    const changed = h.pushes.filter(([c, p]) => c === CATALOG_CHANGED && p.state === 'remote');
+    assert.strictEqual(changed.length, 1);
+    const { data } = await r.call('model:catalog');
+    assert.strictEqual(data.remote.state, 'unreachable');
+    assert.strictEqual(data.groups.remote[0].reachable, false);
+    assert.strictEqual(data.groups.local.length + data.groups.webgpu.length, 6);
+    await r.call('model:catalog');
+    assert.strictEqual(h.pushes.filter(([c, p]) => c === CATALOG_CHANGED && p.state === 'remote').length, 1, 'an unchanged answer pushes nothing (no refetch loop)');
+  });
+
+  test('the last successful list stays in the picker while a later refresh hangs; a late answer still updates it', async () => {
+    const h = harness({ selected: { engine: 'local', modelId: 'local-bundled-fx' }, remote: [{ id: 'srv-a', label: 'A' }] });
+    h.engine.remoteAdapter.endpointUrl = 'http://127.0.0.1:9';
+    const m = createModelIpc({
+      root: h.root, registry: createRegistry(FIXTURE), engine: h.engine, remoteRefreshMs: 30, remoteStaleMs: 0,
+      fetchImpl: () => { throw new Error('no network'); }, broadcast: () => {}, startServer: async () => ({ port: 1 }), urlFor: (n) => n,
+    });
+    await m.catalog();
+    await m.refreshRemote();
+    assert.deepStrictEqual((await m.catalog()).groups.remote.map((e) => e.id), ['srv-a']);
+    h.engine.remoteAdapter.listModels = () => new Promise((res) => setTimeout(() => res([{ id: 'srv-b' }]), 100));
+    await new Promise((res) => setTimeout(res, 5));
+    const t0 = Date.now();
+    const during = await m.catalog();                 // stale -> starts a refresh, does not wait for it
+    assert.ok(Date.now() - t0 < 50);
+    assert.deepStrictEqual(during.groups.remote.map((e) => e.id), ['srv-a'], 'the cached list is served');
+    await new Promise((res) => setTimeout(res, 60));
+    assert.strictEqual((await m.catalog()).remote.state, 'unreachable', 'gave up after the short deadline');
+    await new Promise((res) => setTimeout(res, 120));
+    const late = await m.catalog();
+    assert.strictEqual(late.remote.state, 'ready');
+    assert.deepStrictEqual(late.groups.remote.map((e) => e.id), ['srv-b']);
   });
 });

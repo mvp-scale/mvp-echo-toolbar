@@ -201,3 +201,35 @@ describe('statusLabel — a download is not a load', () => {
     assert.doesNotMatch(statusLabel(warm).label, /\d/);
   });
 });
+
+// ── The footer names the model by its compact catalog name, never its id ──
+
+const { footerLine, modelNameFor } = await import('../app/renderer/app/engine-status-label.ts');
+const CATALOG = [{ id: 'local-fast', short: 'Parakeet 110m', label: 'Parakeet TDT 110m (CPU)' }, { id: 'no-short', short: null, label: 'Long Label' }];
+
+describe('footer line', () => {
+  test('Ready · <compact name> · CPU, with no raw id anywhere', () => {
+    const state = rec({ engine: 'local', modelId: 'local-fast', status: 'ready' });
+    const line = footerLine(statusLabel(state, modelNameFor(state, CATALOG)));
+    assert.strictEqual(line, 'Ready · Parakeet 110m · CPU');
+    assert.doesNotMatch(line, /local-fast/);
+  });
+
+  test('a GPU model and a server model read the same way (Server = the engine)', () => {
+    const gpu = rec({ engine: 'webgpu', modelId: 'no-short' });
+    assert.strictEqual(footerLine(statusLabel(gpu, modelNameFor(gpu, CATALOG))), 'Ready · Long Label · GPU');
+    const srv = rec({ engine: 'remote', modelId: 'whisper-large' });
+    assert.strictEqual(footerLine(statusLabel(srv, modelNameFor(srv, CATALOG))), 'Ready · whisper-large · Server');
+  });
+
+  test('before the catalog has answered a local id is left out, not shown raw', () => {
+    const state = rec({ engine: 'local', modelId: 'local-fast' });
+    assert.strictEqual(modelNameFor(state, []), null);
+    assert.strictEqual(footerLine(statusLabel(state, null)), 'Ready · CPU');
+  });
+
+  test('an unhealthy engine keeps its own sentence', () => {
+    const state = rec({ engine: 'local', status: 'failed' });
+    assert.doesNotMatch(footerLine(statusLabel(state, 'Parakeet 110m')), /Parakeet 110m ·/);
+  });
+});

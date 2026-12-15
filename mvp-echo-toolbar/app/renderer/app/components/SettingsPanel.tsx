@@ -81,6 +81,7 @@ export default function SettingsPanel(_props: { engineState?: EngineStateRecord 
   /** Newest catalog request wins; an older answer arriving late is dropped. */
   const catalogSeqRef = useRef(0);
   const catalogRef = useRef<ModelEntry[]>([]);
+  const [serverState, setServerState] = useState<string | null>(null);
   /** The newest selection, for handlers that must not go stale between renders. */
   const selectionRef = useRef<Selection | null>(null);
   /** Models seen downloading in this window: their `ready` is logged as "installed". */
@@ -125,6 +126,9 @@ export default function SettingsPanel(_props: { engineState?: EngineStateRecord 
     if (!aliveRef.current || seq !== catalogSeqRef.current) return;
     if (!reply.success) { setCatalogError(reply.error || 'Could not list the models'); return; }
     const entries = normalizeCatalog(reply.data);
+    // Main answers at once from its cache; the server's own state rides along.
+    const remoteState = (reply.data as { remote?: { state?: unknown } } | null)?.remote?.state;
+    setServerState(typeof remoteState === 'string' ? remoteState : null);
     catalogRef.current = entries;
     setCatalog(entries);
     setCatalogError(null);
@@ -441,6 +445,7 @@ export default function SettingsPanel(_props: { engineState?: EngineStateRecord 
         >
           <span className="w-3 h-3 rounded-full shrink-0 border border-muted-foreground/50" />
           <span className="flex-1 min-w-0 truncate text-[12px] text-foreground">Server URL…</span>
+          {serverState === 'checking' && <span className="shrink-0 text-[10px] text-muted-foreground">checking…</span>}
         </div>
       </div>
 

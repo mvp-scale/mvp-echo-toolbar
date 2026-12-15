@@ -81,6 +81,20 @@ describe('PopupApp — hotkey banner', () => {
   });
 });
 
+describe('PopupApp — footer', () => {
+  test('names the model in use by its compact catalog name and its engine, never the raw id', async (t) => {
+    clock(t);
+    const state = { rev: 1, engine: 'local', modelId: 'local-fixture', status: 'ready', reason: null, gpu: 'indeterminate' };
+    const { ui } = await render(PopupApp, {
+      ipc: { 'engine:get-state': () => state },
+      handlers: {},
+    });
+    const footer = () => ui.text();
+    assert.match(footer(), /Ready · CPU English · CPU/);
+    assert.doesNotMatch(footer(), /local-fixture/);
+  });
+});
+
 describe('PopupApp — countdown and copy', () => {
   test('a countdown over a minute shows minutes', async (t) => {
     clock(t);

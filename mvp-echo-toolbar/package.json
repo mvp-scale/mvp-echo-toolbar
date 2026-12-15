@@ -1,6 +1,6 @@
 {
   "name": "mvp-echo-toolbar",
-  "version": "3.2.1",
+  "version": "3.2.2",
   "description": "MVP-Echo Toolbar - System Tray Voice-to-Text Transcription",
   "main": "app/main/main-simple.js",
   "scripts": {
@@ -14,6 +14,8 @@
     "mirror-model": "node scripts/mirror-model.mjs",
     "gen-notice": "node scripts/gen-notice.mjs",
     "eval-models": "node scripts/eval-models.mjs",
+    "app-check": "node scripts/app-check.mjs",
+    "wine-check": "node scripts/wine-check.mjs",
     "typecheck": "tsc --noEmit",
     "gate": "npm run typecheck && npm test && npm run build",
     "test": "node --import ./testkit/register-ts.mjs --test \"test/*.test.js\" \"test/*.test.mjs\""

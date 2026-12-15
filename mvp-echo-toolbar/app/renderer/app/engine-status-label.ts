@@ -20,12 +20,36 @@ export interface StatusLabel {
   tone: StatusTone;
   /** Which engine is actually in use, when there is one. */
   detail: string | null;
+  /** The compact model name ('Parakeet 110m'), when the caller knew it. Never a raw id. */
+  modelName?: string | null;
+}
+
+/** The popup footer's one line: `Ready · Parakeet 110m · CPU` (name and engine only while healthy). */
+export function footerLine(s: StatusLabel): string {
+  if (s.tone !== 'ok') return s.label;
+  return [s.label, s.modelName, s.detail].filter(Boolean).join(' · ');
+}
+
+/**
+ * The compact name of the model in use: the catalog's `short` (else its label).
+ * A server model is named by the server, so its id is already the name. A local
+ * or GPU id with no catalog entry yet is never shown raw: the name is omitted.
+ */
+export function modelNameFor(
+  state: { engine: string; modelId: string } | null,
+  entries: ReadonlyArray<{ id: string; short?: string | null; label?: string | null }> | null | undefined,
+): string | null {
+  if (!state || !state.modelId) return null;
+  const hit = (entries ?? []).find((e) => e.id === state.modelId);
+  const named = hit ? (hit.short || hit.label || null) : null;
+  if (named) return named;
+  return state.engine === 'remote' ? state.modelId : null;
 }
 
 const ENGINE_NAMES: Record<string, string> = {
   webgpu: 'GPU',
   local: 'CPU',
-  remote: 'Hosted',
+  remote: 'Server',
 };
 
 /** The outcome of one Test Connection, as main reports it. */
@@ -77,16 +101,16 @@ export function endpointStatusLabel(
   return { label: probe.error || 'Unreachable', tone: 'error', detail: null };
 }
 
-export function statusLabel(state: EngineStateRecord | null): StatusLabel {
+export function statusLabel(state: EngineStateRecord | null, modelName: string | null = null): StatusLabel {
   // No record yet is genuinely unknown. Rendering it as Ready is the specific
   // dishonesty this function exists to remove.
-  if (!state) return { label: 'Connecting…', tone: 'idle', detail: null };
+  if (!state) return { label: 'Connecting…', tone: 'idle', detail: null, modelName: null };
 
   const engineName = ENGINE_NAMES[state.engine] ?? state.engine;
 
   switch (state.status) {
     case 'ready':
-      return { label: 'Ready', tone: 'ok', detail: engineName };
+      return { label: 'Ready', tone: 'ok', detail: engineName, modelName };
     case 'downloading': {
       // Deliberately distinct from 'loading'. Warming a cached model takes ~20s
       // and moves no bytes; fetching the encoder takes ~90s and moves 1.2GB.
@@ -99,13 +123,14 @@ export function statusLabel(state: EngineStateRecord | null): StatusLabel {
           : `Downloading ${engineName} model…`,
         tone: 'busy',
         detail: engineName,
+        modelName,
       };
     }
     case 'loading':
       // No number here, ever. There are no bytes in flight to report, so any
       // percentage would be invented — which is the dishonesty this whole
       // module exists to remove.
-      return { label: `Loading ${engineName} model…`, tone: 'busy', detail: engineName };
+      return { label: `Loading ${engineName} model…`, tone: 'busy', detail: engineName, modelName };
     case 'failed': {
       const what = state.failure?.kind === 'transport'
         ? `Could not get ${engineName} model`
@@ -113,17 +138,17 @@ export function statusLabel(state: EngineStateRecord | null): StatusLabel {
       // With the re-grant off a press stops working once the retries are used
       // up, and this window cannot count them. Selecting again always retries.
       const how = switchOn('hotkeyRegrant') ? 'press the hotkey' : `select ${engineName} again in Settings`;
-      return { label: `${what} — ${how} to retry`, tone: 'error', detail: engineName };
+      return { label: `${what} — ${how} to retry`, tone: 'error', detail: engineName, modelName };
     }
     case 'unusable':
       // Prefer the record's own reason — it is written by whatever made the
       // demotion and is more specific than anything invented here.
-      return { label: state.reason || `${engineName} unavailable`, tone: 'error', detail: engineName };
+      return { label: state.reason || `${engineName} unavailable`, tone: 'error', detail: engineName, modelName };
     default:
       // Only the GPU engine has anything to load. A CPU or server record stays
       // 'unknown' for good, and used to read "Starting up…" for good.
       return state.engine === 'webgpu'
-        ? { label: 'Starting up…', tone: 'idle', detail: engineName }
-        : { label: 'Ready', tone: 'ok', detail: engineName };
+        ? { label: 'Starting up…', tone: 'idle', detail: engineName, modelName }
+        : { label: 'Ready', tone: 'ok', detail: engineName, modelName };
   }
 }

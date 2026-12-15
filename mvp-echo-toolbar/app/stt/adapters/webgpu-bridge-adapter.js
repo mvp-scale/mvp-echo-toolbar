@@ -328,6 +328,18 @@ class WebGpuBridgeAdapter {
   }
 
   /**
+   * The answer to `webgpu:check-availability`: the cached probe result, probing
+   * only when there is none yet (or `refresh` asks for a fresh one). Opening the
+   * Settings panel asks this every time; it must not re-probe the GPU each time.
+   * @param {{refresh?: boolean}} [opts]
+   * @returns {Promise<Object>}
+   */
+  async checkAvailability({ refresh = false } = {}) {
+    if (refresh) return this.refreshGpuCapability();
+    return this._gpuCapability || this._probeGpu();
+  }
+
+  /**
    * Force a fresh GPU probe (clears cache).
    * @returns {Promise<Object>}
    */

@@ -110,6 +110,10 @@ function createModelIpc(deps) {
     installsMod = modelInstalls,
     /** (modelId) => true while the user's own selection of this model is loading it: `ensure` may then fetch a variant it was never asked to install. */
     mayInstall: mayInstallDep = () => false,
+    /** How long a background server-list refresh may take before the picker is told 'unreachable'. */
+    remoteRefreshMs = 3000,
+    /** A server answer older than this is asked for again on the next catalog request. */
+    remoteStaleMs = 30_000,
   } = deps;
   let mayInstall = mayInstallDep;
   if (!root) throw new Error('createModelIpc: root is required');
@@ -357,12 +361,63 @@ function createModelIpc(deps) {
     }
   }
 
-  async function remoteEntries(selected) {
-    let list = [];
-    try {
-      const fn = engine.remoteAdapter && engine.remoteAdapter.listModels;
-      if (typeof fn === 'function') list = (await fn.call(engine.remoteAdapter)) || [];
-    } catch (_e) { list = []; }
+  // ── The server list: a cache, refreshed in the background ──
+  //
+  // `listModels()` is a network call with a 15 s deadline. The picker must never
+  // wait for it: catalog() answers at once from the last list that arrived, and
+  // a refresh runs behind it, pushing CATALOG_CHANGED when the answer differs.
+
+  /** What the picker last knew about the server: `list` is the last SUCCESSFUL answer. */
+  const remote = { key: null, list: null, status: 'checking', at: 0, refreshing: null };
+  const remoteConfigured = () => Boolean(engine.remoteAdapter && engine.remoteAdapter.endpointUrl);
+  const remoteKey = () => `${(engine.remoteAdapter && engine.remoteAdapter.endpointUrl) || ''}`;
+  const remoteSignature = () => JSON.stringify([remote.status, (remote.list || []).map((m) => m && m.id)]);
+
+  /** Settle the cache with one answer (a late success from a slow server counts too). */
+  function applyRemote(key, result) {
+    if (key !== remote.key) return;   // the endpoint changed while we waited
+    const before = remoteSignature();
+    if (result.ok && result.list.length) { remote.list = result.list; remote.status = 'ready'; }
+    else remote.status = remoteConfigured() ? 'unreachable' : 'none';
+    if (remoteSignature() !== before) push(CATALOG_CHANGED, { modelId: null, variant: null, state: 'remote' });
+  }
+
+  /**
+   * Ask the server for its models without blocking anyone: gives up on the
+   * answer after `remoteRefreshMs` (the adapter's own call may run on and, if it
+   * succeeds late, still updates the cache). One call at a time.
+   */
+  function refreshRemote() {
+    if (remote.refreshing) return remote.refreshing;
+    const adapter = engine.remoteAdapter;
+    if (!adapter || typeof adapter.listModels !== 'function') return Promise.resolve();
+    const key = remoteKey();
+    if (key !== remote.key) { remote.key = key; remote.list = null; remote.status = key ? 'checking' : 'none'; }
+    remote.at = Date.now();
+    const raw = Promise.resolve()
+      .then(() => adapter.listModels())
+      .then((list) => ({ ok: true, list: Array.isArray(list) ? list : [] }), () => ({ ok: false, list: [] }));
+    let timer;
+    const gaveUp = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ ok: false, list: [], late: true }), remoteRefreshMs);
+      if (timer.unref) timer.unref();
+    });
+    const settled = raw.then((r) => { clearTimeout(timer); applyRemote(key, r); });
+    const first = Promise.race([raw, gaveUp]).then((r) => { if (r.late) applyRemote(key, r); });
+    const guard = settled.then(() => { if (remote.refreshing === guard) remote.refreshing = null; });
+    remote.refreshing = guard;
+    return first;
+  }
+
+  /** Called by catalog(): start a refresh when there is none yet, the endpoint changed, or the answer is stale. */
+  function maybeRefreshRemote() {
+    if (remote.refreshing) return;
+    if (remoteKey() !== remote.key || !remote.at || Date.now() - remote.at > remoteStaleMs) void refreshRemote();
+  }
+
+  function remoteEntries(selected) {
+    const list = (remote.list || []).slice();
+    const reachable = remote.status !== 'unreachable';
     const seen = new Set();
     const out = [];
     for (const m of list) {
@@ -372,7 +427,7 @@ function createModelIpc(deps) {
       out.push({
         id: m.id, group: 'remote', label: m.label || m.id, short: m.label || m.id, publisher: null, languages: null,
         status: 'ready', statusReason: null, experimental: false, bundled: false, selected: isSelected,
-        state: 'available', reachable: true, actions: isSelected ? [] : ['use'],
+        state: 'available', reachable, actions: isSelected ? [] : ['use'],
       });
     }
     // A saved remote choice stays visible even when the server is not answering.
@@ -380,7 +435,7 @@ function createModelIpc(deps) {
       out.unshift({
         id: selected.modelId, group: 'remote', label: selected.modelId, short: selected.modelId, publisher: null, languages: null,
         status: 'ready', statusReason: null, experimental: false, bundled: false, selected: true,
-        state: 'available', reachable: false, actions: [],
+        state: 'available', reachable: remote.status === 'checking', actions: [],
       });
     }
     return out;
@@ -396,7 +451,8 @@ function createModelIpc(deps) {
     for (const row of rows) {
       if (groups[row.engine]) groups[row.engine].push(entryFor(row, recs, selected));
     }
-    groups.remote = await remoteEntries(selected);
+    maybeRefreshRemote();
+    groups.remote = remoteEntries(selected);
 
     // The most recently used installed model of each engine, for the picker's highlight.
     const lastUsed = { local: null, webgpu: null };
@@ -411,7 +467,8 @@ function createModelIpc(deps) {
     // The selection controller's job for each row (the picker's fallback when it missed a push).
     const jobs = selection ? selection.jobs() : {};
     for (const m of models) m.job = jobs[m.id] || null;
-    return { models, groups, selected, installer: installer.snapshot(), lastUsed, selection: selection ? selection.snapshot() : null };
+    return {
+      models, groups, selected, remote: { state: remote.status }, installer: installer.snapshot(), lastUsed, selection: selection ? selection.snapshot() : null };
   }
 
   // ── What the selection controller asks ──
@@ -883,7 +940,7 @@ function createModelIpc(deps) {
   }
 
   return {
-    register, catalog, install, cancel, remove,
+    register, catalog, refreshRemote, install, cancel, remove,
     adopt, launchCheck, touchLoaded, watchLocalUse, watchSelection, detailLine, modelLoaded, ensure, prefetch,
     installer, marks,
     installPlan, verifyFiles,

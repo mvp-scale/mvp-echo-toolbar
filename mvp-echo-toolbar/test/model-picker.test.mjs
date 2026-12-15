@@ -727,6 +727,8 @@ describe('picker: reads what main really sends', () => {
       },
       fetchImpl: () => { throw new Error('no network in this test'); },
     });
+    await api.catalog();
+    await api.refreshRemote();   // the server list arrives in the background
     const reply = await api.catalog();
     const bridge = fakeModelBridge([]);
     bridge.catalog = async () => ({ success: true, data: JSON.parse(JSON.stringify(reply)) });

@@ -1,0 +1,53 @@
+mak:
+  verb: class
+  goal: The model IPC validates inputs, rejects unknown ids, and never removes a selected or bundled model
+  depth: quick
+  where:
+    - mvp-echo-toolbar/app/main/model-ipc.js:170-200
+    - mvp-echo-toolbar/app/main/model-ipc.js:230-255
+    - mvp-echo-toolbar/app/main/model-ipc.js:860-897
+    - mvp-echo-toolbar/app/preload/preload.js:148-166
+  ask:
+    concerns:
+      input:
+        family: input
+        pass: yes
+        need: all
+        tags: [ipc, validation]
+        1: Does `mvp-echo-toolbar/app/main/model-ipc.js` reject a non-string modelId before lookup?
+        2: Does `mvp-echo-toolbar/app/main/model-ipc.js` refuse an unknown modelId with UNKNOWN_MODEL?
+        3: Does `mvp-echo-toolbar/app/preload/preload.js` pass the model bridge arguments through unchanged to ipcRenderer?
+      remove:
+        family: correctness
+        pass: yes
+        need: all
+        tags: [remove, selected, bundled]
+        4: Does `mvp-echo-toolbar/app/main/model-ipc.js` withhold the remove action from the selected row?
+        5: Does `mvp-echo-toolbar/app/main/model-ipc.js` withhold the redownload action on the selected model?
+        6: Does `mvp-echo-toolbar/app/main/model-ipc.js` leave bundled rows without a remove action?
+      catalog:
+        family: availability
+        pass: yes
+        need: all
+        tags: [catalog, network, hashing]
+        7: Does `mvp-echo-toolbar/app/main/model-ipc.js` build the catalog without a network fetch for local rows?
+        8: Does `mvp-echo-toolbar/app/main/model-ipc.js` build the catalog without hashing model files?
+        9: Does `mvp-echo-toolbar/app/main/model-ipc.js` answer model:catalog with a structured error instead of throwing?
+    decisions:
+      severity:
+        pass: [none, low]
+        10:
+          scale: How severe is the worst path to a deleted working model or an accepted bad id in this code?
+          levels: [none, low, medium, high, critical]
+      scope:
+        pass: [enough]
+        11:
+          choice: Can this be answered from the code shown?
+          options: [enough, partial, missing]
+mdl:
+  why: validate
+  area: api
+  stage: review
+  change: feature
+  risk: high
+  problem: Confirm model IPC validates input and protects selected and bundled models

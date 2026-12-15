@@ -8,7 +8,7 @@
  * they can be tested without a DOM.
  */
 
-import { statusLabel } from '../engine-status-label';
+import { statusLabel, footerLine } from '../engine-status-label';
 import type { EngineStateRecord } from '../capture-plan';
 
 const TONE_STYLES: Record<string, { dot: string; text: string }> = {
@@ -18,17 +18,16 @@ const TONE_STYLES: Record<string, { dot: string; text: string }> = {
   idle: { dot: 'bg-muted-foreground/40', text: 'text-muted-foreground' },
 };
 
-export default function StatusIndicator({ engineState }: { engineState?: EngineStateRecord | null }) {
-  const { label, tone, detail } = statusLabel(engineState ?? null);
+export default function StatusIndicator({ engineState, modelName = null }: { engineState?: EngineStateRecord | null; modelName?: string | null }) {
+  const status = statusLabel(engineState ?? null, modelName);
+  const { tone } = status;
+  const line = footerLine(status);
   const style = TONE_STYLES[tone] ?? TONE_STYLES.idle;
 
   return (
     <div className="flex items-center gap-1 min-w-0">
       <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${style.dot}`} />
-      <span className={`font-medium truncate ${style.text}`} title={label}>{label}</span>
-      {detail && tone === 'ok' && (
-        <span className="text-[9px] text-muted-foreground shrink-0">{detail}</span>
-      )}
+      <span className={`font-medium truncate ${style.text}`} title={line}>{line}</span>
     </div>
   );
 }

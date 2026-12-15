@@ -1105,8 +1105,9 @@ class EngineManager {
 
     // ── WebGPU adapter operations ──
 
-    ipcMain.handle('webgpu:check-availability', async () => {
-      return this.webgpuAdapter.refreshGpuCapability();
+    // The cached probe answers; only `{refresh: true}` (an explicit Retry) re-probes.
+    ipcMain.handle('webgpu:check-availability', async (_event, opts) => {
+      return this.webgpuAdapter.checkAvailability({ refresh: Boolean(opts && opts.refresh) });
     });
 
     // Notify main that parakeet.js model is loaded in renderer

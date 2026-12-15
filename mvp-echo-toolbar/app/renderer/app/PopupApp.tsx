@@ -4,6 +4,9 @@ import SettingsPanel from './components/SettingsPanel';
 import StatusIndicator from './components/StatusIndicator';
 import LiveTranscript, { type LivePartial } from './components/LiveTranscript';
 import type { EngineStateRecord } from './capture-plan';
+import { modelNameFor } from './engine-status-label';
+import { getModelBridge, callModel } from './model-api';
+import { normalizeCatalog, displayName } from './model-catalog-view';
 import { formatCountdown, hotkeyBanner, liveHotkeyBanner } from './state-signal';
 import { withDeadline } from './deadlines';
 import { CLIPBOARD_DEADLINE_MS } from './ipc-deadlines';
@@ -87,6 +90,23 @@ export default function PopupApp() {
     ipc.invoke('engine:get-state').then(setEngineState).catch(() => {});
     return () => ipc.removeListener?.('engine:state', onState);
   }, []);
+
+  // The footer names the model in use by its compact catalog name, never its id.
+  const [modelNames, setModelNames] = useState<Array<{ id: string; short: string | null }>>([]);
+  useEffect(() => {
+    const bridge = getModelBridge();
+    if (!bridge) return;
+    let alive = true;
+    const load = async () => {
+      const reply = await callModel(() => bridge.catalog());
+      if (!alive || !reply.success) return;
+      setModelNames(normalizeCatalog(reply.data).map((e) => ({ id: e.id, short: displayName(e) })));
+    };
+    void load();
+    const off = bridge.onCatalogChanged?.(() => { void load(); });
+    return () => { alive = false; if (typeof off === 'function') off(); };
+  }, [engineState?.modelId]);
+  const modelName = modelNameFor(engineState, modelNames);
 
   // A hotkey that is not registered is said where the user looks (UX-05). Asked
   // again whenever the popup comes forward: main re-registers on resume, unlock
@@ -206,8 +226,6 @@ export default function PopupApp() {
     }
   }, []);
 
-  const modelDisplay = transcription.model?.split('/').pop() || '';
-
   const handleDebug = useCallback(() => {
     (window as any).electron?.ipcRenderer?.invoke('debug:open-devtools').catch(() => {});
   }, []);
@@ -271,8 +289,7 @@ export default function PopupApp() {
       {/* Status bar — always pinned to bottom */}
       <div className="flex-shrink-0 flex items-center justify-between px-3 py-1.5 border-t border-border bg-muted/30 text-[10px]">
         <div className="flex items-center gap-2">
-          <StatusIndicator engineState={engineState} />
-          {modelDisplay && <span className="text-muted-foreground">{modelDisplay}</span>}
+          <StatusIndicator engineState={engineState} modelName={modelName} />
         </div>
         <div className="flex items-center gap-1">
           <button
