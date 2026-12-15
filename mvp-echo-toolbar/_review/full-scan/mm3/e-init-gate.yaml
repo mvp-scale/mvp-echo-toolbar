@@ -1,0 +1,52 @@
+mak:
+  verb: class
+  goal: Model loading cannot retry forever or flood the network after failures
+  depth: quick
+  where:
+    - mvp-echo-toolbar/app/renderer/app/init-gate.ts
+    - mvp-echo-toolbar/app/renderer/app/init-wiring.ts
+    - mvp-echo-toolbar/app/renderer/app/deadlines.ts
+  ask:
+    concerns:
+      correctness:
+        pass: yes
+        need: all
+        tags: [retry, loop]
+        1: Does `mvp-echo-toolbar/app/renderer/app/init-gate.ts` allow only one model load attempt at a time?
+        2: Does `mvp-echo-toolbar/app/renderer/app/init-gate.ts` stop automatic retries after a fixed number of failed attempts?
+        3: Does `mvp-echo-toolbar/app/renderer/app/init-wiring.ts` treat a timeout as a retry rather than a capability verdict?
+      availability:
+        pass: yes
+        need: all
+        4: Does `mvp-echo-toolbar/app/renderer/app/init-gate.ts` wait longer between each automatic retry?
+        5: Does `mvp-echo-toolbar/app/renderer/app/init-gate.ts` allow a retry again after a cooldown or a user action?
+        6: Does `mvp-echo-toolbar/app/renderer/app/deadlines.ts` set a time limit for each wait in the model start path?
+      design-risk:
+        pass: no
+        need: all
+        7: Can a failed load in `mvp-echo-toolbar/app/renderer/app/init-gate.ts` trigger its own next attempt without any delay?
+        8: Can `mvp-echo-toolbar/app/renderer/app/init-gate.ts` leave a retry timer running after the retries should have stopped?
+        9: Can a timeout in `mvp-echo-toolbar/app/renderer/app/init-wiring.ts` start a second full model download from another source?
+    decisions:
+      severity:
+        pass: [none, low]
+        10:
+          scale: How severe is the worst problem found in these files?
+          levels: [none, low, medium, high, critical]
+      route:
+        pass: [ship]
+        11:
+          choice: Where should this go?
+          options: [ship, fix, block]
+      scope:
+        pass: [enough]
+        12:
+          choice: Can this be answered from the code shown?
+          options: [enough, partial, missing]
+mdl:
+  why: validate
+  area: ui
+  stage: pre-merge
+  change: fix
+  risk: medium
+  problem: A failed GPU model load used to retry without limit and flood the log

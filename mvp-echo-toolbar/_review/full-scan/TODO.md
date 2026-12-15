@@ -26,3 +26,7 @@ Detail: `status-3.2.0.md`, `../../FULL_SCAN.md`. Update this file when an item c
 | 19 | Skipped: API key storage, ffmpeg hop, sidecar prewarm, proxy/certificates, old libraries (volume/mute now DONE) | later |
 | 20 | New features (J); native runtime probe | parked |
 | 21 | Final review leftovers, 3-Sonnet team, review, review fixes | DONE (last fix round not separately reviewed) |
+| 22 | Wire in improved CPU and WebGPU models: research and design (`model-wiring-plan.md`), then harness trial | DONE (research: `model-wiring-plan.md`) |
+| 23 | MM3 follow-ups: drill D (config) and E (init gate), then recheck A (fp16 clock case) | NEXT |
+| 24 | Model registry refactor (plan phase 2): one data row per model, no model names in code; tests on Linux | PROPOSED (needs your go) |
+| 25 | Zero-code Windows probe: official sherpa archives (v2-int8, Ultra, 110m transducer) with the bundled exe | YOU (both PCs) |

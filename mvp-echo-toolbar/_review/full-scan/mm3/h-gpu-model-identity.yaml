@@ -1,0 +1,56 @@
+mak:
+  verb: class
+  goal: A new GPU speech model can be added by data and one loader, with no change to the download or cache logic
+  depth: quick
+  where:
+    - mvp-echo-toolbar/app/main/model-store.js
+    - mvp-echo-toolbar/app/renderer/app/webgpu/inference-worker.ts
+    - mvp-echo-toolbar/app/renderer/app/webgpu/model-cache.ts
+    - mvp-echo-toolbar/app/stt/webgpu-model-manager.js
+  ask:
+    concerns:
+      data:
+        family: design
+        pass: yes
+        need: all
+        tags: [models, manifest]
+        1: Does `mvp-echo-toolbar/app/main/model-store.js` keep its list of model files in a data table separate from the download logic?
+        2: Does `mvp-echo-toolbar/app/main/model-store.js` take that table as a parameter so a test can supply another one?
+        3: Does `mvp-echo-toolbar/app/renderer/app/webgpu/model-cache.ts` include the model name in its cache keys?
+      coupling:
+        family: design-risk
+        pass: no
+        need: all
+        4: Is one specific model id written directly in `mvp-echo-toolbar/app/renderer/app/webgpu/inference-worker.ts`?
+        5: Is the download address in `mvp-echo-toolbar/app/main/model-store.js` fixed to one model release?
+        6: Does `mvp-echo-toolbar/app/main/model-store.js` list only variants of one model rather than several models?
+      safety:
+        family: design
+        pass: yes
+        need: all
+        7: Does `mvp-echo-toolbar/app/main/model-store.js` check every downloaded file against an expected size?
+        8: Does `mvp-echo-toolbar/app/main/model-store.js` check every downloaded file against an expected hash?
+        9: Does `mvp-echo-toolbar/app/main/model-store.js` prune only the variants of the model that just loaded?
+    decisions:
+      severity:
+        pass: [none, low]
+        10:
+          scale: How hard is it to add a new GPU model today, from this code alone?
+          levels: [none, low, medium, high, critical]
+      route:
+        pass: [ship]
+        11:
+          choice: What should be done before adding new models?
+          options: [ship, fix, block]
+      scope:
+        pass: [enough]
+        12:
+          choice: Can this be answered from the code shown?
+          options: [enough, partial, missing]
+mdl:
+  why: find
+  area: data
+  stage: design
+  change: feature
+  risk: medium
+  problem: Models change every six months and the GPU model path must accept new ones safely

@@ -1,0 +1,52 @@
+mak:
+  verb: class
+  goal: A transient failure never makes the app give up on the fp16 GPU model
+  depth: quick
+  where:
+    - mvp-echo-toolbar/app/renderer/app/webgpu/fp16-verdict.ts
+    - mvp-echo-toolbar/app/renderer/app/webgpu/failure-kind.ts
+    - mvp-echo-toolbar/app/renderer/app/webgpu/session-proof.ts
+  ask:
+    concerns:
+      correctness:
+        pass: yes
+        need: all
+        tags: [gpu, fallback]
+        1: Does `mvp-echo-toolbar/app/renderer/app/webgpu/failure-kind.ts` classify a lost GPU device as unknown rather than capability?
+        2: Does `mvp-echo-toolbar/app/renderer/app/webgpu/fp16-verdict.ts` need two capability failures in a row before it condemns fp16?
+        3: Does `mvp-echo-toolbar/app/renderer/app/webgpu/session-proof.ts` check that the model files read fully before blaming fp16?
+      availability:
+        pass: yes
+        need: all
+        4: Does `mvp-echo-toolbar/app/renderer/app/webgpu/fp16-verdict.ts` keep the condemned verdict in memory without saving it to storage?
+        5: Does `mvp-echo-toolbar/app/renderer/app/webgpu/fp16-verdict.ts` stop condemning fp16 while the loaded-before marker is set?
+        6: Does `mvp-echo-toolbar/app/renderer/app/webgpu/session-proof.ts` give up after a fixed time limit?
+      design-risk:
+        pass: no
+        need: all
+        7: Can one timeout or offline error alone make `mvp-echo-toolbar/app/renderer/app/webgpu/fp16-verdict.ts` condemn fp16?
+        8: Does any code in `mvp-echo-toolbar/app/renderer/app/webgpu/session-proof.ts` delete model files or cache entries?
+        9: Could a system clock change alone make `mvp-echo-toolbar/app/renderer/app/webgpu/fp16-verdict.ts` drop the loaded-before marker early?
+    decisions:
+      severity:
+        pass: [none, low]
+        10:
+          scale: How severe is the worst problem found in these files?
+          levels: [none, low, medium, high, critical]
+      route:
+        pass: [ship]
+        11:
+          choice: Where should this go?
+          options: [ship, fix, block]
+      scope:
+        pass: [enough]
+        12:
+          choice: Can this be answered from the code shown?
+          options: [enough, partial, missing]
+mdl:
+  why: validate
+  area: ui
+  stage: pre-merge
+  change: fix
+  risk: high
+  problem: A false fp16 verdict can cost a 2.4 GB download and slower dictation

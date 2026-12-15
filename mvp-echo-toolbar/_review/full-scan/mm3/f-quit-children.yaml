@@ -1,0 +1,51 @@
+mak:
+  verb: class
+  goal: Quitting the app always finishes in bounded time and leaves no helper process running
+  depth: quick
+  where:
+    - mvp-echo-toolbar/app/main/lifecycle.js
+    - mvp-echo-toolbar/app/main/child-registry.js
+  ask:
+    concerns:
+      correctness:
+        pass: yes
+        need: all
+        tags: [quit, processes]
+        1: Does `mvp-echo-toolbar/app/main/child-registry.js` remember every helper process that was started?
+        2: Does `mvp-echo-toolbar/app/main/child-registry.js` provide a way to stop all remembered helper processes?
+        3: Does `mvp-echo-toolbar/app/main/lifecycle.js` stop helper processes when the app quits?
+      availability:
+        pass: yes
+        need: all
+        4: Does `mvp-echo-toolbar/app/main/lifecycle.js` force the app to exit after a fixed time if shutdown stalls?
+        5: Does `mvp-echo-toolbar/app/main/lifecycle.js` let the watchdog be switched off by a flag?
+        6: Does `mvp-echo-toolbar/app/main/lifecycle.js` limit how often a crashed window may be rebuilt in a period?
+      design-risk:
+        pass: no
+        need: all
+        7: Can `mvp-echo-toolbar/app/main/child-registry.js` keep a finished helper process in its list forever?
+        8: Can the quit watchdog in `mvp-echo-toolbar/app/main/lifecycle.js` fire during a normal quick exit?
+        9: Can `mvp-echo-toolbar/app/main/lifecycle.js` rebuild a crashed window an unlimited number of times?
+    decisions:
+      severity:
+        pass: [none, low]
+        10:
+          scale: How severe is the worst problem found in these files?
+          levels: [none, low, medium, high, critical]
+      route:
+        pass: [ship]
+        11:
+          choice: Where should this go?
+          options: [ship, fix, block]
+      scope:
+        pass: [enough]
+        12:
+          choice: Can this be answered from the code shown?
+          options: [enough, partial, missing]
+mdl:
+  why: validate
+  area: hosting
+  stage: pre-merge
+  change: fix
+  risk: medium
+  problem: Quit had no time limit and left helper processes and partial files behind

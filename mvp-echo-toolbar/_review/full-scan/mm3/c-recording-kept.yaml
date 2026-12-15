@@ -1,0 +1,51 @@
+mak:
+  verb: class
+  goal: A spoken recording is never discarded before its text is delivered or the user can retry it
+  depth: quick
+  where:
+    - mvp-echo-toolbar/app/renderer/app/recording-job.ts
+    - mvp-echo-toolbar/app/renderer/app/capture-plan.ts
+  ask:
+    concerns:
+      correctness:
+        pass: yes
+        need: all
+        tags: [audio, retry]
+        1: Does `mvp-echo-toolbar/app/renderer/app/recording-job.ts` keep a recording whose transcription failed so it can be retried?
+        2: Does `mvp-echo-toolbar/app/renderer/app/recording-job.ts` clear the kept recording only when that same recording is delivered?
+        3: Does `mvp-echo-toolbar/app/renderer/app/capture-plan.ts` freeze the engine choice when the recording starts?
+      availability:
+        pass: yes
+        need: all
+        4: Does `mvp-echo-toolbar/app/renderer/app/recording-job.ts` expire a kept recording after a fixed time?
+        5: Does `mvp-echo-toolbar/app/renderer/app/recording-job.ts` hold at most one kept recording at a time?
+        6: Does `mvp-echo-toolbar/app/renderer/app/recording-job.ts` keep the audio when the transcription safety timeout fires?
+      design-risk:
+        pass: no
+        need: all
+        7: Can a later recording whose clipboard copy fails replace an earlier failed recording in `mvp-echo-toolbar/app/renderer/app/recording-job.ts`?
+        8: Does `mvp-echo-toolbar/app/renderer/app/recording-job.ts` write the transcribed text to a log?
+        9: Does `mvp-echo-toolbar/app/renderer/app/recording-job.ts` apply any filter or codec to the raw audio?
+    decisions:
+      severity:
+        pass: [none, low]
+        10:
+          scale: How severe is the worst problem found in these files?
+          levels: [none, low, medium, high, critical]
+      route:
+        pass: [ship]
+        11:
+          choice: Where should this go?
+          options: [ship, fix, block]
+      scope:
+        pass: [enough]
+        12:
+          choice: Can this be answered from the code shown?
+          options: [enough, partial, missing]
+mdl:
+  why: validate
+  area: data
+  stage: pre-merge
+  change: fix
+  risk: high
+  problem: A failed transcription used to delete the only copy of the user's speech

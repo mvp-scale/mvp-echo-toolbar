@@ -1,0 +1,52 @@
+mak:
+  verb: class
+  goal: A damaged or locked settings file is never overwritten, and a replaced API key is not kept
+  depth: quick
+  where:
+    - mvp-echo-toolbar/app/stt/atomic-json.js
+    - mvp-echo-toolbar/app/stt/config-store.js
+  ask:
+    concerns:
+      correctness:
+        pass: yes
+        need: all
+        tags: [config, secrets]
+        1: Does `mvp-echo-toolbar/app/stt/atomic-json.js` write through a temporary file that is renamed over the target?
+        2: Does `mvp-echo-toolbar/app/stt/atomic-json.js` treat a locked or unreadable file as unknown rather than corrupt?
+        3: Does `mvp-echo-toolbar/app/stt/atomic-json.js` keep a copy of damaged bytes before any save replaces them?
+      availability:
+        pass: yes
+        need: all
+        4: Does `mvp-echo-toolbar/app/stt/atomic-json.js` retry briefly when the file is locked?
+        5: Does `mvp-echo-toolbar/app/stt/atomic-json.js` fall back to the last good backup when the main file is damaged?
+        6: Does `mvp-echo-toolbar/app/stt/atomic-json.js` refuse to save over a file it could not read?
+      secrets:
+        family: secrets
+        pass: no
+        need: all
+        7: Can an old API key remain readable in a backup or damaged-file copy after the key is changed in `mvp-echo-toolbar/app/stt/atomic-json.js`?
+        8: Does `mvp-echo-toolbar/app/stt/atomic-json.js` write the API key to a log?
+        9: Can a partial write leave `mvp-echo-toolbar/app/stt/atomic-json.js` with a half-written settings file at the real path?
+    decisions:
+      severity:
+        pass: [none, low]
+        10:
+          scale: How severe is the worst problem found in these files?
+          levels: [none, low, medium, high, critical]
+      route:
+        pass: [ship]
+        11:
+          choice: Where should this go?
+          options: [ship, fix, block]
+      scope:
+        pass: [enough]
+        12:
+          choice: Can this be answered from the code shown?
+          options: [enough, partial, missing]
+mdl:
+  why: validate
+  area: data
+  stage: pre-merge
+  change: feature
+  risk: high
+  problem: A torn settings file once silently changed the user's engine and could lose the API key
