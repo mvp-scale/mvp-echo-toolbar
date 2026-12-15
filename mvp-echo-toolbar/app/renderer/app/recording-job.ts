@@ -3,8 +3,9 @@
  *
  * The rule (CW-05 / EN-07): audio the user spoke is delivered, or it is kept.
  * "Kept" means in renderer memory only, at most one, for a bounded time, and
- * retried only when the user asks. It carries its own frozen plan, so a retry
- * goes where the recording was meant to go, not to whatever is selected now.
+ * retried only when the user asks. It carries the plan it was recorded under;
+ * a retry goes to the model NOW in use when the audio can go there (capture-plan
+ * routeRetry), because the model it was recorded for may be the one that failed.
  *
  * Nothing here judges capability: a failure or timeout keeps the audio and says
  * so. It never touches model files or backend markers.
@@ -86,6 +87,8 @@ export interface KeptRecording {
   /** `transcribed`: its words exist as text too, so the audio is a spare. */
   keep: (job: RecordingJob, held?: { transcribed?: boolean }) => void;
   get: () => RecordingJob | null;
+  /** Swap the held recording for its re-planned self: same life, no change event. No-op if nothing is held. */
+  replace: (job: RecordingJob) => void;
   /** The held audio is the only copy of what was said. */
   isOnlyCopy: () => boolean;
   clear: () => void;
@@ -118,6 +121,9 @@ export function createKeptRecording({ onChange, ttlMs = KEPT_RECORDING_TTL_MS }:
       if (!had) onChange(true);
     },
     get: () => held,
+    replace(job) {
+      if (held) held = job;
+    },
     isOnlyCopy: () => held !== null && !spare,
     clear,
   };

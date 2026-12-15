@@ -8,7 +8,7 @@ import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
-const { initOnEngineState, initOnHotkey, resolveLoadSpec } = await import('../app/renderer/app/init-wiring.ts');
+const { initOnEngineState, initOnHotkey, resolveLoadSpec, createLoadRequests, createModelVerdicts } = await import('../app/renderer/app/init-wiring.ts');
 const { createBoundedInit } = await import('../app/renderer/app/init-gate.ts');
 const { DeadlineError } = await import('../app/renderer/app/deadlines.ts');
 const { describeFailure } = await import('../app/renderer/app/webgpu/failure-kind.ts');
@@ -75,9 +75,9 @@ describe('hotkey', () => {
 });
 
 describe('CaptureApp uses these decisions', () => {
-  test('attemptInit is reachable only through the gate', () => {
+  test('attemptInit is reachable only through the gate and the load requests', () => {
     assert.deepStrictEqual(captureApp.match(/.*\battemptInit\b.*/g).map((l) => l.trim()),
-      ['const attemptInit = useCallback(async () => {', 'attempt: attemptInit,']);
+      ['const attemptInit = useCallback(async (requested?: string) => {', 'attempt: attemptInit,', 'attempt: attemptInit,']);
   });
 
   test('state, hotkey and store fallback go through init-wiring', () => {
@@ -214,5 +214,213 @@ describe('CaptureApp reports the model with every readiness and failure', () => 
   });
   test('the hub is never a fallback in CaptureApp', () => {
     assert.doesNotMatch(captureApp, /falling back to hub|getParakeetModel|fromHub/);
+  });
+});
+
+// ── webgpu:load {modelId, jobId} (switching plan, work item 5) ──
+
+/** A rig around createLoadRequests: a fake orchestrator whose loads the test releases. */
+function loadRig({ loaded = null, busy = false } = {}) {
+  const r = { loaded, loadingId: null, busy, replies: [], attempts: [], disposed: 0, resets: 0, waiting: [] };
+  const reqs = createLoadRequests({
+    loadedModelId: () => r.loaded,
+    isLoading: () => r.loadingId !== null,
+    loadingModelId: () => r.loadingId,
+    isBusy: () => r.busy,
+    dispose: () => {
+      r.disposed++;
+      r.loaded = null;
+      const w = r.waiting.pop();
+      r.loadingId = null;
+      if (w) w.reject(Object.assign(new Error('cancelled'), { cancelled: true }));
+    },
+    resetBudget: () => { r.resets++; },
+    // What attemptInit does: report ready on success, failed on failure, ready:false when cancelled.
+    attempt: (id) => new Promise((resolve, reject) => {
+      r.attempts.push(id);
+      r.loadingId = id;
+      const w = {
+        resolve: () => { r.loadingId = null; r.loaded = id; r.replies.push({ ready: true, modelId: id }); resolve(); },
+        fail: (message) => { r.loadingId = null; r.replies.push({ failed: true, modelId: id, message }); reject(new Error(message)); },
+        reject: (e) => { r.replies.push({ ready: false, modelId: id }); reject(e); },
+      };
+      r.waiting.push(w);
+      r.last = w;
+    }),
+    reportReady: () => { r.replies.push({ ready: true, modelId: r.loaded, immediate: true }); },
+    reportFailed: (modelId, failure) => { r.replies.push({ failed: true, modelId, message: failure.message, code: failure.code }); },
+  });
+  return Object.assign(r, { reqs });
+}
+
+describe('webgpu:load: load exactly the requested model', () => {
+  test('a model that is already loaded answers ready at once, with no new load', async () => {
+    const r = loadRig({ loaded: 'A' });
+    await r.reqs.request({ modelId: 'A', jobId: 1 });
+    assert.deepStrictEqual(r.replies, [{ ready: true, modelId: 'A', immediate: true }]);
+    assert.deepStrictEqual([r.attempts, r.disposed], [[], 0]);
+  });
+
+  test('another model loaded: the loaded one is released, then the requested one loads and answers ready', async () => {
+    const r = loadRig({ loaded: 'A' });
+    const done = r.reqs.request({ modelId: 'B', jobId: 1 });
+    await settle();
+    assert.strictEqual(r.disposed, 1);
+    assert.deepStrictEqual(r.attempts, ['B']);
+    r.last.resolve();
+    await done;
+    assert.deepStrictEqual(r.replies, [{ ready: true, modelId: 'B' }]);
+    assert.strictEqual(r.resets, 1, 'an explicit request starts with a fresh failure budget');
+  });
+
+  test('busy (recording, processing or live) with another model loaded: failed "busy", nothing is released or loaded', async () => {
+    const r = loadRig({ loaded: 'A', busy: true });
+    await r.reqs.request({ modelId: 'B', jobId: 1 });
+    assert.deepStrictEqual(r.replies, [{ failed: true, modelId: 'B', message: 'busy', code: 'busy' }]);
+    assert.deepStrictEqual([r.attempts, r.disposed, r.loaded], [[], 0, 'A']);
+    assert.strictEqual(r.reqs.wanted(), null, 'a refused request is not remembered as wanted');
+  });
+
+  test('busy but nothing is loaded (a CPU dictation is running): the load goes ahead', async () => {
+    const r = loadRig({ busy: true });
+    const done = r.reqs.request({ modelId: 'B', jobId: 1 });
+    await settle();
+    r.last.resolve();
+    await done;
+    assert.deepStrictEqual(r.replies, [{ ready: true, modelId: 'B' }]);
+  });
+
+  test('a busy request is still answered ready when the model it names is the loaded one', async () => {
+    const r = loadRig({ loaded: 'A', busy: true });
+    await r.reqs.request({ modelId: 'A', jobId: 1 });
+    assert.deepStrictEqual(r.replies, [{ ready: true, modelId: 'A', immediate: true }]);
+  });
+
+  test('a failed load answers failed for that id, and never ready', async () => {
+    const r = loadRig({ loaded: 'A' });
+    const done = r.reqs.request({ modelId: 'B', jobId: 1 });
+    await settle();
+    r.last.fail('could not create session');
+    await done;
+    assert.deepStrictEqual(r.replies, [{ failed: true, modelId: 'B', message: 'could not create session' }]);
+    assert.strictEqual(r.loaded, null);
+  });
+
+  test('GPU to GPU: after the new one fails, a request for the old id loads it again', async () => {
+    const r = loadRig({ loaded: 'A' });
+    const toB = r.reqs.request({ modelId: 'B', jobId: 1 });
+    await settle();
+    r.last.fail('out of memory');
+    await toB;
+    const back = r.reqs.request({ modelId: 'A', jobId: 2 });
+    await settle();
+    r.last.resolve();
+    await back;
+    assert.deepStrictEqual(r.attempts, ['B', 'A']);
+    assert.strictEqual(r.loaded, 'A');
+    assert.deepStrictEqual(r.replies.at(-1), { ready: true, modelId: 'A' });
+  });
+
+  test('a later request supersedes one in flight: the old id never answers ready', async () => {
+    const r = loadRig();
+    const first = r.reqs.request({ modelId: 'B', jobId: 1 });
+    await settle();
+    const second = r.reqs.request({ modelId: 'C', jobId: 2 });
+    await settle();
+    r.last.resolve(); // C finishes
+    await Promise.all([first, second]);
+    assert.deepStrictEqual(r.attempts, ['B', 'C']);
+    assert.strictEqual(r.disposed, 1, 'B was cancelled by releasing it');
+    assert.ok(!r.replies.some((x) => x.ready === true && x.modelId === 'B'), JSON.stringify(r.replies));
+    assert.deepStrictEqual(r.replies.at(-1), { ready: true, modelId: 'C' });
+    assert.strictEqual(r.reqs.wanted(), 'C');
+  });
+
+  test('the same model asked for while it is loading joins that load instead of restarting it', async () => {
+    const r = loadRig();
+    const first = r.reqs.request({ modelId: 'B', jobId: 1 });
+    await settle();
+    const again = r.reqs.request({ modelId: 'B', jobId: 1 });
+    await settle();
+    assert.strictEqual(r.disposed, 0);
+    r.last.resolve();
+    await Promise.all([first, again]);
+    assert.deepStrictEqual(r.attempts, ['B']);
+    assert.ok(r.replies.some((x) => x.ready === true && x.modelId === 'B'));
+  });
+
+  test('a concurrent-init collision is answered failed "busy", never swallowed', async () => {
+    const r = loadRig();
+    const reqs = createLoadRequests({
+      loadedModelId: () => null, isLoading: () => false, loadingModelId: () => null, isBusy: () => false,
+      dispose() {}, resetBudget() {}, reportReady() {},
+      attempt: async () => { const e = new Error('init in flight'); e.name = 'AlreadyLoadingError'; throw e; },
+      reportFailed: (modelId, f) => r.replies.push({ modelId, message: f.message, code: f.code }),
+    });
+    await reqs.request({ modelId: 'B' });
+    assert.deepStrictEqual(r.replies, [{ modelId: 'B', message: 'busy', code: 'busy' }]);
+  });
+
+  test('a request with no model id is ignored', async () => {
+    const r = loadRig();
+    await r.reqs.request({});
+    await r.reqs.request(null);
+    assert.deepStrictEqual([r.replies, r.attempts], [[], []]);
+  });
+
+  test('isActive is true from the request until it ends, so no other init starts under it', async () => {
+    const r = loadRig();
+    assert.strictEqual(r.reqs.isActive(), false);
+    const done = r.reqs.request({ modelId: 'B' });
+    assert.strictEqual(r.reqs.isActive(), true);
+    await settle();
+    r.last.fail('x');
+    await done;
+    assert.strictEqual(r.reqs.isActive(), false);
+  });
+});
+
+describe('a model loaded for a request is not "stale" until the selection moves elsewhere', () => {
+  test('the wanted id survives broadcasts that still name the old active model, and the commit to it', () => {
+    const r = loadRig();
+    void r.reqs.request({ modelId: 'B' });
+    r.reqs.observeState({ modelId: 'A' });
+    r.reqs.observeState({ modelId: 'A' });
+    assert.strictEqual(r.reqs.wanted(), 'B');
+    r.reqs.observeState({ modelId: 'B' });
+    assert.strictEqual(r.reqs.wanted(), 'B');
+  });
+
+  test('a selection that changes to some third model forgets it (probation revert, another switch)', () => {
+    const r = loadRig();
+    void r.reqs.request({ modelId: 'B' });
+    r.reqs.observeState({ modelId: 'A' });
+    r.reqs.observeState({ modelId: 'B' });
+    r.reqs.observeState({ modelId: 'A' });
+    assert.strictEqual(r.reqs.wanted(), null);
+  });
+});
+
+describe('the fp16 verdict is about one model', () => {
+  const memory = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) }; };
+
+  test('an experimental model failing fp16 twice does not make the default fall back to fp32', () => {
+    const verdicts = createModelVerdicts(memory());
+    assert.strictEqual(verdicts.for('experimental').noteFailure('fp16', 'capability'), false);
+    assert.strictEqual(verdicts.for('experimental').noteFailure('fp16', 'capability'), true);
+    assert.strictEqual(verdicts.for('experimental').isBroken(), true);
+    assert.strictEqual(verdicts.for('default').isBroken(), false);
+    assert.strictEqual(verdicts.for('default').noteFailure('fp16', 'capability'), false, 'its own count starts at one');
+  });
+
+  test('a model with no id shares one verdict', () => {
+    const verdicts = createModelVerdicts(memory());
+    assert.strictEqual(verdicts.for(undefined), verdicts.for(undefined));
+  });
+
+  test('CaptureApp keys the verdict on the model being loaded', () => {
+    assert.match(captureApp, /fp16Verdicts\.for\(modelId\)\.isBroken\(\)/);
+    assert.match(captureApp, /fp16Verdicts\.for\(modelId\)\.noteFailure\(/);
+    assert.doesNotMatch(captureApp, /fp16Verdict\./);
   });
 });

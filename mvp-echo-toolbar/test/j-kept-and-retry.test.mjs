@@ -114,3 +114,56 @@ describe('8 - a refused retry says only what is true', () => {
     assert.strictEqual(gate.isAttempting(), false);
   });
 });
+
+// ── Retry goes to the model now in use (switching plan R4, work item 5) ──
+
+const { routeRetry } = await import('../app/renderer/app/capture-plan.ts');
+
+describe('9 - a kept recording retries on the model now in use', () => {
+  const webm = (modelId) => ({ plan: { modelId }, webm: new Uint8Array([1]) });
+  const pcm = (modelId) => ({ plan: { modelId }, pcm: new Float32Array(4) });
+  const now = (engine, modelId) => ({ engine, modelId });
+
+  test('a CPU recording whose model is no longer the selected CPU model goes to the selected one', () => {
+    const r = routeRetry(webm('local-broken'), now('local', 'local-fast'));
+    assert.deepStrictEqual([r.modelId, r.rerouted, r.from], ['local-fast', true, 'local-broken']);
+  });
+
+  test('a server model the user moved off goes to the current server model', () => {
+    assert.strictEqual(routeRetry(webm('srv-a'), now('remote', 'srv-b')).modelId, 'srv-b');
+  });
+
+  test('the model still in use keeps its recording as planned', () => {
+    const r = routeRetry(webm('local-fast'), now('local', 'local-fast'));
+    assert.deepStrictEqual([r.modelId, r.rerouted], ['local-fast', false]);
+  });
+
+  test('a GPU recording goes to the GPU model that is loaded, else the selected one', () => {
+    assert.strictEqual(routeRetry(pcm('webgpu-a'), now('webgpu', 'webgpu-b'), 'webgpu-b').modelId, 'webgpu-b');
+    assert.strictEqual(routeRetry(pcm('webgpu-a'), now('webgpu', 'webgpu-b'), null).modelId, 'webgpu-b');
+    assert.strictEqual(routeRetry(pcm('webgpu-a'), now('webgpu', 'webgpu-a'), 'webgpu-a').rerouted, false);
+  });
+
+  test('audio that the current engine cannot take is not rerouted (raw PCM stays off the CPU path, webm stays off the GPU)', () => {
+    assert.strictEqual(routeRetry(pcm('webgpu-a'), now('local', 'local-fast')).rerouted, false);
+    assert.strictEqual(routeRetry(webm('local-x'), now('webgpu', 'webgpu-a'), 'webgpu-a').rerouted, false);
+  });
+
+  test('no state: nothing changes', () => {
+    assert.strictEqual(routeRetry(webm('local-x'), null).rerouted, false);
+  });
+
+  test('replace() swaps the held recording without resetting its life or the retry flag', () => {
+    const flips = [];
+    const kept = m.createKeptRecording({ onChange: (a) => flips.push(a) });
+    const first = job();
+    kept.keep(first);
+    const second = { ...first, plan: { modelId: 'other' } };
+    kept.replace(second);
+    assert.strictEqual(kept.get(), second);
+    assert.deepStrictEqual(flips, [true]);
+    kept.clear();
+    kept.replace(second); // nothing held: nothing to replace
+    assert.strictEqual(kept.get(), null);
+  });
+});

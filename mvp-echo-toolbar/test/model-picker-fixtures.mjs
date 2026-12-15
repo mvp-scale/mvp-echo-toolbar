@@ -37,12 +37,18 @@ export function deferred() {
 
 /**
  * @param entries  the catalog; mutate it (or `bridge.entries`) to change what the next catalog() says
- * @param handlers per-method overrides: install, cancel, remove
+ * @param handlers per-method overrides: select, install, cancel, remove
+ *
+ * `bridge.push({active, pending, jobs})` plays main's `model:selection` push (rev counts up by itself);
+ * `bridge.current` is what a remounted panel's `selection()` snapshot answers.
  */
 export function fakeModelBridge(entries, handlers = {}) {
   const changed = [];
   const progress = [];
+  const selecting = [];
+  let rev = 0;
   const bridge = {
+    current: null,
     entries,
     calls: [],
     asked: (name) => bridge.calls.filter(([n]) => n === name).map(([, ...a]) => a),
@@ -53,9 +59,17 @@ export function fakeModelBridge(entries, handlers = {}) {
     install: async (...a) => { bridge.calls.push(['install', ...a]); return handlers.install ? handlers.install(...a) : { success: true, data: { state: 'installed' } }; },
     cancel: async (...a) => { bridge.calls.push(['cancel', ...a]); return handlers.cancel ? handlers.cancel(...a) : { success: true }; },
     remove: async (...a) => { bridge.calls.push(['remove', ...a]); return handlers.remove ? handlers.remove(...a) : { success: true, data: { freedBytes: 220 * MB } }; },
+    select: async (...a) => { bridge.calls.push(['select', ...a]); return handlers.select ? handlers.select(...a) : { accepted: true, jobId: `job-${bridge.asked('select').length}` }; },
+    selection: async () => { bridge.calls.push(['selection']); return bridge.current; },
+    onSelection: (cb) => { selecting.push(cb); return () => { selecting.splice(selecting.indexOf(cb), 1); }; },
+    push: async ({ active = null, pending = null, jobs = {}, rev: at } = {}) => {
+      rev = at ?? rev + 1;
+      bridge.current = { rev, active: active && { engine: 'cpu', ...active }, pending, jobs };
+      for (const cb of [...selecting]) await cb(JSON.parse(JSON.stringify(bridge.current)));
+    },
     onCatalogChanged: (cb) => { changed.push(cb); return () => { changed.splice(changed.indexOf(cb), 1); }; },
     onInstallProgress: (cb) => { progress.push(cb); return () => { progress.splice(progress.indexOf(cb), 1); }; },
-    listenerCount: () => changed.length + progress.length,
+    listenerCount: () => changed.length + progress.length + selecting.length,
     emitChanged: async () => { for (const cb of [...changed]) await cb({}); },
     emitProgress: (event) => { for (const cb of [...progress]) cb(event); },
   };

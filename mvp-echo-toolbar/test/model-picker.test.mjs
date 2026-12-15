@@ -2,9 +2,10 @@
  * The model picker, v2: ONE line per model (SettingsPanel + ModelRow +
  * model-catalog-view) against a fake `window.electron.model`.
  *
- * A click is the whole interaction: pick the row, fetching its files first when
- * they are missing, and switch only when they are ready. No buttons, tags or prose
- * on a row; the facts about a model go to the app log.
+ * The picker is a PURE VIEW of main's selection controller: a click is exactly one
+ * `model:select`; the radio is filled for `active.modelId` only; a row's phase,
+ * percent or red reason is its job from the `model:selection` push. No buttons,
+ * tags or prose on a row; the facts about a model go to the app log.
  */
 import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert';
@@ -36,21 +37,16 @@ function clock(t) {
 const advance = async (t, ms) => { await settle(); t.mock.timers.tick(ms); await settle(); };
 
 /**
- * The fake engine: switching marks the row selected, as main's catalog would;
- * a default install marks the row installed.
+ * The fake main: `select` just answers; the test plays main's `model:selection`
+ * pushes with `bridge.push(...)`. A default install marks the row installed.
  */
 async function render({ entries, handlers = {}, ipc = {}, props = {}, bridge } = {}) {
-  // Fresh rows per test: the fake engine mutates them.
+  // Fresh rows per test.
   const made = bridge === undefined ? fakeModelBridge((entries ?? []).map((e) => ({ ...e })), {
     install: (id) => { const e = made.entries.find((x) => x.id === id); if (e) e.state = 'installed'; return { success: true, data: { state: 'installed' } }; },
     ...handlers,
   }) : bridge;
-  const page = fakeWindow({
-    ipc: {
-      'engine:switch-model': (id) => { for (const e of made?.entries ?? []) e.selected = e.id === id; return { success: true }; },
-      ...ipc,
-    },
-  });
+  const page = fakeWindow({ ipc: { ...ipc } });
   if (made) page.window.electron.model = made;
   page.window.confirm = () => { throw new Error('window.confirm must not be used'); };
   const ui = mount(SettingsPanel, props);
@@ -64,7 +60,11 @@ const hasRow = (ui, id) => ui.all((n) => n.props?.['data-model-id'] === id).leng
 const rowText = (ui, id) => ui.text(rowNode(ui, id));
 const rowButtons = (ui, id) => ui.all((n) => n.tag === 'button', rowNode(ui, id));
 const pick = (ui, id) => ui.click(rowNode(ui, id));
+/** The radio dot is filled: only main's active model. */
 const isSelected = (ui, id) => rowNode(ui, id).props['aria-checked'] === true;
+/** The dot wears the pending ring: main is working on this row. */
+const isPending = (ui, id) => rowNode(ui, id).props['data-pending'] === 'true';
+const ACTIVE = (modelId, engine = 'cpu') => ({ modelId, engine });
 /** The right-hand status of a row: its text and whether it is red. */
 const status = (ui, id) => {
   const [s] = ui.all((n) => n.tag === 'span' && String(n.props.className).includes('max-w-[55%]'), rowNode(ui, id));
@@ -77,7 +77,6 @@ const openMenu = async (ui, id) => ui.click(ui.all((n) => n.tag === 'button' && 
 const menuItem = (ui, id, label) => ui.all((n) => n.props?.role === 'menuitem' && ui.text(n) === label, rowNode(ui, id))[0];
 
 const CUR = row('cur', { label: 'Current One', short: 'Cur', state: 'installed', selected: true });
-const GPU = row('gpu', { label: 'GPU One', group: 'webgpu', variant: 'fp16' });
 
 describe('picker: one line per model', () => {
   test('three groups in order, each model under its own group, named `short || label`', async (t) => {
@@ -127,11 +126,17 @@ describe('picker: one line per model', () => {
     assert.strictEqual(status(ui, 'srv'), null);
   });
 
-  test('the selected row is the checked one; the others are not', async (t) => {
+  test('radio = main\'s active model only: the catalog\'s choice until main pushes, then the push, never a pending row', async (t) => {
     clock(t);
-    const { ui } = await render({ entries: [CUR, row('other', { state: 'installed' })] });
-    assert.strictEqual(isSelected(ui, 'cur'), true);
+    const { ui, bridge } = await render({ entries: [CUR, row('other', { state: 'installed' }), row('third')] });
+    assert.strictEqual(isSelected(ui, 'cur'), true, 'catalog says cur until main has pushed');
     assert.strictEqual(isSelected(ui, 'other'), false);
+    await bridge.push({ active: ACTIVE('cur'), pending: { modelId: 'third', jobId: 'j1' }, jobs: { third: { phase: 'loading' } } });
+    assert.deepStrictEqual(['cur', 'other', 'third'].map((id) => isSelected(ui, id)), [true, false, false], 'the pending row is not filled');
+    assert.strictEqual(isPending(ui, 'third'), true);
+    await bridge.push({ active: ACTIVE('third'), jobs: { third: { phase: 'ready' } } });
+    assert.deepStrictEqual(['cur', 'other', 'third'].map((id) => isSelected(ui, id)), [false, false, true]);
+    assert.strictEqual(isPending(ui, 'third'), false);
   });
 
   test('without the model bridge the panel says so; a failing or silent catalog says why', async (t) => {
@@ -153,7 +158,7 @@ describe('picker: one line per model', () => {
     assert.ok(ui.text().includes(NO_REPLY_MESSAGE), ui.text());
   });
 
-  test('a catalog-changed push refetches; leaving removes both listeners', async (t) => {
+  test('a catalog-changed push refetches; leaving removes every listener', async (t) => {
     clock(t);
     const { ui, bridge } = await render({ entries: [CUR] });
     assert.strictEqual(bridge.asked('catalog').length, 1);
@@ -161,28 +166,41 @@ describe('picker: one line per model', () => {
     await bridge.emitChanged();
     await settle();
     assert.ok(hasRow(ui, 'late'));
-    assert.strictEqual(bridge.listenerCount(), 2);
+    assert.strictEqual(bridge.listenerCount(), 3, 'catalog, install progress and selection');
     ui.unmount();
     assert.strictEqual(bridge.listenerCount(), 0);
   });
 });
 
-describe('picker: click on a downloaded model', () => {
-  test('selects it: one switch call, no install', async (t) => {
+describe('picker: one click is one model:select', () => {
+  test('a downloaded model: exactly one select call, no install, no engine:switch-model; the dot waits for main', async (t) => {
     clock(t);
     const { ui, page, bridge } = await render({ entries: [CUR, row('other', { state: 'installed' })] });
     await pick(ui, 'other');
-    assert.deepStrictEqual(page.asked('engine:switch-model'), [['other']]);
+    assert.deepStrictEqual(bridge.asked('select'), [['other']]);
     assert.deepStrictEqual(bridge.asked('install'), []);
-    assert.strictEqual(isSelected(ui, 'other'), true);
-    assert.strictEqual(isSelected(ui, 'cur'), false);
+    assert.deepStrictEqual(page.asked('engine:switch-model'), []);
+    assert.strictEqual(isSelected(ui, 'other'), false, 'nothing moves until main says so');
+    assert.strictEqual(isSelected(ui, 'cur'), true);
   });
 
-  test('a rejected switch is one red line and the old model stays selected', async (t) => {
+  test('a model that is not downloaded: still ONE select call; the renderer never installs or switches by itself', async (t) => {
+    clock(t);
+    const { ui, page, bridge } = await render({ entries: [CUR, row('miss')] });
+    await pick(ui, 'miss');
+    assert.deepStrictEqual(bridge.asked('select'), [['miss']]);
+    assert.deepStrictEqual(bridge.asked('install'), []);
+    assert.deepStrictEqual(page.asked('engine:switch-model'), []);
+    await bridge.emitChanged();
+    await bridge.push({ active: ACTIVE('cur'), pending: { modelId: 'miss' }, jobs: { miss: { phase: 'ready' } } });
+    assert.strictEqual(bridge.asked('select').length, 1, 'nothing in the renderer reacts by selecting again');
+  });
+
+  test('a refused select is one red line (main\'s reason) and the old model stays active', async (t) => {
     clock(t);
     const { ui } = await render({
       entries: [CUR, row('other', { state: 'installed' })],
-      ipc: { 'engine:switch-model': () => ({ success: false, error: 'Model file is damaged' }) },
+      handlers: { select: () => ({ accepted: false, code: 'DAMAGED', reason: 'Model file is damaged' }) },
     });
     await pick(ui, 'other');
     assert.deepStrictEqual(status(ui, 'other'), { text: 'model file is damaged', red: true });
@@ -190,9 +208,9 @@ describe('picker: click on a downloaded model', () => {
     assert.strictEqual(isSelected(ui, 'other'), false);
   });
 
-  test('a switch main never answers says so on the row', async (t) => {
+  test('a select main never answers says so on the row', async (t) => {
     clock(t);
-    const { ui } = await render({ entries: [CUR, row('other', { state: 'installed' })], ipc: { 'engine:switch-model': () => new Promise(() => {}) } });
+    const { ui } = await render({ entries: [CUR, row('other', { state: 'installed' })], handlers: { select: () => new Promise(() => {}) } });
     const clicked = pick(ui, 'other');
     await advance(t, 180_000);
     await clicked;
@@ -201,188 +219,159 @@ describe('picker: click on a downloaded model', () => {
     assert.strictEqual(full.length, 1, 'the full message is the row\'s title');
   });
 
-  test('clicking the selected model does nothing; a failed load on it retries on click', async (t) => {
+  test('a select that throws is a red line, not a crash', async (t) => {
     clock(t);
-    const { ui, page } = await render({ entries: [CUR] });
-    await pick(ui, 'cur');
-    assert.deepStrictEqual(page.asked('engine:switch-model'), []);
-    await ui.update({ engineState: { engine: 'local', modelId: 'cur', status: 'failed' } });
-    assert.deepStrictEqual(status(ui, 'cur'), { text: 'failed to load', red: true });
-    await pick(ui, 'cur');
-    assert.strictEqual(page.asked('engine:switch-model').length, 1);
+    const { ui } = await render({ entries: [CUR, row('other', { state: 'installed' })], handlers: { select: () => { throw new Error('bridge gone'); } } });
+    await pick(ui, 'other');
+    assert.deepStrictEqual(status(ui, 'other'), { text: 'bridge gone', red: true });
   });
 
-  test('the engine record shows loading and download progress on the selected row only', async (t) => {
+  test('the active model: a click does nothing; a failed job on it retries on click', async (t) => {
     clock(t);
-    const { ui } = await render({ entries: [CUR, row('other', { state: 'installed' })], props: { engineState: { engine: 'local', modelId: 'cur', status: 'loading' } } });
-    assert.strictEqual(status(ui, 'cur').text, 'loading…');
-    assert.notStrictEqual(status(ui, 'other').text, 'loading…');
-    await ui.update({ engineState: { engine: 'local', modelId: 'cur', status: 'downloading', progress: { pct: 33 } } });
-    assert.strictEqual(status(ui, 'cur').text, '33%');
+    const { ui, bridge } = await render({ entries: [CUR] });
+    await pick(ui, 'cur');
+    assert.deepStrictEqual(bridge.asked('select'), []);
+    await bridge.push({ active: ACTIVE('cur'), jobs: { cur: { phase: 'failed', reason: 'Model did not load' } } });
+    assert.deepStrictEqual(status(ui, 'cur'), { text: 'model did not load', red: true });
+    assert.strictEqual(isSelected(ui, 'cur'), true, 'still the active one');
+    await pick(ui, 'cur');
+    assert.deepStrictEqual(bridge.asked('select'), [['cur']]);
+  });
+
+  test('a click on the row main is already bringing up sends nothing more', async (t) => {
+    clock(t);
+    const { ui, bridge } = await render({ entries: [CUR, row('miss')] });
+    await pick(ui, 'miss');
+    await bridge.push({ active: ACTIVE('cur'), pending: { modelId: 'miss', jobId: 'j1' }, jobs: { miss: { phase: 'downloading', pct: 5 } } });
+    await pick(ui, 'miss');
+    assert.strictEqual(bridge.asked('select').length, 1);
   });
 });
 
-describe('picker: click on a model that is not downloaded', () => {
-  const MISSING = () => row('miss', { variant: 'int8' });
+describe('picker: progress and phases come from the pushed selection', () => {
+  const PENDING = { modelId: 'miss', jobId: 'j1' };
+  const push = (bridge, job) => bridge.push({ active: ACTIVE('cur'), pending: PENDING, jobs: { miss: job } });
 
-  test('downloads it with its variant, shows progress in the row, and switches only when ready; the current model keeps working meanwhile', async (t) => {
+  test('queued, downloading with percent and a thin bar, verifying, loading: phase text, pending ring, the dot stays empty', async (t) => {
     clock(t);
-    const done = deferred();
-    const { ui, page, bridge } = await render({
-      entries: [CUR, MISSING()],
-      handlers: { install: async (id) => { await done.promise; bridge.entries.find((e) => e.id === id).state = 'installed'; return { success: true, data: { state: 'installed' } }; } },
-    });
-    const clicked = pick(ui, 'miss');
-    await settle();
-    assert.deepStrictEqual(bridge.asked('install'), [['miss', 'int8']]);
-    assert.deepStrictEqual(page.asked('engine:switch-model'), [], 'no switch before the files are in place');
-    assert.strictEqual(isSelected(ui, 'cur'), true, 'the current model keeps working');
-    assert.strictEqual(isSelected(ui, 'miss'), false);
+    const { ui, bridge } = await render({ entries: [CUR, row('miss')] });
+    await push(bridge, { phase: 'queued' });
+    assert.deepStrictEqual(status(ui, 'miss'), { text: 'queued', red: false });
+    assert.strictEqual(bar(ui, 'miss'), null);
 
-    bridge.emitProgress({ modelId: 'miss', pct: 47 });
-    await settle();
+    await push(bridge, { phase: 'downloading', pct: 47 });
     assert.deepStrictEqual(status(ui, 'miss'), { text: '47%', red: false });
     assert.strictEqual(bar(ui, 'miss'), 47, 'a thin bar in the row');
 
-    done.resolve();
-    await clicked;
-    await settle();
-    assert.deepStrictEqual(page.asked('engine:switch-model'), [['miss']]);
+    await push(bridge, { phase: 'downloading' });
+    assert.strictEqual(status(ui, 'miss').text, 'downloading…');
+    assert.strictEqual(bar(ui, 'miss'), 0);
+
+    await push(bridge, { phase: 'verifying' });
+    assert.strictEqual(status(ui, 'miss').text, 'verifying…');
+    assert.strictEqual(bar(ui, 'miss'), null);
+
+    await push(bridge, { phase: 'loading' });
+    assert.strictEqual(status(ui, 'miss').text, 'loading…');
+    for (const phase of ['queued', 'downloading', 'verifying', 'loading']) {
+      await push(bridge, { phase, pct: 10 });
+      assert.strictEqual(isPending(ui, 'miss'), true, phase);
+      assert.strictEqual(isSelected(ui, 'miss'), false, phase);
+    }
+    assert.strictEqual(isSelected(ui, 'cur'), true, 'the current model keeps the dot meanwhile');
+  });
+
+  test('ready and active: the dot fills, the bar and the pending ring go, the size is back', async (t) => {
+    clock(t);
+    const { ui, bridge } = await render({ entries: [CUR, row('miss')] });
+    await push(bridge, { phase: 'downloading', pct: 90 });
+    await bridge.push({ active: ACTIVE('miss'), jobs: { miss: { phase: 'ready' } } });
     assert.strictEqual(isSelected(ui, 'miss'), true);
-    assert.strictEqual(bar(ui, 'miss'), null, 'the bar goes away');
+    assert.strictEqual(isSelected(ui, 'cur'), false);
+    assert.strictEqual(bar(ui, 'miss'), null);
+    assert.strictEqual(isPending(ui, 'miss'), false);
+    assert.strictEqual(status(ui, 'miss').text, '0.21 GB');
   });
 
-  test('when main only acknowledges the download, the catalog says when to switch', async (t) => {
+  test('a failure is ONE red line (full reason in the title), the old model stays active, there is no Retry button; a click retries', async (t) => {
     clock(t);
-    const { ui, page, bridge } = await render({
-      entries: [CUR, MISSING()],
-      handlers: { install: async (id) => { bridge.entries.find((e) => e.id === id).state = 'downloading'; return { success: true, data: { state: 'installing' } }; } },
-    });
-    await pick(ui, 'miss');
-    await bridge.emitChanged();
-    await settle();
-    assert.deepStrictEqual(page.asked('engine:switch-model'), [], 'still downloading');
-
-    bridge.entries.find((e) => e.id === 'miss').state = 'installed';
-    await bridge.emitChanged();
-    await settle();
-    assert.deepStrictEqual(page.asked('engine:switch-model'), [['miss']]);
-    assert.strictEqual(isSelected(ui, 'miss'), true);
-  });
-
-  test('S4: a click on another (downloaded) model while this one downloads cancels the switch to it', async (t) => {
-    clock(t);
-    const done = deferred();
-    const { ui, page, bridge } = await render({
-      entries: [CUR, MISSING(), row('ready', { state: 'installed' })],
-      handlers: { install: async (id) => { await done.promise; bridge.entries.find((e) => e.id === id).state = 'installed'; return { success: true, data: { state: 'installed' } }; } },
-    });
-    const first = pick(ui, 'miss');
-    await settle();
-    await pick(ui, 'ready');
-    assert.deepStrictEqual(page.asked('engine:switch-model'), [['ready']]);
-
-    done.resolve();
-    await first;
-    await settle();
-    assert.deepStrictEqual(page.asked('engine:switch-model'), [['ready']], 'the earlier download never switches');
-    assert.strictEqual(isSelected(ui, 'ready'), true);
-    assert.strictEqual(isSelected(ui, 'miss'), false);
-    assert.strictEqual(status(ui, 'miss').text, '0.21 GB', 'it still finished downloading');
-  });
-
-  test('S4: a click on a second missing model while the first downloads: only the later one switches', async (t) => {
-    clock(t);
-    const gates = { a: deferred(), b: deferred() };
-    const { ui, page, bridge } = await render({
-      entries: [CUR, row('a'), row('b')],
-      handlers: { install: async (id) => { await gates[id].promise; bridge.entries.find((e) => e.id === id).state = 'installed'; return { success: true, data: { state: 'installed' } }; } },
-    });
-    const a = pick(ui, 'a');
-    await settle();
-    const b = pick(ui, 'b');
-    await settle();
-    gates.a.resolve();
-    await a;
-    await settle();
-    assert.deepStrictEqual(page.asked('engine:switch-model'), [], 'a finished but was cancelled');
-    gates.b.resolve();
-    await b;
-    await settle();
-    assert.deepStrictEqual(page.asked('engine:switch-model'), [['b']]);
-  });
-
-  test('S4 with only an acknowledgement: a later click still cancels the earlier switch', async (t) => {
-    clock(t);
-    const { ui, page, bridge } = await render({
-      entries: [CUR, MISSING(), row('ready', { state: 'installed' })],
-      handlers: { install: async (id) => { bridge.entries.find((e) => e.id === id).state = 'downloading'; return { success: true, data: { state: 'installing' } }; } },
-    });
-    await pick(ui, 'miss');
-    await pick(ui, 'ready');
-    bridge.entries.find((e) => e.id === 'miss').state = 'installed';
-    await bridge.emitChanged();
-    await settle();
-    assert.deepStrictEqual(page.asked('engine:switch-model'), [['ready']]);
-  });
-
-  test('a failure is one red line in the row, never switches, keeps the current model; clicking again retries', async (t) => {
-    clock(t);
-    let fail = true;
-    const { ui, page, bridge } = await render({
-      entries: [CUR, MISSING()],
-      handlers: { install: async (id) => {
-        if (fail) return { success: false, error: 'Network error: connection reset' };
-        bridge.entries.find((e) => e.id === id).state = 'installed';
-        return { success: true, data: { state: 'installed' } };
-      } },
-    });
-    await pick(ui, 'miss');
+    const { ui, bridge } = await render({ entries: [CUR, row('miss')] });
+    await push(bridge, { phase: 'downloading', pct: 30 });
+    await bridge.push({ active: ACTIVE('cur'), jobs: { miss: { phase: 'failed', reason: 'Network error: connection reset' } } });
     assert.deepStrictEqual(status(ui, 'miss'), { text: 'network error: connection res…', red: true });
-    assert.deepStrictEqual(page.asked('engine:switch-model'), []);
+    assert.ok(ui.all((n) => n.tag === 'span' && n.props.title === 'Network error: connection reset', rowNode(ui, 'miss')).length === 1);
     assert.strictEqual(isSelected(ui, 'cur'), true);
+    assert.strictEqual(isPending(ui, 'miss'), false);
     assert.deepStrictEqual(rowButtons(ui, 'miss'), [], 'no Retry button: the click is the retry');
 
-    fail = false;
     await pick(ui, 'miss');
-    assert.strictEqual(bridge.asked('install').length, 2);
-    assert.deepStrictEqual(page.asked('engine:switch-model'), [['miss']]);
-    assert.strictEqual(isSelected(ui, 'miss'), true);
-    assert.strictEqual(status(ui, 'miss').red, false, 'the red line is gone');
+    assert.deepStrictEqual(bridge.asked('select'), [['miss']]);
+    await push(bridge, { phase: 'downloading', pct: 2 });
+    assert.deepStrictEqual(status(ui, 'miss'), { text: '2%', red: false }, 'the red line is gone');
   });
 
-  test('a cancelled download is not shown as an error', async (t) => {
+  test('a failure line replaces the busy text and never leaves a bar behind', async (t) => {
     clock(t);
-    const { ui } = await render({
-      entries: [CUR, MISSING()],
-      handlers: { install: async () => ({ success: false, error: 'cancelled', code: 'CANCELLED' }) },
-    });
-    await pick(ui, 'miss');
-    assert.strictEqual(status(ui, 'miss').red, false);
+    const { ui, bridge } = await render({ entries: [CUR, row('miss')] });
+    await push(bridge, { phase: 'downloading', pct: 60 });
+    assert.strictEqual(bar(ui, 'miss'), 60);
+    await bridge.push({ active: ACTIVE('cur'), jobs: { miss: { phase: 'failed', reason: 'Disk full' } } });
+    assert.strictEqual(bar(ui, 'miss'), null);
+    assert.strictEqual(status(ui, 'miss').text, 'disk full');
   });
 
-  test('a second click on a row that is already downloading starts no second download', async (t) => {
+  test('supersede: a newer select while one is pending shows the newer job; the older row stops being busy', async (t) => {
     clock(t);
-    const done = deferred();
-    const { ui, bridge } = await render({
-      entries: [CUR, MISSING()],
-      handlers: { install: async () => { await done.promise; return { success: false, error: 'stopped', code: 'CANCELLED' }; } },
-    });
-    const first = pick(ui, 'miss');
-    await settle();
-    await pick(ui, 'miss');
-    assert.strictEqual(bridge.asked('install').length, 1);
-    done.resolve();
-    await first;
+    const { ui, bridge } = await render({ entries: [CUR, row('a'), row('b', { state: 'installed' })] });
+    await pick(ui, 'a');
+    await bridge.push({ active: ACTIVE('cur'), pending: { modelId: 'a', jobId: 'j1' }, jobs: { a: { phase: 'downloading', pct: 40 } } });
+    assert.strictEqual(status(ui, 'a').text, '40%');
+
+    await pick(ui, 'b');
+    assert.deepStrictEqual(bridge.asked('select'), [['a'], ['b']], 'each click is its own call; superseding is main\'s job');
+    await bridge.push({ active: ACTIVE('cur'), pending: { modelId: 'b', jobId: 'j2' }, jobs: { b: { phase: 'loading' } } });
+    assert.strictEqual(status(ui, 'b').text, 'loading…');
+    assert.strictEqual(isPending(ui, 'b'), true);
+    assert.strictEqual(isPending(ui, 'a'), false);
+    assert.strictEqual(bar(ui, 'a'), null);
+    assert.strictEqual(status(ui, 'a').text, '0.21 GB', 'the older one is idle again');
+
+    await bridge.push({ active: ACTIVE('b'), jobs: { b: { phase: 'ready' } } });
+    assert.deepStrictEqual(['cur', 'a', 'b'].map((id) => isSelected(ui, id)), [false, false, true]);
   });
 
-  test('an experimental model downloads on the click: no confirm, no tag', async (t) => {
+  test('an older push (lower rev) arriving late is ignored', async (t) => {
     clock(t);
-    const { ui, bridge } = await render({ entries: [CUR, row('exp', { status: 'experimental', statusReason: 'Experimental: not yet tested.' })] });
-    await pick(ui, 'exp');
-    assert.deepStrictEqual(bridge.asked('install'), [['exp', 'int8']]);
-    assert.ok(ui.all((n) => n.props?.role === 'alertdialog').length === 0);
-    assert.doesNotMatch(ui.text(), /Experimental/);
+    const { ui, bridge } = await render({ entries: [CUR, row('miss')] });
+    await bridge.push({ rev: 7, active: ACTIVE('cur'), pending: PENDING, jobs: { miss: { phase: 'downloading', pct: 70 } } });
+    await bridge.push({ rev: 6, active: ACTIVE('cur'), pending: PENDING, jobs: { miss: { phase: 'downloading', pct: 10 } } });
+    await bridge.push({ rev: 7, active: ACTIVE('cur'), pending: PENDING, jobs: { miss: { phase: 'queued' } } });
+    assert.strictEqual(status(ui, 'miss').text, '70%');
+  });
+
+  test('close and reopen mid-download: the job lives in main, so the new panel shows it again (snapshot or catalog copy)', async (t) => {
+    clock(t);
+    const first = await render({ entries: [CUR, row('miss')] });
+    await pick(first.ui, 'miss');
+    await first.bridge.push({ active: ACTIVE('cur'), pending: PENDING, jobs: { miss: { phase: 'downloading', pct: 55 } } });
+    assert.strictEqual(status(first.ui, 'miss').text, '55%');
+    first.ui.unmount();
+    assert.strictEqual(first.bridge.listenerCount(), 0);
+
+    // Remounted: the same main (bridge) answers the snapshot, no new click.
+    const again = await render({ bridge: first.bridge });
+    assert.deepStrictEqual(status(again.ui, 'miss'), { text: '55%', red: false });
+    assert.strictEqual(bar(again.ui, 'miss'), 55);
+    assert.strictEqual(isPending(again.ui, 'miss'), true);
+    assert.strictEqual(isSelected(again.ui, 'cur'), true);
+    assert.strictEqual(first.bridge.asked('select').length, 1, 'no second select');
+    await again.bridge.push({ active: ACTIVE('cur'), pending: PENDING, jobs: { miss: { phase: 'downloading', pct: 80 } } });
+    assert.strictEqual(status(again.ui, 'miss').text, '80%', 'and it keeps following the pushes');
+    again.ui.unmount();
+
+    // A main with no snapshot call: the catalog row carries the job.
+    const viaCatalog = await render({ entries: [CUR, row('miss', { job: { phase: 'verifying' } })] });
+    assert.strictEqual(status(viaCatalog.ui, 'miss').text, 'verifying…');
   });
 });
 
@@ -397,12 +386,12 @@ describe('picker: a model that cannot run here', () => {
   ]) {
     test(`${what}: a normal row with the reason in red, and a click changes nothing`, async (t) => {
       clock(t);
-      const { ui, page, bridge } = await render({ entries: [CUR, row('x', over)] });
+      const { ui, bridge } = await render({ entries: [CUR, row('x', over)] });
       assert.deepStrictEqual(status(ui, 'x'), { text: shown, red: true });
       assert.deepStrictEqual(rowButtons(ui, 'x'), []);
       await pick(ui, 'x');
       assert.deepStrictEqual(bridge.asked('install'), []);
-      assert.deepStrictEqual(page.asked('engine:switch-model'), []);
+      assert.deepStrictEqual(bridge.asked('select'), []);
       assert.strictEqual(isSelected(ui, 'cur'), true);
       assert.deepStrictEqual(status(ui, 'x'), { text: shown, red: true });
     });
@@ -410,9 +399,9 @@ describe('picker: a model that cannot run here', () => {
 
   test('an installed copy of a model with no published download is still selectable', async (t) => {
     clock(t);
-    const { ui, page } = await render({ entries: [CUR, row('kept', { source: 'none', state: 'installed' })] });
+    const { ui, bridge } = await render({ entries: [CUR, row('kept', { source: 'none', state: 'installed' })] });
     await pick(ui, 'kept');
-    assert.deepStrictEqual(page.asked('engine:switch-model'), [['kept']]);
+    assert.deepStrictEqual(bridge.asked('select'), [['kept']]);
   });
 
   test('there is no "Not available" list: every row is in its group', async (t) => {
@@ -446,13 +435,20 @@ describe('picker: the hover menu', () => {
 
   test('it opens with Re-download and Remove, and the row is not selected by opening it', async (t) => {
     clock(t);
-    const { ui, page } = await render({ entries: ENTRIES() });
+    const { ui, bridge } = await render({ entries: ENTRIES() });
     await openMenu(ui, 'down');
     assert.deepStrictEqual(ui.all((n) => n.props?.role === 'menuitem', menuOf(ui, 'down')).map((n) => ui.text(n)), ['Re-download', 'Remove']);
-    assert.deepStrictEqual(page.asked('engine:switch-model'), []);
+    assert.deepStrictEqual(bridge.asked('select'), []);
     rowNode(ui, 'down').props.onMouseLeave();
     await settle();
     assert.strictEqual(menuOf(ui, 'down'), undefined, 'closes when the pointer leaves');
+  });
+
+  test('a row main is working on has no menu', async (t) => {
+    clock(t);
+    const { ui, bridge } = await render({ entries: ENTRIES() });
+    await bridge.push({ active: ACTIVE('cur'), pending: { modelId: 'down' }, jobs: { down: { phase: 'loading' } } });
+    assert.deepStrictEqual(rowButtons(ui, 'down'), []);
   });
 
   test('Remove removes it; a refusal shows as one red line', async (t) => {
@@ -472,9 +468,9 @@ describe('picker: the hover menu', () => {
     assert.deepStrictEqual(bridge.asked('install'), []);
   });
 
-  test('Re-download is one install with {force:true}: no remove, and it never switches to it', async (t) => {
+  test('Re-download is one install with {force:true}: no remove, and it never selects it', async (t) => {
     clock(t);
-    const { ui, page, bridge } = await render({
+    const { ui, bridge } = await render({
       entries: ENTRIES(),
       handlers: {
         install: async (id) => { bridge.entries.find((e) => e.id === id).state = 'installed'; return { success: true, data: { state: 'installed' } }; },
@@ -485,8 +481,26 @@ describe('picker: the hover menu', () => {
     await settle();
     assert.deepStrictEqual(bridge.asked('install').map(([id, , opts]) => [id, opts]), [['down', { force: true }]]);
     assert.deepStrictEqual(bridge.asked('remove'), [], 'the working copy is never removed first');
-    assert.deepStrictEqual(page.asked('engine:switch-model'), []);
+    assert.deepStrictEqual(bridge.asked('select'), []);
     assert.strictEqual(isSelected(ui, 'cur'), true);
+  });
+
+  test('a re-download shows its percent in the row; the menu is gone while it runs', async (t) => {
+    clock(t);
+    const done = deferred();
+    const { ui, bridge } = await render({ entries: ENTRIES(), handlers: { install: async () => { await done.promise; return { success: true, data: { state: 'installed' } }; } } });
+    await openMenu(ui, 'down');
+    const clicked = ui.click(menuItem(ui, 'down', 'Re-download'));
+    await settle();
+    bridge.emitProgress({ modelId: 'down', pct: 33 });
+    await settle();
+    assert.deepStrictEqual(status(ui, 'down'), { text: '33%', red: false });
+    assert.strictEqual(bar(ui, 'down'), 33);
+    assert.deepStrictEqual(rowButtons(ui, 'down'), []);
+    done.resolve();
+    await clicked;
+    await settle();
+    assert.strictEqual(status(ui, 'down').text, '0.21 GB');
   });
 
   test('a failed forced install shows its reason on the row', async (t) => {
@@ -500,16 +514,17 @@ describe('picker: the hover menu', () => {
 });
 
 describe('picker: details go to the log, not the list', () => {
-  test('selecting a row writes its details to the debug log and none to the row', async (t) => {
+  const OTHER = () => row('other', {
+    label: 'Other', short: 'Oth', state: 'installed', source: 'mirror', version: '2.1',
+    details: { path: '/models/other', installedAt: '2026-12-01T10:00:00Z' },
+  });
+
+  test('when main makes a row active its details go to the debug log and none to the row', async (t) => {
     clock(t);
-    const { ui, page } = await render({ entries: [
-      CUR,
-      row('other', {
-        label: 'Other', short: 'Oth', state: 'installed', source: 'mirror', version: '2.1',
-        details: { path: '/models/other', installedAt: '2026-12-01T10:00:00Z' },
-      }),
-    ] });
+    const { ui, page, bridge } = await render({ entries: [CUR, OTHER()] });
     await pick(ui, 'other');
+    assert.deepStrictEqual(logged(page), [], 'a click alone logs nothing: it is not selected yet');
+    await bridge.push({ active: ACTIVE('other'), jobs: { other: { phase: 'ready' } } });
     const lines = logged(page);
     assert.ok(lines.some((l) => l.startsWith('Model selected: Oth (other/int8, cpu)')), lines.join('\n'));
     for (const want of ['source: GitHub mirror', 'size on disk: 220.0 MB', 'version: 2.1', 'licence: CC-BY-4.0', 'requirements: Runs in the bundled sherpa-onnx CPU engine',
@@ -519,23 +534,26 @@ describe('picker: details go to the log, not the list', () => {
     assert.strictEqual(rowText(ui, 'other'), 'Oth0.21 GB');
   });
 
-  test('a finished download logs "installed" with the same details', async (t) => {
+  test('a download that finishes logs "installed" once, then "selected"; the first snapshot logs nothing', async (t) => {
     clock(t);
-    const { ui, page } = await render({ entries: [CUR, row('miss', { short: 'Miss', source: 'huggingface' })] });
+    const { ui, page, bridge } = await render({ entries: [CUR, row('miss', { short: 'Miss', source: 'huggingface' })] });
+    await bridge.push({ active: ACTIVE('cur'), jobs: {} });
+    assert.deepStrictEqual(logged(page), []);
     await pick(ui, 'miss');
+    await bridge.push({ active: ACTIVE('cur'), pending: { modelId: 'miss' }, jobs: { miss: { phase: 'downloading', pct: 50 } } });
+    await bridge.push({ active: ACTIVE('cur'), pending: { modelId: 'miss' }, jobs: { miss: { phase: 'loading' } } });
+    await bridge.push({ active: ACTIVE('miss'), jobs: { miss: { phase: 'ready' } } });
     const lines = logged(page);
-    assert.ok(lines.some((l) => l.startsWith('Model installed: Miss (miss/int8, cpu)')), lines.join('\n'));
+    assert.strictEqual(lines.filter((l) => l.startsWith('Model installed: Miss (miss/int8, cpu)')).length, 1, lines.join('\n'));
     assert.ok(lines.some((l) => l.includes('source: Hugging Face (pinned revision)')));
     assert.ok(lines.some((l) => l.startsWith('Model selected: Miss')), 'then it is selected');
   });
 
-  test('a failed switch logs no details', async (t) => {
+  test('a failed job logs no details', async (t) => {
     clock(t);
-    const { ui, page } = await render({
-      entries: [CUR, row('other', { state: 'installed' })],
-      ipc: { 'engine:switch-model': () => ({ success: false, error: 'no' }) },
-    });
+    const { ui, page, bridge } = await render({ entries: [CUR, OTHER()] });
     await pick(ui, 'other');
+    await bridge.push({ active: ACTIVE('cur'), jobs: { other: { phase: 'failed', reason: 'no' } } });
     assert.deepStrictEqual(logged(page), []);
   });
 });
@@ -553,13 +571,18 @@ describe('picker: server group and endpoint fields', () => {
     assert.strictEqual(ui.all((n) => n.tag === 'input').length, 0);
   });
 
-  test('a server model is one click: it opens the fields and switches; an unreachable one says so', async (t) => {
+  test('a server model is one click: one select and the fields open; an unreachable one says so; a refusal is its red line', async (t) => {
     clock(t);
-    const { ui, page } = await render({ entries: [CUR, row('srv', { group: 'server', state: 'available' }), row('gone', { group: 'server', state: 'available', reachable: false })] });
+    const { ui, bridge } = await render({
+      entries: [CUR, row('srv', { group: 'server', state: 'available' }), row('gone', { group: 'server', state: 'available', reachable: false })],
+      handlers: { select: (id) => (id === 'srv' ? { accepted: false, code: 'NO_ENDPOINT', reason: 'Remote endpoint not configured' } : { accepted: true, jobId: 'j' }) },
+    });
     assert.deepStrictEqual(status(ui, 'gone'), { text: 'server not reachable', red: true });
     await pick(ui, 'srv');
-    assert.deepStrictEqual(page.asked('engine:switch-model'), [['srv']]);
+    assert.deepStrictEqual(bridge.asked('select'), [['srv']]);
     assert.strictEqual(ui.all((n) => n.tag === 'input').length, 2, 'the address fields are open');
+    assert.strictEqual(status(ui, 'srv').red, true);
+    assert.strictEqual(isSelected(ui, 'cur'), true);
   });
 
   test('Test Connection refreshes the catalog so a new server list appears', async (t) => {
@@ -599,6 +622,7 @@ describe('model catalog view: pure logic', () => {
     assert.strictEqual(view.shortReason('Experimental: not yet tested in this app.'), 'not yet tested in this app');
     assert.strictEqual(view.shortReason('x'.repeat(80)).length, 30);
     assert.ok(view.shortReason('x'.repeat(80)).endsWith('…'));
+    assert.strictEqual(view.shortReason('GPU ran out of memory.'), 'GPU ran out of memory');
     assert.strictEqual(view.shortReason(null), 'unavailable');
     assert.strictEqual(view.shortReason('', 'failed'), 'failed');
   });
@@ -622,10 +646,17 @@ describe('model catalog view: pure logic', () => {
     assert.strictEqual(view.blockedReason(srv), null);
   });
 
-  test('rowStatus priority: blocked, then a failure, then progress, then the plain size', () => {
+  test('rowStatus priority: blocked, then a refusal, then main\'s job, then progress, then the plain size', () => {
     const e = (over) => view.normalizeCatalog([row('p', over)])[0];
+    const job = (phase, extra = {}) => ({ phase, pct: null, reason: null, ...extra });
     assert.strictEqual(view.rowStatus(e({ status: 'unavailable', statusReason: 'No.' }), { error: 'boom' }).text, 'no');
     assert.strictEqual(view.rowStatus(e({}), { error: 'Boom happened' }).text, 'boom happened');
+    assert.strictEqual(view.rowStatus(e({}), { error: 'Boom', job: job('downloading', { pct: 5 }) }).text, 'boom');
+    assert.deepStrictEqual(view.rowStatus(e({}), { job: job('downloading', { pct: 12.4 }) }), { text: '12%', tone: 'busy', bar: 12.4, pending: true });
+    assert.deepStrictEqual(view.rowStatus(e({ state: 'installed' }), { job: job('loading') }), { text: 'loading…', tone: 'busy', bar: null, pending: true });
+    assert.strictEqual(view.rowStatus(e({}), { job: job('failed', { reason: 'Did not load. More.' }) }).text, 'did not load');
+    assert.strictEqual(view.rowStatus(e({ state: 'installed' }), { job: job('ready') }).text, '0.21 GB');
+    assert.strictEqual(view.rowStatus(e({ job: { phase: 'verifying' } }), {}).text, 'verifying…', 'the catalog\'s own copy of the job');
     assert.strictEqual(view.rowStatus(e({ state: 'downloading', progress: { pct: 12.4 } }), {}).text, '12%');
     assert.strictEqual(view.rowStatus(e({ state: 'queued' }), {}).text, 'queued');
     assert.strictEqual(view.rowStatus(e({ state: 'failed' }), {}).tone, 'error');
@@ -648,12 +679,28 @@ describe('model catalog view: pure logic', () => {
     assert.deepStrictEqual(view.detailLogLines(bare, 'selected'), ['Model selected: a (a, cpu)']);
   });
 
-  test('reply helpers read both the flat and the wrapped shapes', () => {
-    assert.strictEqual(view.installSucceeded({ success: true, data: { state: 'installed' } }), true);
-    assert.strictEqual(view.installSucceeded({ success: true, data: { success: false } }), false);
-    assert.strictEqual(view.installSucceeded({ success: true, data: { state: 'installing' } }), false);
-    assert.strictEqual(view.installAcknowledged({ success: true, data: { state: 'queued' } }), true);
-    assert.strictEqual(view.replyError({ error: 'flat' }, 'x'), 'flat');
+  test('normalizeSelection: flat push or {success,data} snapshot; no rev or garbage is not a selection; bad jobs dropped', () => {
+    const sel = { rev: 3, active: { modelId: 'a', engine: 'cpu' }, pending: { modelId: 'b', jobId: 'j' }, jobs: { b: { phase: 'DOWNLOADING', pct: 140 }, c: { phase: 'weird' }, d: null } };
+    const flat = view.normalizeSelection(sel);
+    assert.deepStrictEqual(flat, { rev: 3, active: { modelId: 'a', engine: 'cpu' }, pending: { modelId: 'b' }, jobs: { b: { phase: 'downloading', pct: 100, reason: null } } });
+    assert.deepStrictEqual(view.normalizeSelection({ success: true, data: sel }), flat);
+    assert.strictEqual(view.normalizeSelection({ active: { modelId: 'a' } }), null);
+    assert.strictEqual(view.normalizeSelection(null), null);
+    assert.strictEqual(view.normalizeSelection('x'), null);
+    assert.strictEqual(view.normalizeSelection({ rev: 1 }).active, null);
+  });
+
+  test('jobBusy / jobFailed / settledJobs', () => {
+    const j = (phase) => ({ phase, pct: null, reason: null });
+    assert.deepStrictEqual(['queued', 'downloading', 'verifying', 'loading', 'ready', 'failed'].map((p) => view.jobBusy(j(p))), [true, true, true, true, false, false]);
+    assert.strictEqual(view.jobFailed(j('failed')), true);
+    assert.strictEqual(view.jobBusy(null), false);
+    const sel = (jobs) => ({ rev: 1, active: null, pending: null, jobs });
+    assert.deepStrictEqual(view.settledJobs(sel({ a: j('loading'), b: j('ready') }), sel({ a: j('ready'), b: j('ready'), c: j('failed'), d: j('queued') })), ['a', 'c']);
+    assert.deepStrictEqual(view.settledJobs(null, sel({ a: j('ready') })), ['a']);
+  });
+
+  test('reply helpers read both the flat and the wrapped shapes', () => {    assert.strictEqual(view.replyError({ error: 'flat' }, 'x'), 'flat');
     assert.strictEqual(view.replyError({ data: { error: 'inner' } }, 'x'), 'inner');
     assert.strictEqual(view.replyError({}, 'fallback'), 'fallback');
     assert.strictEqual(view.replyCancelled({ code: 'CANCELLED' }), true);

@@ -23,12 +23,12 @@ module.exports = {
   requiredArgs: REQUIRED,
   buildArgs,
 
-  /** ctx: {row, binaryPath, files:[{arg,path}], timeoutMs?, numThreads?, spawnImpl?} */
+  /** ctx: {row, binaryPath, files:[{arg,path}], timeoutMs?, numThreads?, spawnImpl?, cwd?} */
   async transcribe(audioPath, ctx = {}) {
     const built = buildArgs({ files: ctx.files, audioPath, numThreads: ctx.numThreads });
     if (!built.ok) return { success: false, text: '', error: built.error, code: built.code };
     return sp.runSherpa({
-      binaryPath: ctx.binaryPath, args: built.args, timeoutMs: ctx.timeoutMs, spawnImpl: ctx.spawnImpl,
+      binaryPath: ctx.binaryPath, args: built.args, timeoutMs: ctx.timeoutMs, spawnImpl: ctx.spawnImpl, cwd: ctx.cwd,
     });
   },
 

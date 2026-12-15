@@ -8,6 +8,7 @@ const TrayManager = require('./tray-manager');
 const { log, clearLog, getLogPath, flushSync } = require('./logger');
 const { modelDir } = require('./model-store');
 const { createModelIpc } = require('./model-ipc');
+const { createModelSelection } = require('./model-selection');
 const { createLiveIpc, CHANNELS: LIVE } = require('./live-ipc');
 const { createModelServer } = require('./model-server');
 const { DEADLINES } = require('../stt/deadlines');
@@ -919,6 +920,17 @@ app.whenReady().then(async () => {
   modelIpc.watchLocalUse();
   modelIpc.register(ipcMain);
 
+  // The one place a model becomes the active one: `model:select` downloads,
+  // verifies and load-proves it, then commits; `engine.switchModel` is a wrapper.
+  const modelSelection = createModelSelection({
+    engine: engineManager,
+    modelIpc,
+    broadcast: broadcastToWindows,
+    getHiddenWindow: () => hiddenWindow,
+    log,
+  });
+  modelSelection.register(ipcMain);
+
   // Live transcribe: `live:transcribe-chunk`, `live:update`, `live:support` (live-ipc.js).
   liveIpc = createLiveIpc({
     engine: engineManager,
@@ -1235,6 +1247,12 @@ app.whenReady().then(async () => {
   // The launch check marks the catalog for the selected model (damaged / missing)
   // from file sizes alone. It never changes the selection and never downloads.
   modelIpc.launchCheck();
+
+  // A restored CPU or server choice is proved once in the background (a failure
+  // marks the row and the record; nothing is switched for the user).
+  setTimeout(() => {
+    modelSelection.proveActive().catch((e) => log('ModelSelect: boot proof failed:', e && e.message));
+  }, 5000).unref?.();
 
   // Only once the record has been restored, so we know whether GPU is even the
   // user's engine. Returns immediately when the files are already on disk.

@@ -106,10 +106,19 @@ function hasRequiredFiles(required, files) {
 
 /**
  * Run the executable once.
+ *
+ * `cwd` is the MODEL folder. sherpa never tells ONNX Runtime where a graph's
+ * external-data file lives, so ORT resolves its relative name against the
+ * process working directory; with cwd = the executable's folder a model that
+ * keeps weights in `<graph>.data` crashed at "Creating recognizer"
+ * (switching-plan R1, reproduced with sherpa-onnx 1.12.23). The executable's
+ * folder stays reachable through an absolute exe path and PATH (its DLLs).
+ * With no `cwd` the old behaviour (the executable's folder) is kept.
+ *
  * @returns {Promise<{success: true, text: string, processingTime: number}
  *   | {success: false, text: '', error: string, code: 'run-failed', processingTime: number}>}
  */
-function runSherpa({ binaryPath, args, timeoutMs = SIDECAR_TIMEOUT_MS, spawnImpl = spawn }) {
+function runSherpa({ binaryPath, args, timeoutMs = SIDECAR_TIMEOUT_MS, spawnImpl = spawn, cwd }) {
   const startTime = Date.now();
   return new Promise((resolve) => {
     const fail = (error) => resolve({
@@ -118,13 +127,14 @@ function runSherpa({ binaryPath, args, timeoutMs = SIDECAR_TIMEOUT_MS, spawnImpl
 
     log(`LocalSidecarAdapter: spawning ${binaryPath} ${args.join(' ')}`);
 
-    const binDir = path.dirname(binaryPath);
+    const exePath = path.resolve(binaryPath); // absolute: the working directory is not the exe's folder
+    const binDir = path.dirname(exePath);
     const env = { ...process.env };
     env.PATH = binDir + path.delimiter + (env.PATH || '');
 
     let child;
     try {
-      child = trackChild(spawnImpl(binaryPath, args, { env, cwd: binDir, windowsHide: true }));
+      child = trackChild(spawnImpl(exePath, args, { env, cwd: cwd || binDir, windowsHide: true }));
     } catch (err) {
       fail(`sherpa-onnx spawn error: ${err.message}`);
       return;
@@ -148,6 +158,7 @@ function runSherpa({ binaryPath, args, timeoutMs = SIDECAR_TIMEOUT_MS, spawnImpl
     });
 
     child.on('close', (code, signal) => {
+      clearTimeout(killTimer);
       const processingTime = Date.now() - startTime;
       // Sizes only: either stream can carry the dictated text.
       log(`LocalSidecarAdapter: sherpa-onnx exited code=${code}, time=${processingTime}ms, ` +

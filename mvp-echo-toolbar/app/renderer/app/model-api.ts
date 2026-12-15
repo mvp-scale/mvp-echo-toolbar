@@ -45,6 +45,8 @@ export interface WireCatalogEntry {
   variant?: string | null;
   bundled?: boolean;
   selected?: boolean;
+  /** Catalog fallback for a job in flight (same shape as `model:selection` `jobs[id]`). */
+  job?: WireJob | null;
   /** Server rows only: false when a saved choice's server is not answering. */
   reachable?: boolean;
   sizes?: unknown;
@@ -59,6 +61,30 @@ export interface WireCatalogEntry {
   source?: string | null;
   actions?: string[];
   error?: string | null;
+}
+
+/** One model's progress in main's selection controller (`model:selection` `jobs[id]`). */
+export interface WireJob {
+  phase?: string;
+  pct?: number | null;
+  reason?: string | null;
+  code?: string | null;
+}
+
+/** The push `model:selection`: main's whole selection state, newest `rev` wins. */
+export interface WireSelection {
+  rev?: number;
+  active?: { modelId?: string; engine?: string } | null;
+  pending?: { modelId?: string; jobId?: string | number } | null;
+  jobs?: Record<string, WireJob> | null;
+}
+
+/** The reply to `select`: flat, as main sends it (not wrapped in `{success, data}`). */
+export interface SelectReply {
+  accepted: boolean;
+  jobId?: string | number;
+  code?: string;
+  reason?: string;
 }
 
 export interface InstallProgressEvent {
@@ -78,6 +104,16 @@ export interface ModelBridge {
   install(modelId: string, variant?: string | null, opts?: { force?: boolean }): PromiseLike<ModelReply>;
   cancel(modelId: string, variant?: string | null): PromiseLike<ModelReply>;
   remove(modelId: string, variant?: string | null): PromiseLike<ModelReply>;
+  /**
+   * THE ONE ACTION: pick a model. Main downloads, verifies and loads it, and
+   * switches only when it works; a newer select supersedes an older one.
+   * Replies at once `{accepted:true, jobId}` or `{accepted:false, code, reason}`.
+   */
+  select(modelId: string): PromiseLike<SelectReply>;
+  /** Optional snapshot of the current selection (a remounted panel asks once). */
+  selection?(): PromiseLike<unknown>;
+  /** Subscribe to `model:selection` pushes; returns the unsubscribe. */
+  onSelection(callback: (selection: WireSelection) => void): Unsubscribe;
   onCatalogChanged(callback: (event?: unknown) => void): Unsubscribe;
   onInstallProgress(callback: (event: InstallProgressEvent) => void): Unsubscribe;
 }
@@ -97,5 +133,17 @@ export async function callModel(work: () => PromiseLike<ModelReply>): Promise<Mo
   } catch (error) {
     if (error instanceof DeadlineError) return { success: false, error: NO_REPLY_MESSAGE, code: 'NO_REPLY' };
     return { success: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** `select`, with a throw or a silent main turned into a rejected reply (never a throw). */
+export async function callSelect(work: () => PromiseLike<SelectReply>): Promise<SelectReply> {
+  try {
+    const reply = await work();
+    if (reply && typeof reply === 'object') return reply;
+    return { accepted: false, code: 'NO_REPLY', reason: 'No answer from the app' };
+  } catch (error) {
+    if (error instanceof DeadlineError) return { accepted: false, code: 'NO_REPLY', reason: NO_REPLY_MESSAGE };
+    return { accepted: false, code: 'ERROR', reason: error instanceof Error ? error.message : String(error) };
   }
 }

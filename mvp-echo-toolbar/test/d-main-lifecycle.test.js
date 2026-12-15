@@ -135,6 +135,18 @@ async function loadMain({ t, argv = [], gotLock = true, files = {}, register, tm
     reportDownloadProgress() {}
     getLastTranscription() { return { text: 'hello' }; }
     noteRendererLost() { this.rendererLost++; }
+    // What the selection controller (app/main/model-selection.js) needs of the engine.
+    setSelectionController(sel) { this._selection = sel; }
+    onGpuReport() { return () => {}; }
+    releaseGpu() {}
+    noteProof() {}
+    async commitModel(modelId) {
+      this.state = { ...this.state, modelId, engine: modelId.startsWith('local-') ? 'local' : 'remote' };
+      return { success: true, modelId };
+    }
+    switchModel(modelId) { return this._selection.switchAndWait(modelId); }
+    get localSidecarAdapter() { return { probe: async () => ({ success: true }) }; }
+    get remoteAdapter() { return { listModels: async () => [] }; }
   }
 
   const electronId = require.resolve('electron');
@@ -998,6 +1010,40 @@ describe('WP4 - the model channels through the real main', () => {
     await h.invoke('webgpu:model-loaded', { variant: 'fp16', source: 'hub' });
     const rec = JSON.parse(fs.readFileSync(path.join(h.modelsDir, 'installed.json'), 'utf8')).records[`${v2.id}/fp16`];
     assert.ok(rec.lastUsedAt);
+  });
+
+  test('model:select and model:get-selection are registered; engine:switch-model is not', async (t) => {
+    const h = await loadMain({ t });
+    assert.ok(h.handlers.has('model:select'));
+    assert.ok(h.handlers.has('model:get-selection'));
+    assert.ok(!h.handlers.has('engine:switch-model'));
+    const snap = await h.invoke('model:get-selection');
+    assert.strictEqual(snap.active.modelId, h.engine().state.modelId);
+    assert.deepStrictEqual(snap.jobs, {});
+  });
+
+  test('model:select refuses an unavailable row with its reason and changes nothing; the engine wrapper goes through the controller', async (t) => {
+    const gone = shipped.list().find((r) => r.status === 'unavailable' && r.engine === 'local');
+    const h = await loadMain({ t });
+    const before = h.engine().state.modelId;
+    const r = await h.invoke('model:select', gone.id);
+    assert.deepStrictEqual([r.accepted, r.code, r.reason], [false, 'model-unavailable', gone.statusReason]);
+    assert.strictEqual(h.engine().state.modelId, before);
+    assert.strictEqual(h.sent('model:selection').length, 0);
+    const viaWrapper = await h.engine().switchModel(gone.id);
+    assert.deepStrictEqual([viaWrapper.success, viaWrapper.code], [false, 'model-unavailable']);
+    assert.strictEqual(h.fetches, 0);
+  });
+
+  test('a select of an installed bundled model is pushed to the windows as model:selection phases', async (t) => {
+    const h = await loadMain({ t });
+    const r = await h.invoke('model:select', 'local-fast');
+    assert.strictEqual(r.accepted, true);
+    await flush();
+    const phases = h.sent('model:selection').map(([, m]) => (m.jobs['local-fast'] || {}).phase).filter(Boolean);
+    assert.strictEqual(phases[0], 'idle');
+    assert.ok(phases.includes('loading'), 'it went through the load proof');
+    assert.ok(phases[phases.length - 1] === 'ready' || phases[phases.length - 1] === 'failed', phases.join(','));
   });
 
   test('the pushes go to the open windows', async (t) => {

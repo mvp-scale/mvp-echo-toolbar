@@ -61,6 +61,16 @@ describe('EN-10 — dictated text stays out of the log', posix, () => {
   });
 });
 
+describe('EN-10 — the load proof never reads or logs the result text', posix, () => {
+  test('probe passes on a result line and the dictated words stay out of the log and the return value', async () => {
+    const a = adapterRunning(`process.stderr.write(${JSON.stringify(RESULT + '\n')});`);
+    const r = await a.probe('local-fast');
+    assert.strictEqual(r.success, true, JSON.stringify(r));
+    assert.ok(!JSON.stringify(r).includes('zebra'));
+    assert.ok(!logged.join('\n').includes('zebra'), logged.join('\n'));
+  });
+});
+
 describe('EN-13 — sidecar output', posix, () => {
   test('exit 0 with no result line is an error, not "no speech", and quotes nothing', async () => {
     const a = adapterRunning(`process.stderr.write('RESULT: ' + ${JSON.stringify(SECRET)} + '\\n');`);

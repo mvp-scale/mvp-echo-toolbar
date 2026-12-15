@@ -179,6 +179,12 @@ describe('LocalModelManager paths come from the row', () => {
     assert.strictEqual(mm.getModelPath('local-fx-a'), path.join(root, 'cpu', 'fxa'));
   });
 
+  test('the run folder is the one holding the graph that has a sidecar', () => {
+    assert.strictEqual(mm.getRunDir('local-fx-td'), path.join(root, 'cpu', 'fxt'));
+    assert.strictEqual(mm.getRunDir('local-fx-a'), path.join(root, 'cpu', 'fxa'));
+    assert.strictEqual(mm.getRunDir('local-nope'), null);
+  });
+
   test('a unknown id has no path, and is not downloaded', () => {
     assert.strictEqual(mm.getModelPath('local-nope'), null);
     assert.strictEqual(mm.isModelDownloaded('local-nope'), false);
@@ -313,6 +319,149 @@ describe('LocalSidecarAdapter through the loaders', posix, () => {
     const states = Object.fromEntries((await a.listModels()).map((m) => [m.id, m.state]));
     assert.strictEqual(states['local-fx-cohere'], 'unavailable');
     assert.strictEqual(states['local-fx-td'], 'available');
+  });
+});
+
+/**
+ * The ORT behaviour measured with the real sherpa-onnx 1.12.23 (probe-models,
+ * switching-plan "Probe results"): a graph's `<name>.data` file is looked up by
+ * its relative name against the PROCESS WORKING DIRECTORY, and a miss aborts
+ * with `cannot get file size ... [<name>]`. This fake child does exactly that
+ * for every flagged file that has a `.data` sidecar; `strictWav` additionally
+ * insists the audio is the generated one-second silent 16 kHz probe clip.
+ */
+function ortLikeSherpa({ strictWav = false, body = '' } = {}) {
+  const bin = path.join(binDir, `ort-${n++}`);
+  fs.writeFileSync(bin, `#!${process.execPath}
+const fs = require('fs'), path = require('path');
+const a = process.argv.slice(2);
+${strictWav ? `const b = fs.readFileSync(a[a.length - 1]);
+if (b.toString('ascii', 0, 4) !== 'RIFF' || b.readUInt32LE(24) !== 16000 || b.length !== 44 + 32000 || b.subarray(44).some((x) => x !== 0)) {
+  process.stderr.write('probe clip is not one second of 16 kHz silence\\n'); process.exit(2);
+}` : ''}
+for (const x of a) {
+  const m = /^--[a-z-]+=(.+)$/.exec(x);
+  if (!m || !m[1].includes(path.sep)) continue;
+  const side = m[1] + '.data';
+  if (fs.existsSync(side) && !fs.existsSync(path.basename(side))) {
+    process.stderr.write('Exception during initialization: filesystem error: cannot get file size: No such file or directory [' + path.basename(side) + ']\\n');
+    process.exit(1);
+  }
+}
+${body}
+process.stderr.write(JSON.stringify({ text: 'SENTINEL-WORDS' }) + '\\n');
+`, { mode: 0o755 });
+  return bin;
+}
+
+describe('sherpa runs in the model folder (R1: external-data sidecars)', posix, () => {
+  test('a model with a .data sidecar loads and transcribes (red on cwd = the exe folder)', async () => {
+    const a = adapterWith(ortLikeSherpa(), { active: 'local-fx-td' });
+    assert.strictEqual((await a.transcribe('/rec.wav')).text, 'SENTINEL-WORDS');
+  });
+
+  test('the old behaviour reproduces the logged crash: cwd = the exe folder cannot find the sidecar', async () => {
+    const bin = ortLikeSherpa();
+    const files = new LocalModelManager({ registry, modelsRoot: root }).getModelFiles('local-fx-td');
+    const r = await transducer.transcribe('/rec.wav', { row: registry.get('local-fx-td'), binaryPath: bin, files });
+    assert.strictEqual(r.success, false);
+    assert.match(r.error, /cannot get file size.*\[enc\.onnx\.data\]/);
+  });
+
+  test('spawn gets an absolute exe, cwd = the model folder, and the exe folder on PATH', async () => {
+    const calls = [];
+    const spawnImpl = (...args) => {
+      calls.push(args);
+      const { EventEmitter } = require('events');
+      const { PassThrough } = require('stream');
+      const child = new EventEmitter();
+      child.pid = 4242; child.kill = () => {};
+      child.stdout = new PassThrough(); child.stderr = new PassThrough();
+      setImmediate(() => { child.stderr.end('{"text":"ok"}\n'); child.emit('close', 0, null); });
+      return child;
+    };
+    const a = new LocalSidecarAdapter({ registry, spawnImpl });
+    a.modelManager = new LocalModelManager({ registry, modelsRoot: root });
+    a.modelManager.getBinaryPath = () => path.join(binDir, 'sherpa');
+    a._saveConfig = () => {};
+    await a.transcribe('/rec.wav', { model: 'local-fx-td' });
+    const [exe, , opts] = calls[0];
+    assert.strictEqual(exe, path.join(binDir, 'sherpa'));
+    assert.ok(path.isAbsolute(exe));
+    assert.strictEqual(opts.cwd, path.join(root, 'cpu', 'fxt'));
+    assert.ok(opts.env.PATH.startsWith(binDir + path.delimiter), opts.env.PATH);
+  });
+
+  test('a loader called without a cwd keeps the old default (the exe folder)', async () => {
+    const calls = [];
+    const spawnImpl = (...args) => { calls.push(args); throw new Error('stop'); };
+    const bin = path.join(binDir, 'sherpa');
+    const r = await ctc.transcribe('/rec.wav', {
+      binaryPath: bin, spawnImpl,
+      files: [{ arg: '--nemo-ctc-model', path: '/m' }, { arg: '--tokens', path: '/t' }],
+    });
+    assert.strictEqual(r.success, false);
+    assert.strictEqual(calls[0][2].cwd, binDir);
+  });
+});
+
+describe('LocalSidecarAdapter.probe: the load proof', posix, () => {
+  const tmpWavs = () => fs.readdirSync(os.tmpdir()).filter((x) => x.startsWith(`mvp-echo-probe-${process.pid}-`));
+
+  test('passes when sherpa loads the model and reads the generated silent clip; the clip is deleted', async () => {
+    const a = adapterWith(ortLikeSherpa({ strictWav: true }), { active: 'local-fx-a' });
+    const r = await a.probe('local-fx-td');
+    assert.strictEqual(r.success, true, JSON.stringify(r));
+    assert.strictEqual(typeof r.processingTime, 'number');
+    assert.deepStrictEqual(tmpWavs(), []);
+  });
+
+  test('does not change the active model and never returns the transcript', async () => {
+    const a = adapterWith(ortLikeSherpa({ strictWav: true }), { active: 'local-fx-a' });
+    const r = await a.probe('local-fx-td');
+    assert.strictEqual(a.activeModelId, 'local-fx-a');
+    assert.ok(!JSON.stringify(r).includes('SENTINEL'));
+  });
+
+  test('a crash is reported with its reason and code, and the clip is still deleted', async () => {
+    const a = adapterWith(ortLikeSherpa({ body: "process.stderr.write('Creating recognizer failed\\n'); process.exit(7);" }));
+    const r = await a.probe('local-fx-td');
+    assert.strictEqual(r.success, false);
+    assert.strictEqual(r.code, 'run-failed');
+    assert.match(r.error, /exited with code 7.*Creating recognizer failed/s);
+    assert.deepStrictEqual(tmpWavs(), []);
+  });
+
+  test('a run that prints no result line is a failed proof, not a pass', async () => {
+    const a = adapterWith(null);
+    const bin = path.join(binDir, 'silent-exit');
+    fs.writeFileSync(bin, `#!${process.execPath}\nprocess.exit(0);\n`, { mode: 0o755 });
+    a.modelManager.getBinaryPath = () => bin;
+    const r = await a.probe('local-fx-td');
+    assert.strictEqual(r.success, false);
+    assert.match(r.error, /unreadable/);
+  });
+
+  test('the timeout is enforced and named', async () => {
+    const bin = path.join(binDir, 'sleeper');
+    fs.writeFileSync(bin, `#!${process.execPath}\nsetTimeout(() => {}, 5000);\n`, { mode: 0o755 });
+    const a = adapterWith(bin);
+    const r = await a.probe('local-fx-td', { timeoutMs: 200 });
+    assert.strictEqual(r.success, false);
+    assert.match(r.error, /timed out/);
+  });
+
+  test('refusals carry their code: unknown, unavailable, stub, not installed, no binary', async () => {
+    const a = adapterWith(ortLikeSherpa());
+    assert.strictEqual((await a.probe('local-nope')).code, 'model-unavailable');
+    assert.strictEqual((await a.probe('local-fx-cohere')).code, 'model-unavailable');
+    assert.strictEqual((await a.probe('local-fx-cactus')).code, 'loader-unavailable');
+    fs.rmSync(path.join(root, 'cpu', 'fxb'), { recursive: true, force: true });
+    assert.strictEqual((await a.probe('local-fx-b')).code, 'not-installed');
+    a.modelManager.getBinaryPath = () => null;
+    const noBin = await a.probe('local-fx-td');
+    assert.strictEqual(noBin.success, false);
+    assert.match(noBin.error, /binary not found/);
   });
 });
 

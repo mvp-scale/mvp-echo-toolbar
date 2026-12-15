@@ -385,3 +385,37 @@ describe('a percentage can never outlive the download it describes', () => {
     }
   });
 });
+
+describe('applyProof — a CPU or server model has a ready / failed notion too', () => {
+  const { applyProof, toPersisted } = require('../app/stt/engine-state');
+  const cpu = () => select(createState(), 'local-fluid-speech-pro');
+
+  test('a passed proof makes the record ready; a failed one says failed with the reason', () => {
+    const ok = applyProof(cpu(), { modelId: 'local-fluid-speech-pro', ok: true });
+    assert.strictEqual(ok.status, 'ready');
+    assert.strictEqual(ok.failure, null);
+    const bad = applyProof(cpu(), { modelId: 'local-fluid-speech-pro', ok: false, message: 'crash at https://x.test/a' });
+    assert.strictEqual(bad.status, 'failed');
+    assert.strictEqual(bad.failure.phase, 'load-proof');
+    assert.ok(!/https/.test(bad.failure.message), 'no URL in the reason');
+  });
+
+  test('a proof about another model, and any proof on a GPU record, changes nothing', () => {
+    const s = cpu();
+    assert.strictEqual(applyProof(s, { modelId: 'local-fast', ok: false }), s);
+    const gpu = select(createState(), 'webgpu-parakeet-0.6b');
+    assert.strictEqual(applyProof(gpu, { modelId: 'webgpu-parakeet-0.6b', ok: false }), gpu);
+  });
+
+  test('ready / failed on a CPU record is not persisted, and selecting again forgets a failure', () => {
+    const bad = applyProof(cpu(), { modelId: 'local-fluid-speech-pro', ok: false, message: 'x' });
+    assert.strictEqual(toPersisted(bad).status, 'unknown');
+    assert.strictEqual(toPersisted(bad).failure, null);
+    assert.strictEqual(select(bad, 'local-fluid-speech-pro').status, 'unknown');
+    assert.strictEqual(restore({ modelId: 'local-fluid-speech-pro', status: 'failed' }).status, 'unknown');
+  });
+
+  test('a downloading status on a CPU record is still stale', () => {
+    assert.strictEqual(select({ ...createState({ engine: 'webgpu', modelId: 'webgpu-parakeet-0.6b' }), status: 'downloading', progress: { pct: 3 } }, 'local-fast').status, 'unknown');
+  });
+});

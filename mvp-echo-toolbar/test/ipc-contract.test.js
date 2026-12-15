@@ -39,7 +39,7 @@ const matchAll = (src, re) => [...src.matchAll(re)].map((m) => m[1]);
 // ── The three lists ────────────────────────────────────────────────────────
 
 const HANDLER_SOURCES = [
-  'app/main/main-simple.js', 'app/main/model-ipc.js', 'app/main/live-ipc.js', 'app/stt/engine-manager.js',
+  'app/main/main-simple.js', 'app/main/model-ipc.js', 'app/main/model-selection.js', 'app/main/live-ipc.js', 'app/stt/engine-manager.js',
 ];
 
 const handlers = new Set(
@@ -182,7 +182,7 @@ describe('the product never tells a user to open a console', () => {
 
 describe('IPC contract - the model picker channels', () => {
   const { CATALOG_CHANGED, INSTALL_PROGRESS } = require('../app/main/model-ipc');
-  const PICKER = ['model:catalog', 'model:install', 'model:cancel', 'model:remove'];
+  const PICKER = ['model:catalog', 'model:install', 'model:cancel', 'model:remove', 'model:select', 'model:get-selection'];
 
   test('every picker channel has a handler, an allowlist entry and a renderer caller', () => {
     const rendererSrc = walk('app/renderer', ['.ts', '.tsx']).map(read).join('\n');
@@ -202,6 +202,27 @@ describe('IPC contract - the model picker channels', () => {
     assert.strictEqual(INSTALL_PROGRESS, 'model:install-progress');
     assert.match(preloadSrc, /onCatalogChanged[\s\S]*?ipcRenderer\.on\('model:catalog-changed'/);
     assert.match(preloadSrc, /onInstallProgress[\s\S]*?ipcRenderer\.on\('model:install-progress'/);
+  });
+});
+
+describe('IPC contract - one selection action', () => {
+  test('model:select / model:get-selection are behind preload methods the renderer calls; model:selection is pushed and listened for', () => {
+    const rendererSrc = walk('app/renderer', ['.ts', '.tsx']).map(read).join('\n');
+    assert.match(preloadSrc, /select: \(modelId\) => ipcRenderer\.invoke\('model:select'/);
+    assert.match(preloadSrc, /selection: \(\) => ipcRenderer\.invoke\('model:get-selection'/);
+    assert.match(preloadSrc, /onSelection[\s\S]*?ipcRenderer\.on\('model:selection'/);
+    assert.match(read('app/main/model-selection.js'), /broadcast\('model:selection'/);
+    for (const verb of ['select', 'onSelection']) assert.match(rendererSrc, new RegExp(`\\.${verb}\\b`), `the renderer never uses model.${verb}`);
+  });
+
+  test('main asks the capture window to load a model through webgpu:load, and preload hands it on', () => {
+    assert.match(read('app/main/model-selection.js'), /webContents\.send\('webgpu:load'/);
+    assert.match(preloadSrc, /onWebgpuLoad[\s\S]*?ipcRenderer\.on\('webgpu:load'/);
+  });
+
+  test('engine:switch-model is gone (EngineManager.switchModel stays, as the wrapper over the same job)', () => {
+    assert.ok(!handlers.has('engine:switch-model'));
+    assert.ok(!allowlist.has('engine:switch-model'));
   });
 });
 

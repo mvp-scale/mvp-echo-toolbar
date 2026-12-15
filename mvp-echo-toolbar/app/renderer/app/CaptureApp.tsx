@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { planCapture, type CapturePlan, type EngineStateRecord } from './capture-plan';
+import { planCapture, routeRetry, type CapturePlan, type EngineStateRecord } from './capture-plan';
 import {
   trimSilence, collectRecording, runRecordingJob, createKeptRecording, createDeferredDispose,
   canRetry, shouldSalvage, emptyReason, type RecordingJob,
@@ -8,13 +8,13 @@ import { createTrayFlasher } from './tray-flash';
 import { createBoundedInit } from './init-gate';
 import {
   initOnEngineState, initOnHotkey, resolveLoadSpec, releaseIfUnwanted, handleModelLost,
+  createLoadRequests, createModelVerdicts, type LoadRequest,
 } from './init-wiring';
 import {
   baselineSignal, refusalSignal, retryRefusal, micErrorSignal, EVENT_SIGNALS, LIVE_SIGNALS, type Signal,
 } from './state-signal';
 import { useLiveTranscribe } from './live/use-live-transcribe';
 import { describeFailure, errorForLog, type Failure } from './webgpu/failure-kind';
-import { createFp16Verdict } from './webgpu/fp16-verdict';
 import { encoderQuantFor } from './webgpu/loaders/quant';
 import {
   withDeadline, createActivitySignal,
@@ -65,6 +65,8 @@ export default function CaptureApp() {
   const downloadedBytesRef = useRef<number | null>(null);
   const hotkeyAtRef = useRef(0);         // t_first_frame start mark
   const recCountRef = useRef(0);         // recording counter for diagnostics line numbering
+  /** The model the init attempt in flight is for (a webgpu:load names one the record does not). */
+  const attemptTargetRef = useRef<string | null>(null);
 
   /** The one way to the tray: nothing is pushed unless it would look different. */
   const pushTrayRef = useRef((tray: string, detail?: string, isBaseline = false) => {
@@ -147,7 +149,8 @@ export default function CaptureApp() {
    */
   const reportDownloadProgress = useCallback((progress: { loaded: number; total: number; pct: number }) => {
     const ipc = (window as any).electron?.ipcRenderer;
-    const modelId = engineStateRef.current?.modelId;
+    // The model this load is for: a webgpu:load names one the record does not yet.
+    const modelId = attemptTargetRef.current ?? engineStateRef.current?.modelId;
     if (!modelId) return;
     ipc?.invoke('webgpu:download-progress', { modelId, ...progress });
   }, []);
@@ -158,21 +161,24 @@ export default function CaptureApp() {
     ipc?.invoke('webgpu:model-failed', { modelId, ...failure })?.catch?.(() => {});
   }, []);
 
-  const [fp16Verdict] = useState(() => createFp16Verdict());
+  /** One fp16 verdict per model: a failed experimental model must not condemn fp16 for the default. */
+  const [fp16Verdicts] = useState(() => createModelVerdicts());
 
   /**
    * One real init attempt. It is only ever run through initGate below, which
    * single-flights it and holds the retry bound. Every await in here must
    * settle, or the gate stays held and no later caller can init.
    */
-  const attemptInit = useCallback(async () => {
+  const attemptInit = useCallback(async (requested?: string) => {
     const api = (window as any).electronAPI;
     // Declared out here so the catch can record which variant failed.
     let encoderQuant: 'fp32' | 'fp16' = 'fp32';
-    // What this attempt is ABOUT; the selection may move while it runs.
-    const modelId = engineStateRef.current?.modelId;
+    // What this attempt is ABOUT: the model main asked for (webgpu:load), else the
+    // selected one. The selection may move while it runs.
+    const modelId = requested ?? engineStateRef.current?.modelId;
+    attemptTargetRef.current = modelId ?? null;
     // A retry is under way, so the record must stop saying 'failed'.
-    if (engineStateRef.current?.status === 'failed') reportReadiness();
+    if (!requested && engineStateRef.current?.status === 'failed') reportReadiness();
     try {
       // Which encoder this machine downloads is a CAPABILITY question, answered
       // here, on this machine, every launch — never a build-time constant.
@@ -185,7 +191,7 @@ export default function CaptureApp() {
       // WebGPU without shader-f16, and Electron 28 reported false on hardware
       // where Chrome reported true.
       const probed: BackendChoice = await probeBackend((navigator as any).gpu, {
-        fp16Broken: fp16Verdict.isBroken(),
+        fp16Broken: fp16Verdicts.for(modelId).isBroken(),
       });
       const backend = probed.backend;
       encoderQuant = probed.encoderQuant;
@@ -229,7 +235,7 @@ export default function CaptureApp() {
       console.log(`CaptureApp: Initializing parakeet.js orchestrator (${backend}, encoder=${encoderQuant}, source=${spec ? 'disk' : 'hub'}, v=${appVersion ?? 'unknown'})...`);
       await orchestratorRef.current.initialize(backend, appVersion, encoderQuant, spec, reportDownloadProgress);
       // fp16 proved itself on this machine.
-      fp16Verdict.noteSuccess(encoderQuant);
+      fp16Verdicts.for(modelId).noteSuccess(encoderQuant);
       console.log('CaptureApp: WebGPU orchestrator ready');
 
       reportReadiness();
@@ -244,7 +250,9 @@ export default function CaptureApp() {
           })
           ?.catch?.(() => {});
       }
-      releaseIfUnwanted(engineStateRef.current, () => deferredDispose.request());
+      // A model main asked for is main's to keep or drop: the selection does not
+      // name it until the proof has passed.
+      if (!requested) releaseIfUnwanted(engineStateRef.current, () => deferredDispose.request());
     } catch (e) {
       // A duplicate/concurrent init request is not a model-load failure —
       // the gate does not count it as a strike.
@@ -257,14 +265,16 @@ export default function CaptureApp() {
       console.warn(`CaptureApp: load failure kind=${failure.kind} phase=${failure.phase}`);
       // Only capability evidence, twice in a row, can condemn fp16. Nothing on
       // this path deletes or downloads anything.
-      if (fp16Verdict.noteFailure(encoderQuant, failure.kind)) {
-        console.warn('CaptureApp: marking fp16 unusable for this session — next attempt will use fp32');
+      if (fp16Verdicts.for(modelId).noteFailure(encoderQuant, failure.kind)) {
+        console.warn('CaptureApp: marking fp16 unusable for this model for this session — its next attempt will use fp32');
       }
       // RETRACT the readiness claim, on every path: a claim that can only be
       // raised is not a status. A cancelled load is not a failed one.
       if (failure.kind === 'cancelled') reportReadiness();
       else reportFailed(modelId, { ...failure, ...(typeof (e as any)?.code === 'string' ? { code: (e as any).code } : {}) });
       throw e; // the gate counts the strike and schedules any retry
+    } finally {
+      attemptTargetRef.current = null;
     }
   }, []);
 
@@ -274,7 +284,8 @@ export default function CaptureApp() {
    */
   const [initGate] = useState(() => createBoundedInit({
     attempt: attemptInit,
-    isBusy: () => orchestratorRef.current.isReady() || orchestratorRef.current.isLoading(),
+    // A webgpu:load in flight owns the orchestrator: no other init starts under it.
+    isBusy: () => orchestratorRef.current.isReady() || orchestratorRef.current.isLoading() || loadRequests.isActive(),
     shouldRetry: () => engineStateRef.current?.engine === 'webgpu',
     resetResourceBudget: () => orchestratorRef.current.resetFailures(),
     isNotAFailure: (e) => e instanceof AlreadyLoadingError,
@@ -284,6 +295,31 @@ export default function CaptureApp() {
     ),
   }));
   const initWebGpuOrchestrator = initGate.init;
+
+  /**
+   * `webgpu:load {modelId, jobId}` from main: load EXACTLY that model and answer
+   * with the usual model-ready / model-failed report for that id. One attempt per
+   * request (no gate strikes, no backoff timer that could answer later).
+   */
+  const [loadRequests] = useState(() => createLoadRequests({
+    loadedModelId: () => orchestratorRef.current.getModelId(),
+    isLoading: () => orchestratorRef.current.isLoading(),
+    loadingModelId: () => attemptTargetRef.current,
+    isBusy: () => isRecordingRef.current || isStartingRef.current || isProcessingRef.current || live.isBusy(),
+    dispose: () => {
+      orchestratorRef.current.dispose();
+      reportReadiness();
+    },
+    resetBudget: () => { initGate.reset(); orchestratorRef.current.resetFailures(); },
+    attempt: attemptInit,
+    reportReady: reportReadiness,
+    reportFailed: (modelId, failure) => reportFailed(modelId, failure),
+    log: (message) => console.log(`CaptureApp: ${message}`),
+  }));
+  const onWebgpuLoad = (req: LoadRequest) => {
+    console.log(`CaptureApp: Received webgpu:load model=${req?.modelId} job=${req?.jobId ?? '-'}`);
+    void loadRequests.request(req);
+  };
 
   /** The one failed recording held in memory for "Retry last recording". */
   const [keptRecording] = useState(() => createKeptRecording({
@@ -301,7 +337,7 @@ export default function CaptureApp() {
   const releaseStaleModel = (state: EngineStateRecord | null): boolean => {
     const orchestrator = orchestratorRef.current;
     const loaded = orchestrator.getModelId();
-    if (!state || state.engine !== 'webgpu' || !loaded || loaded === state.modelId) return false;
+    if (!state || state.engine !== 'webgpu' || !loaded || loaded === state.modelId || loaded === loadRequests.wanted()) return false;
     if (isRecordingRef.current || isStartingRef.current || isProcessingRef.current || live.isBusy() || orchestrator.isLoading()) return false;
     console.log('CaptureApp: the selected GPU model changed — releasing the loaded one');
     orchestrator.dispose();
@@ -312,7 +348,7 @@ export default function CaptureApp() {
   /** The loaded GPU model is not the selected one (so it must not be reported ready). */
   const loadedModelIsStale = (state: EngineStateRecord | null): boolean => {
     const loaded = orchestratorRef.current.getModelId();
-    return !!state && state.engine === 'webgpu' && !!loaded && loaded !== state.modelId;
+    return !!state && state.engine === 'webgpu' && !!loaded && loaded !== state.modelId && loaded !== loadRequests.wanted();
   };
 
   /**
@@ -380,6 +416,7 @@ export default function CaptureApp() {
     const applyEngineState = (state: EngineStateRecord | null) => {
       if (!state) return;
       engineStateRef.current = state;
+      loadRequests.observeState(state);
       // Bytes still moving, so model:ensure is not stalled.
       const loadedBytes = state.progress?.loaded ?? null;
       if (state.status === 'downloading' && loadedBytes !== downloadedBytesRef.current) {
@@ -470,6 +507,18 @@ export default function CaptureApp() {
     const api = (window as any).electronAPI;
     if (!api?.onWebgpuInitOrchestrator) return;
 
+    // Main asks for one specific model. Preload's `onWebgpuLoad` when it has one;
+    // else the raw channel (`ipcRenderer.on` is not allowlisted).
+    let unsubLoad: unknown;
+    let rawLoad: ((_e: unknown, req: LoadRequest) => void) | undefined;
+    const loadIpc = (window as any).electron?.ipcRenderer;
+    if (typeof api.onWebgpuLoad === 'function') {
+      unsubLoad = api.onWebgpuLoad((req: LoadRequest) => onWebgpuLoad(req));
+    } else if (loadIpc?.on) {
+      rawLoad = (_e, req) => onWebgpuLoad(req);
+      loadIpc.on('webgpu:load', rawLoad);
+    }
+
     const unsub = api.onWebgpuInitOrchestrator(() => {
       console.log('CaptureApp: Received webgpu:init-orchestrator from main');
       releaseStaleModel(engineStateRef.current);
@@ -530,6 +579,8 @@ export default function CaptureApp() {
 
     return () => {
       if (typeof unsub === 'function') unsub();
+      if (typeof unsubLoad === 'function') unsubLoad();
+      if (rawLoad) loadIpc?.removeListener?.('webgpu:load', rawLoad);
       if (typeof unsubDispose === 'function') unsubDispose();
       if (typeof unsubReplay === 'function') unsubReplay();
     };
@@ -919,13 +970,24 @@ export default function CaptureApp() {
         ));
         return;
       }
+      // Retry on the model now in use, not the one this was recorded for: that one
+      // may be what failed (R4). The held recording is re-planned, so a failed
+      // retry keeps it for the same place.
+      const route = routeRetry(job, engineStateRef.current, orchestratorRef.current.getModelId());
+      let retryJob = job;
+      if (route.rerouted) {
+        console.warn(`CaptureApp: retry rerouted from ${route.from} to ${route.modelId} (the model now in use)`);
+        ilog(`↻ retry rerouted: ${route.from} → ${route.modelId}`);
+        retryJob = { ...job, plan: { ...job.plan, modelId: route.modelId } };
+        keptRecording.replace(retryJob);
+      }
       const myGen = ++requestGenRef.current;
       const isStale = () => myGen !== requestGenRef.current;
       isProcessingRef.current = true;
       signalRef.current(EVENT_SIGNALS.processing);
       ilog('↻ retrying the last recording');
       try {
-        await deliver(api, job, isStale, performance.now());
+        await deliver(api, retryJob, isStale, performance.now());
       } catch (error: any) {
         console.error('CaptureApp: retry failed:', error);
         if (!isStale()) signalRef.current(EVENT_SIGNALS.transcriptionFailed);

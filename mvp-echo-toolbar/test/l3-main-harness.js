@@ -134,6 +134,18 @@ async function loadMain({ t, cleanups, argv = [], files = {}, welcome = false })
     reportDownloadProgress() {}
     getLastTranscription() { return { text: '' }; }
     noteRendererLost() {}
+    // What the selection controller (app/main/model-selection.js) needs of the engine.
+    setSelectionController(sel) { this._selection = sel; }
+    onGpuReport() { return () => {}; }
+    releaseGpu() {}
+    noteProof() {}
+    async commitModel(modelId) {
+      this.state = { ...this.state, modelId, engine: modelId.startsWith('local-') ? 'local' : 'remote' };
+      return { success: true, modelId };
+    }
+    switchModel(modelId) { return this._selection.switchAndWait(modelId); }
+    get localSidecarAdapter() { return { probe: async () => ({ success: true }) }; }
+    get remoteAdapter() { return { listModels: async () => [] }; }
   }
   const electronId = require.resolve('electron');
   require.cache[electronId] = { id: electronId, filename: electronId, loaded: true, exports: electron };

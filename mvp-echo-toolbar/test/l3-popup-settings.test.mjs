@@ -35,7 +35,7 @@ function clock(t) {
 }
 const advance = async (t, ms) => { await settle(); t.mock.timers.tick(ms); await settle(); };
 
-async function render(Component, { ipc = {}, api = {}, props = {} } = {}) {
+async function render(Component, { ipc = {}, api = {}, props = {}, handlers = {} } = {}) {
   const page = fakeWindow({
     ipc: { ...ipc },
     api: {
@@ -45,11 +45,12 @@ async function render(Component, { ipc = {}, api = {}, props = {} } = {}) {
       ...api,
     },
   });
-  page.window.electron.model = fakeModelBridge(CATALOG);
+  const bridge = fakeModelBridge(CATALOG, handlers);
+  page.window.electron.model = bridge;
   const ui = mount(Component, props);
   mounted.push(ui);
   await settle();
-  return { ui, page };
+  return { ui, page, bridge };
 }
 
 const urlField = (ui) => ui.input((p) => String(p.placeholder).startsWith('http'));
@@ -135,7 +136,6 @@ describe('SettingsPanel — endpoint', () => {
     const { ui, page } = await render(SettingsPanel, {
       ipc: {
         'cloud:get-config': () => new Promise((r) => { answer = r; }),
-        'engine:switch-model': () => ({ success: false, error: 'Remote endpoint not configured' }),
         'cloud:configure': () => ({ success: true }),
       },
     });
@@ -167,9 +167,9 @@ describe('SettingsPanel — endpoint', () => {
     assert.match(ui.text(), /Not a web address/);
   });
 
-  test('a model switch main never answers says so on the row', async (t) => {
+  test('a model select main never answers says so on the row', async (t) => {
     clock(t);
-    const { ui } = await render(SettingsPanel, { ipc: { 'engine:switch-model': never } });
+    const { ui } = await render(SettingsPanel, { handlers: { select: never } });
     const clicked = ui.click(modelRow(ui, 'hosted-fixture'));
     await advance(t, 180_000);
     await clicked;
@@ -193,19 +193,20 @@ describe('SettingsPanel — GPU status and failed loads', () => {
     assert.match(failed.ui.text(), /GPU \(WebGPU\) · not available/);
   });
 
-  test('a failed load says so on the row, nothing polls, and the row still takes a click', async (t) => {
+  test('a failed load says so on the row (main\'s reason), nothing polls, and the row still takes a click', async (t) => {
     clock(t);
-    const { ui, page } = await render(SettingsPanel, {
-      ipc: { 'engine:switch-model': () => ({ success: true }) },
-    });
+    const { ui, bridge } = await render(SettingsPanel);
     await ui.click(modelRow(ui, GPU_ID));
+    assert.deepStrictEqual(bridge.asked('select'), [[GPU_ID]]);
+    await bridge.push({ active: { modelId: 'local-fixture' }, pending: { modelId: GPU_ID, jobId: 'j1' }, jobs: { [GPU_ID]: { phase: 'loading' } } });
+    assert.match(ui.text(), /loading…/);
+    await bridge.push({ active: { modelId: 'local-fixture' }, jobs: { [GPU_ID]: { phase: 'failed', reason: 'GPU model did not load' } } });
     await advance(t, 2000);
-
-    await ui.update({ engineState: { engine: 'webgpu', modelId: GPU_ID, status: 'failed' } });
-    await advance(t, 2000);
-    assert.match(ui.text(), /failed to load/);
+    assert.match(ui.text(), /GPU model did not load/);
+    assert.strictEqual(modelRow(ui, 'local-fixture').props['aria-checked'], true, 'the working model stays active');
     await ui.click(modelRow(ui, GPU_ID));
-    assert.strictEqual(page.asked('engine:switch-model').length, 2);
+    assert.strictEqual(bridge.asked('select').length, 2);
+    assert.strictEqual(bridge.asked('catalog').length, 2, 'one refetch for the settled job, no polling');
   });
 });
 

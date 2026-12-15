@@ -139,3 +139,42 @@ export function planCapture(
     blockedKind: null,
   });
 }
+
+export interface RetryRoute {
+  /** The model the retry runs on. */
+  readonly modelId: string;
+  /** True when that is not the model the recording was planned for. */
+  readonly rerouted: boolean;
+  /** The model the recording was planned for. */
+  readonly from: string;
+}
+
+/**
+ * Where "Retry last recording" goes. A kept recording freezes its plan at record
+ * start, which is right for a switch mid-recording but wrong for a retry minutes
+ * later: after the user moved off a model that failed, retrying on it fails
+ * again. The retry runs on the model now in use when the audio can go there.
+ *
+ *   engine audio (webm)  -> the selected CPU or server model
+ *   raw PCM              -> the GPU model that is loaded (else the selected one)
+ *
+ * Audio the current engine cannot take (raw PCM on the CPU path, webm on the
+ * GPU) keeps its plan: it is never converted or silently moved across engines.
+ */
+export function routeRetry(
+  job: { plan: { modelId: string }; pcm?: unknown; webm?: unknown },
+  state: Pick<EngineStateRecord, 'engine' | 'modelId'> | null,
+  loadedGpuModelId?: string | null,
+): RetryRoute {
+  const from = job.plan.modelId;
+  const same: RetryRoute = { modelId: from, rerouted: false, from };
+  if (!state) return same;
+  let target: string | null = null;
+  if (job.pcm) {
+    if (state.engine === 'webgpu') target = loadedGpuModelId || state.modelId;
+  } else if (state.engine === 'local' || state.engine === 'remote') {
+    target = state.modelId;
+  }
+  if (!target || target === from) return same;
+  return { modelId: target, rerouted: true, from };
+}

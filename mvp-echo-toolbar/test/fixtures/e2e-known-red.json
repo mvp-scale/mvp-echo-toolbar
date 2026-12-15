@@ -1,0 +1,4 @@
+{
+  "comment": "Cells of the switching e2e suite (test/e2e-switching*.test.js) that are EXPECTED TO FAIL today, with the work item that fixes them. A listed cell passes only while its assertion still fails; the day it passes the test fails and says to delete the entry here. Fields: assertion (A1..A9), from (starting selection or *), to (target or scenario label or *), fault (none | drop | sha | load-fail | crash | srv-down | srv-refuses | a scenario mode | *), needs (cwd fix | controller | restore | probation), why.",
+  "entries": []
+}

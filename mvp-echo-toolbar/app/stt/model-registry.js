@@ -160,6 +160,16 @@ function validate(doc) {
         const rel = isSafePath(file.name) ? storeRelative({ ...row, bundled: false }, file) : null;
         if (rel !== null && rels.has(rel)) err(`${fat}: two files of one variant would be stored as ${rel}`);
         if (rel !== null) rels.add(rel);
+        // ORT resolves an external-data file next to its graph (and sherpa runs
+        // with the model folder as its working directory), so a sidecar must be
+        // in its parent's folder under the parent's name (switching-plan R1).
+        if (isStr(file.sidecarOf)) {
+          const parent = files.find((x) => x && x.name === file.sidecarOf);
+          if (!parent) err(`${fat}: sidecarOf ${file.sidecarOf} is not a file of this variant`);
+          else if (path.posix.dirname(file.name) !== path.posix.dirname(parent.name)) {
+            err(`${fat}: sidecar must be in the same folder as ${file.sidecarOf}`);
+          }
+        }
         if (!row.bundled && rel !== null) {
           const owner = stored.get(rel);
           if (owner && owner !== row.id) err(`${fat}: store name ${rel} also used by ${owner}`);

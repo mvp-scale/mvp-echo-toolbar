@@ -118,6 +118,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeAllListeners('webgpu:init-orchestrator');
   },
 
+  // WebGPU -- main asks the window to load THIS model (the selection controller's
+  // load proof): callback gets {modelId, jobId}. The window answers with
+  // webgpu:model-ready / webgpu:model-failed, keyed by modelId.
+  onWebgpuLoad: (callback) => {
+    ipcRenderer.removeAllListeners('webgpu:load');
+    ipcRenderer.on('webgpu:load', (_event, request) => callback(request));
+    return () => ipcRenderer.removeAllListeners('webgpu:load');
+  },
+
   // Diagnostics -- replay a saved WAV through the transcription pipeline
   onReplayAudio: (callback) => {
     ipcRenderer.removeAllListeners('diag:replay-audio');
@@ -145,6 +154,16 @@ contextBridge.exposeInMainWorld('electron', {
     install: (modelId, variant, opts) => ipcRenderer.invoke('model:install', modelId, variant, opts),
     cancel: (modelId, variant) => ipcRenderer.invoke('model:cancel', modelId, variant),
     remove: (modelId, variant) => ipcRenderer.invoke('model:remove', modelId, variant),
+    // THE one action: main downloads, verifies, load-proves and only then switches.
+    // Answers `{accepted, jobId}` or `{accepted: false, code, reason}` (flat, not wrapped).
+    select: (modelId) => ipcRenderer.invoke('model:select', modelId),
+    // The current `model:selection` payload (a remounted panel asks once).
+    selection: () => ipcRenderer.invoke('model:get-selection'),
+    onSelection: (callback) => {
+      const listener = (_event, data) => callback(data);
+      ipcRenderer.on('model:selection', listener);
+      return () => ipcRenderer.removeListener('model:selection', listener);
+    },
     onCatalogChanged: (callback) => {
       const listener = (_event, data) => callback(data);
       ipcRenderer.on('model:catalog-changed', listener);
@@ -160,9 +179,9 @@ contextBridge.exposeInMainWorld('electron', {
     invoke: (channel, ...args) => {
       const validChannels = [
         'cloud:configure', 'cloud:test-connection', 'cloud:get-config',
-        'engine:switch-model', 'engine:get-state',
+        'engine:get-state',
         'model:ensure',
-        'model:catalog', 'model:install', 'model:cancel', 'model:remove',
+        'model:catalog', 'model:install', 'model:cancel', 'model:remove', 'model:select', 'model:get-selection',
         'debug:open-devtools', 'debug:renderer-log',
         'webgpu:check-availability',
         'webgpu:model-ready', 'webgpu:download-progress',

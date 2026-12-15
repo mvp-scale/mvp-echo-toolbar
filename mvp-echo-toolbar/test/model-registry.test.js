@@ -198,6 +198,20 @@ describe('validator rejects bad rows', () => {
     assert.match(errorsOf(docWith((m) => { delete row(m, 'local-fast').variants.int8.files[0].arg; })), /needs key, arg or sidecarOf/);
     assert.match(errorsOf(docWith((m) => { row(m, 'local-fluid-speech-pro').variants = {}; })), /has no variants/);
   });
+  test('a sidecar must sit in the same folder as its parent file (R1)', () => {
+    const files = (m) => row(m, 'local-fluid-speech-pro').variants.int8.files;
+    assert.strictEqual(reg.validate(DATA).ok, true);
+    assert.match(errorsOf(docWith((m) => {
+      files(m).find((f) => f.sidecarOf === 'encoder-model.int8.onnx').name = 'weights/encoder-model.int8.onnx.data';
+    })), /sidecar must be in the same folder as encoder-model\.int8\.onnx/);
+    assert.match(errorsOf(docWith((m) => {
+      files(m).find((f) => f.sidecarOf === 'joiner.int8.onnx').sidecarOf = 'missing.onnx';
+    })), /sidecarOf missing\.onnx is not a file of this variant/);
+    // A parent and sidecar that share a subfolder are fine.
+    assert.strictEqual(reg.validate(docWith((m) => {
+      for (const f of files(m)) if (f.name.startsWith('decoder.int8')) { f.name = `sub/${f.name}`; if (f.sidecarOf) f.sidecarOf = `sub/${f.sidecarOf}`; }
+    })).ok, true);
+  });
   test('a document without models', () => {
     assert.strictEqual(reg.validate({}).ok, false);
     assert.strictEqual(reg.validate(null).ok, false);

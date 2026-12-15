@@ -149,6 +149,22 @@ class LocalModelManager {
   }
 
   /**
+   * The folder sherpa must run in: the one holding the graph whose external
+   * data (`sidecarOf`) ORT resolves against the working directory. For a flat
+   * row that is the model folder; null when the model has no location.
+   */
+  getRunDir(modelId) {
+    const row = rowFor(this.registry, modelId);
+    const dir = this.getModelPath(modelId);
+    if (!row || !dir || row.bundled) return dir;
+    const files = rowFiles(row);
+    const side = files.find((f) => f && f.sidecarOf);
+    const parent = side && files.find((f) => f && f.name === side.sidecarOf);
+    const paths = parent ? this._storedPaths(row, [parent]) : null;
+    return paths ? path.dirname(paths[0]) : dir;
+  }
+
+  /**
    * The files a loader names with a flag: `[{arg, path}]`. Empty when the model
    * has no location. Existence is NOT checked here (see isModelDownloaded).
    */

@@ -93,6 +93,7 @@ function sourceNote(row, source) {
  * @param {Function} [deps.log]
  * @param {object}   [deps.installerOverrides] passed to createInstaller (tests)
  * @param {object}   [deps.installsMod]  default: ./model-installs
+ * @param {Function} [deps.mayInstall]   (modelId) => boolean: true while the selection controller is loading that model
  */
 function createModelIpc(deps) {
   const {
@@ -107,7 +108,10 @@ function createModelIpc(deps) {
     log = () => {},
     installerOverrides = {},
     installsMod = modelInstalls,
+    /** (modelId) => true while the user's own selection of this model is loading it: `ensure` may then fetch a variant it was never asked to install. */
+    mayInstall: mayInstallDep = () => false,
   } = deps;
+  let mayInstall = mayInstallDep;
   if (!root) throw new Error('createModelIpc: root is required');
   if (!engine) throw new Error('createModelIpc: engine is required');
 
@@ -122,6 +126,12 @@ function createModelIpc(deps) {
   const ensuring = new Map();
   /** key -> last failed `ensure`/prefetch message, for the catalog. */
   const lastEnsureError = new Map();
+  /** The quantisation the renderer last asked `ensure` for (what this GPU can run); null until it asks. */
+  let quantHint = null;
+  /** The selection controller (set once it exists): the catalog shows its jobs. */
+  let selection = null;
+  /** Listeners of download progress (the controller turns it into a job percentage). */
+  const progressListeners = new Set();
 
   const push = (channel, payload) => {
     try { broadcast(channel, payload); } catch (_e) { /* a window going away must not break a download */ }
@@ -136,6 +146,7 @@ function createModelIpc(deps) {
     onProgress: (p) => {
       progress.set(keyOf(p.modelId, p.variant), p);
       push(INSTALL_PROGRESS, p);
+      tellProgress(p);
     },
     onChanged: (c) => {
       const key = keyOf(c.modelId, c.variant);
@@ -146,6 +157,12 @@ function createModelIpc(deps) {
     log,
     ...installerOverrides,
   });
+
+  function tellProgress(p) {
+    for (const fn of progressListeners) {
+      try { fn(p); } catch (_e) { /* a listener must not break a download */ }
+    }
+  }
 
   const records = () => {
     try { return installs.all() || {}; } catch (_e) { return {}; }
@@ -391,7 +408,58 @@ function createModelIpc(deps) {
       if (rec.lastUsedAt > best[row.engine]) { best[row.engine] = rec.lastUsedAt; lastUsed[row.engine] = id; }
     }
     const models = [...groups.local, ...groups.webgpu, ...groups.remote];
-    return { models, groups, selected, installer: installer.snapshot(), lastUsed };
+    // The selection controller's job for each row (the picker's fallback when it missed a push).
+    const jobs = selection ? selection.jobs() : {};
+    for (const m of models) m.job = jobs[m.id] || null;
+    return { models, groups, selected, installer: installer.snapshot(), lastUsed, selection: selection ? selection.snapshot() : null };
+  }
+
+  // ── What the selection controller asks ──
+
+  /**
+   * What a select must install first: `{known, bundled, variant, needsInstall}`.
+   * A GPU row follows the quantisation this machine asked for (fp32 on a GPU
+   * without shader-f16); with no answer yet, any installed variant will do.
+   */
+  function installPlan(modelId) {
+    const row = registry.get(modelId);
+    if (!row) return { known: false, bundled: false, variant: null, needsInstall: false };
+    if (row.bundled) return { known: true, bundled: true, variant: primaryVariant(row), needsInstall: false };
+    const recs = records();
+    const names = Object.keys(row.variants || {});
+    const views = names.map((v) => variantView(row, v, recs));
+    const hinted = row.engine === 'webgpu' && quantHint && names.includes(quantHint) ? quantHint : null;
+    const state = (v) => (views.find((x) => x.variant === v) || {}).state;
+    let variant = hinted;
+    if (!variant) variant = names.find((v) => ['installed', 'damaged'].includes(state(v))) || primaryVariant(row);
+    const needsInstall = !variant || state(variant) !== 'installed';
+    return { known: true, bundled: false, variant, needsInstall, state: state(variant) };
+  }
+
+  /**
+   * The files of an installed variant are all there at their recorded size, and
+   * (once, for a record whose files were never hashed) match their sha256.
+   * @returns {Promise<{ok: boolean, code?: string, reason?: string}>}
+   */
+  async function verifyFiles(modelId, variant) {
+    const row = registry.get(modelId);
+    if (!row || row.bundled) return { ok: true };
+    const rec = await installs.get(keyOf(modelId, variant));
+    if (!rec) return { ok: false, code: 'not-installed', reason: 'The model has no install record.' };
+    const r = modelInstalls.launchCheck(rec, root);
+    if (!r.ok) {
+      marks.set(keyOf(modelId, variant), { code: r.code, missing: r.missing, wrongSize: r.wrongSize });
+      return { ok: false, code: r.code, reason: `${r.missing.length + r.wrongSize.length} model file(s) missing or the wrong size.` };
+    }
+    if (!rec.verifiedAt && (rec.files || []).some((f) => f.sha256)) {
+      const v = await installer.verify(modelId, variant);
+      if (v.success && v.ok === false) {
+        marks.set(keyOf(modelId, variant), { code: 'damaged', missing: [], wrongSize: v.damaged });
+        return { ok: false, code: 'damaged', reason: `${v.damaged.length} model file(s) failed their checksum.` };
+      }
+    }
+    marks.delete(keyOf(modelId, variant));
+    return { ok: true };
   }
 
   // ── Actions ──
@@ -621,6 +689,7 @@ function createModelIpc(deps) {
           progress.set(key, p);
           push(INSTALL_PROGRESS, p);
           engine.reportDownloadProgress({ modelId: reportAs, loaded, total, pct });
+          tellProgress(p);
         },
       });
       progress.delete(key);
@@ -694,6 +763,9 @@ function createModelIpc(deps) {
       // A row that does not publish the quantisation the renderer probed (fp32-only
       // rows on a shader-f16 GPU) answers with its own default, and says which.
       let v = variant;
+      // What the renderer asks for is what this GPU can run: remembered so the
+      // next select installs that variant up front.
+      if (typeof v === 'string' && QUANT_NAMES.includes(v)) quantHint = v;
       if (typeof v === 'string' && QUANT_NAMES.includes(v) && !Object.hasOwn(row.variants || {}, v) && primaryVariant(row)) {
         v = primaryVariant(row);
       }
@@ -701,6 +773,20 @@ function createModelIpc(deps) {
         return { success: false, error: `unknown model variant: ${variant}`, code: 'model-unavailable' };
       }
       const manifest = store.manifestFromRow(row);
+      // The user is selecting this model right now: that is the consent to fetch
+      // the variant this GPU needs (fp32 without shader-f16), not only the default.
+      const consent = Boolean(mayInstall(row.id));
+      let fellBackFrom = null;
+      if (!consent && !row.legacyNames && !store.isComplete(v, root, manifest)) {
+        // Not selected, and the requested variant is not on disk. Another variant
+        // the user installed is better than "not installed": load that and say so.
+        const alt = Object.keys(manifest).find((n) => n !== v && store.isComplete(n, root, manifest) && records()[keyOf(row.id, n)]);
+        if (alt) {
+          log(`ModelStore: ${row.id} has no ${v} files; loading the installed ${alt} variant instead`);
+          fellBackFrom = v;
+          v = alt;
+        }
+      }
       if (!store.isComplete(v, root, manifest)) {
         // Something has to be fetched. A row with no source cannot be (never the v2 release).
         const source = store.sourceFor(row);
@@ -712,7 +798,7 @@ function createModelIpc(deps) {
         // a record is repaired; an install already in flight is waited for.
         const key = keyOf(row.id, v);
         const installing = ['installing', 'queued'].includes(installer.stateOf(row.id, v).state);
-        if (!row.legacyNames && !installing && !records()[key]) {
+        if (!row.legacyNames && !installing && !consent && !records()[key]) {
           return { success: false, error: `${row.label || row.id} is not installed. Install it from Settings.`, code: 'not-installed' };
         }
       }
@@ -720,6 +806,7 @@ function createModelIpc(deps) {
       // engine never has a listening socket at all. start() is idempotent.
       const addr = await withDeadline(startServer(), DEADLINES.MODEL_SERVER_START_MS, 'model server start');
       if (store.isComplete(v, root, manifest)) log(`ModelStore: ${v} already on disk — no download`);
+      else if (consent && !records()[keyOf(row.id, v)]) log(`ModelStore: fetching the ${v} variant of ${row.id}: it is the one this GPU runs`);
       const res = await ensureFiles(row, v, modelId ?? row.id);
       // The port, never the token: the log is pasted into issues.
       log(`ModelStore: serving ${variant} on 127.0.0.1:${addr.port}`);
@@ -730,6 +817,7 @@ function createModelIpc(deps) {
       return {
         success: true,
         variant: v,
+        ...(fellBackFrom ? { fellBackFrom } : {}),
         ...(built && built.spec ? { spec: built.spec } : {}),
         urls: res.urls,
         filenames: res.filenames,
@@ -798,6 +886,11 @@ function createModelIpc(deps) {
     register, catalog, install, cancel, remove,
     adopt, launchCheck, touchLoaded, watchLocalUse, watchSelection, detailLine, modelLoaded, ensure, prefetch,
     installer, marks,
+    installPlan, verifyFiles,
+    setSelection: (sel) => { selection = sel; },
+    setMayInstall: (fn) => { mayInstall = typeof fn === 'function' ? fn : () => false; },
+    onInstallProgress: (fn) => { progressListeners.add(fn); return () => progressListeners.delete(fn); },
+    quantHint: () => quantHint,
   };
 }
 

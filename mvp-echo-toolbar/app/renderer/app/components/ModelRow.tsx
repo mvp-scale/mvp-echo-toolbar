@@ -23,8 +23,9 @@ const TONE_CLASS = {
 const stop = (e: any) => e?.stopPropagation?.();
 
 /**
- * One model, one 26px line: radio dot, compact name, then one short status on the
- * right (size, percent or a red reason). A thin bar runs under the row while it
+ * One model, one 26px line: radio dot (filled only for the ACTIVE model, a ring
+ * while main works on it), compact name, then one short status on the right
+ * (size, phase, percent or a red reason). A thin bar runs under the row while it
  * downloads. No buttons, tags or prose; the only control is the hover-only menu.
  */
 export default function ModelRow({
@@ -36,13 +37,17 @@ export default function ModelRow({
       data-model-id={entry.id}
       role="radio"
       aria-checked={entry.selected}
+      aria-busy={status.pending || undefined}
+      data-pending={status.pending ? 'true' : undefined}
       onClick={() => onSelect(entry)}
       onMouseLeave={() => { if (menuOpen) onCloseMenu?.(entry); }}
       className="group relative flex items-center gap-2.5 h-[26px] px-3 cursor-pointer hover:bg-muted/50"
     >
       <span
         className={`w-3 h-3 rounded-full shrink-0 border ${
-          entry.selected ? 'border-primary bg-primary ring-2 ring-inset ring-background' : 'border-muted-foreground/50'
+          entry.selected
+            ? 'border-primary bg-primary ring-2 ring-inset ring-background'
+            : status.pending ? 'border-primary border-2 animate-pulse' : 'border-muted-foreground/50'
         }`}
       />
       <span className="flex-1 min-w-0 truncate text-[12px] text-foreground">{displayName(entry)}</span>

@@ -9,7 +9,7 @@
  *   cloud:get-config       - returns active adapter config
  *   cloud:configure        - updates active adapter config
  *   cloud:test-connection  - availability + health check
- *   engine:switch-model    - delegate model switch to active adapter
+ *   (model switching is `model:select`, main/model-selection.js; `switchModel` below is its thin wrapper)
  *   processAudio           - main transcription entry point
  */
 
@@ -26,7 +26,7 @@ const { validateEndpointUrl } = require('./endpoint-url');
 const { trackChild } = require('../main/child-registry');
 const {
   DEFAULT_MODEL, createState, restore, select, engineForModel, applyModelReady, applyDownloadProgress,
-  sameVisibleState, toPersisted, applyModelFailed, applyDownloadFailed,
+  sameVisibleState, toPersisted, applyModelFailed, applyDownloadFailed, applyProof,
 } = require('./engine-state');
 const { mark, sinceStart } = require('../main/timing');
 
@@ -106,6 +106,12 @@ class EngineManager {
 
     /** Cleared by --no-failed-state: a failed load then reads as 'loading', as before. */
     this.failedStateEnabled = true;
+
+    /** The main-process selection controller (model-selection.js); null in a bare manager. */
+    this._selection = null;
+
+    /** Listeners of the capture window's load reports (the controller's load proof). */
+    this._gpuListeners = new Set();
 
     /** Lazy getters for windows; resolved at IPC-call time, not setupIPC time. */
     this._getHiddenWindow = () => null;
@@ -537,6 +543,13 @@ class EngineManager {
    * @returns {Promise<{success: boolean, text: string, processingTime: number, engine: string, language: string, model: string, error?: string}>}
    */
   async processAudio(audioData, options = {}) {
+    const opts = this._rerouteRetry(options);
+    const result = await this._processAudio(audioData, opts);
+    this._noteDictation(opts.model, result);
+    return result;
+  }
+
+  async _processAudio(audioData, options = {}) {
     const webmPath = path.join(
       os.tmpdir(),
       `mvp-echo-audio-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.webm`
@@ -631,6 +644,12 @@ class EngineManager {
    * @returns {Promise<{success: boolean, text: string, processingTime: number, error?: string, code?: string}>}
    */
   async processPcm(pcm, options = {}) {
+    const result = await this._processPcm(pcm, options);
+    this._noteDictation(options.model, result);
+    return result;
+  }
+
+  async _processPcm(pcm, options = {}) {
     const started = Date.now();
     const failure = (error, code) => ({
       success: false, text: '', processingTime: Date.now() - started, error, ...(code ? { code } : {}),
@@ -693,6 +712,114 @@ class EngineManager {
     }
   }
 
+
+  // ── Selection controller hooks ──
+
+  /** Attach the controller. `switchModel` then goes through it. */
+  setSelectionController(selection) {
+    this._selection = selection || null;
+  }
+
+  /** Tell the capture window to drop its loaded GPU model. */
+  releaseGpu() {
+    this._releaseWebGpuOrchestrator();
+  }
+
+  /** Subscribe to the capture window's load reports: `{kind: 'ready'|'failed', modelId, ...}`. Returns the unsubscribe. */
+  onGpuReport(fn) {
+    this._gpuListeners.add(fn);
+    return () => this._gpuListeners.delete(fn);
+  }
+
+  _emitGpu(report) {
+    for (const fn of [...this._gpuListeners]) {
+      try { fn(report); } catch (err) { log('EngineManager: a load-report listener failed:', err && err.message); }
+    }
+  }
+
+  /** The controller learns how a dictation on a model ended (probation). Never throws. */
+  _noteDictation(modelId, result) {
+    if (!this._selection || !result) return;
+    try {
+      this._selection.noteDictation({
+        modelId: modelId || (this.state && this.state.modelId) || null,
+        success: result.success === true,
+        code: result.code,
+      });
+    } catch (err) {
+      log('EngineManager: probation bookkeeping failed:', err && err.message);
+    }
+  }
+
+  /**
+   * A kept recording is retried on the model now in use when the model it was
+   * recorded for is no longer the active one (it failed, or the user moved on).
+   * Only CPU and server targets can be rerouted here: a GPU model runs in the
+   * capture window, which makes that choice itself from `model:selection`.
+   */
+  _rerouteRetry(options = {}) {
+    if (!options.retry || !options.model || !this.state) return options;
+    const active = this.state.modelId;
+    if (options.model === active || engineForModel(active) === 'webgpu') return options;
+    log(`EngineManager: retry rerouted from ${options.model} to ${active}: the recorded model is not the one in use`);
+    return { ...options, model: active, rerouted: true };
+  }
+
+  /**
+   * Make `modelId` THE selection after its load proof passed (or, for a restore,
+   * without one): bookkeeping in the adapter, the record, the file on disk, and
+   * the previous engine's runtime released. The only writer besides the legacy
+   * path below. Failures are failures: the record is left as it was.
+   *
+   * @param {string} modelId
+   * @param {{ready?: boolean}} [opts]  ready: true = the proof passed (status 'ready'); false = a restore, the status follows the capture window's reports
+   * @returns {Promise<{success: boolean, modelId?: string, previous?: string, error?: string, code?: string}>}
+   */
+  async commitModel(modelId, { ready = true } = {}) {
+    const row = rowFor(resolveRegistry(this._registryOpt), modelId);
+    const selectable = selectability(row);
+    if (!selectable.ok) return { success: false, error: selectable.reason, code: selectable.code };
+
+    let previous = this.state || createState();
+    if (this._stateUnread) {
+      const stored = this._loadEngineState();
+      if (!this._stateUnread && stored) previous = { ...previous, ...stored };
+    }
+    const engine = engineForModel(modelId);
+    try {
+      if (engine === 'webgpu') await this.webgpuAdapter.switchModel(modelId);
+      else if (engine === 'local') await this.localSidecarAdapter.switchModel(modelId);
+      else this.remoteAdapter.configure({ model: modelId });
+    } catch (error) {
+      return { success: false, error: error.message, ...(error.code && typeof error.code === 'string' ? { code: error.code } : {}) };
+    }
+    let next;
+    try {
+      next = { ...select(previous, modelId), userSelectSeq: (previous.userSelectSeq || 0) + 1 };
+    } catch (error) {
+      log('EngineManager: refusing an invalid selection:', error.message);
+      return { success: false, error: error.message };
+    }
+    if (ready) {
+      next = engine === 'webgpu' ? applyModelReady(next, true) : applyProof(next, { modelId, ok: true });
+      if (engine === 'webgpu') this.webgpuAdapter.modelManager.setReady(true, modelId);
+    }
+    ++this._switchGen;
+    this._pendingSwitch = null;
+    this._applyState(next);
+    this._saveEngineState(next);
+    log(`EngineManager: selected ${modelId} (engine ${next.engine})`);
+    if (previous.engine === 'webgpu' && next.engine !== 'webgpu') this._releaseWebGpuOrchestrator();
+    return { success: true, modelId, previous: previous.modelId };
+  }
+
+  /** A CPU or server model's load proof ended (boot-time proof of the restored choice). Not persisted. */
+  noteProof({ modelId, ok, message } = {}) {
+    if (!this.state) return;
+    const next = applyProof(this.state, { modelId, ok, message });
+    if (next !== this.state && !sameVisibleState(this.state, next)) this._applyState(next);
+  }
+
   /**
    * Select a model. The most recent selection is THE selection.
    *
@@ -714,6 +841,17 @@ class EngineManager {
    * @returns {Promise<{success: boolean, modelId?: string, warning?: string, error?: string}>}
    */
   async switchModel(modelId) {
+    // With the controller (always, in the app) this is only a wrapper: the click
+    // is a `model:select` job, and this resolves when that job ends.
+    if (this._selection) return this._selection.switchAndWait(modelId);
+    return this._switchWithoutController(modelId);
+  }
+
+  /**
+   * Commit-first selection, kept for a bare manager (unit tests): no download, no
+   * load proof, so no controller to run them. The app never takes this path.
+   */
+  async _switchWithoutController(modelId) {
     // A row the registry says this build cannot run is refused before anything
     // changes: the current selection keeps working and the row's own reason is
     // what the user reads. Unknown ids and remote ids are not the registry's to refuse.
@@ -783,8 +921,9 @@ class EngineManager {
       if (timed.engine !== 'webgpu') this._markSwitch(timed, 'activation_complete');
       return { success: true, modelId, ...(done === false ? { superseded: true } : {}) };
     } catch (error) {
-      log(`EngineManager: ${modelId} is selected, but the engine reported: ${error.message}`);
-      return { success: true, modelId, warning: error.message };
+      log(`EngineManager: switching to ${modelId} failed: ${error.message}`);
+      // A failure, not a success with a note (`warning` stays for older readers of this path).
+      return { success: false, modelId, error: error.message, warning: error.message, code: error.code || 'switch-failed' };
     }
   }
 
@@ -950,10 +1089,6 @@ class EngineManager {
       return this.state || null;
     });
 
-    ipcMain.handle('engine:switch-model', async (_event, modelId) => {
-      return await this.switchModel(modelId);
-    });
-
     // ── Audio processing (used by CaptureApp via preload) ──
 
     ipcMain.handle('processAudio', async (_event, audio, options) => {
@@ -982,6 +1117,7 @@ class EngineManager {
       const ready = named ? !!report.ready : report;
       const selectedGpuId = this.state && this.state.engine === 'webgpu' ? this.state.modelId : undefined;
       const readyId = (named && report.modelId) || selectedGpuId;
+      this._emitGpu({ kind: 'ready', ready: !!ready, modelId: (named && report.modelId) || null, selectedId: selectedGpuId });
       // A report about a model other than the selected one is stale (the user
       // switched while it loaded or while a session held it). Applying it would
       // label the selected model ready on the strength of another's files.
@@ -1021,6 +1157,7 @@ class EngineManager {
     });
 
     ipcMain.handle('webgpu:model-failed', async (_event, failure) => {
+      this._emitGpu({ kind: 'failed', modelId: (failure && failure.modelId) || null, failure: failure || {} });
       this.noteModelFailed(failure || {});
       return { success: true };
     });
@@ -1038,6 +1175,8 @@ class EngineManager {
         model: result.model,
       };
       this._notifyPopup();
+      // A GPU dictation that produced a result is that model's proof of use.
+      this._noteDictation(result.model, { success: true });
       return { success: true };
     });
 

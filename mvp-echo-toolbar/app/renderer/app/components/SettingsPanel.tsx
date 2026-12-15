@@ -2,26 +2,26 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { endpointStatusLabel, type EndpointProbe } from '../engine-status-label';
 import { saveEndpoint, saveAndTestEndpoint, saveAppSetting } from '../endpoint-save';
 import type { EngineStateRecord } from '../capture-plan';
-import { DeadlineError, withDeadline } from '../deadlines';
+import { withDeadline } from '../deadlines';
 import {
-  boundedIpc, ipcDeadlineMs, settleOrLate, gpuInfoAfterCheckError, NO_REPLY_MESSAGE, IPC_REPLY_DEADLINE_MS,
+  boundedIpc, ipcDeadlineMs, settleOrLate, gpuInfoAfterCheckError, IPC_REPLY_DEADLINE_MS,
 } from '../ipc-deadlines';
 import { ilog } from '../diag';
-import { callModel, getModelBridge, type InstallProgressEvent } from '../model-api';
+import { callModel, callSelect, getModelBridge, type InstallProgressEvent } from '../model-api';
 import {
-  GROUP_TITLES, blockedReason, canManage, detailLogLines, groupCatalog, installAcknowledged,
-  installSucceeded, needsDownload, normalizeCatalog, replyCancelled, replyError, rowStatus,
-  type ModelEntry, type RowContext,
+  GROUP_TITLES, blockedReason, canManage, detailLogLines, groupCatalog, jobBusy, jobFailed, needsDownload,
+  normalizeCatalog, normalizeSelection, replyCancelled, replyError, rowStatus, settledJobs,
+  type ModelEntry, type Selection,
 } from '../model-catalog-view';
 import ModelRow from './ModelRow';
 import ShortcutsRow from './ShortcutsRow';
 
-/** What one row is doing or saying right now. Cleared by the next action on it. */
+/** What a row says about the last click or menu action on it (cleared by the next one). */
 interface CardUi {
-  /** An install call from this window is in flight. */
+  /** A re-download started from this window is running. */
   installing?: boolean;
-  pending?: 'switch' | 'remove';
-  /** Why the last action on this row failed, as main wrote it. */
+  removing?: boolean;
+  /** Why the last action on this row was refused, as main wrote it. */
   error?: string;
 }
 
@@ -30,21 +30,17 @@ type MicReadinessMode = 'keep-ready' | 'release-each';
 /** Long enough to cover normal typing, short enough to feel like autosave. */
 const SAVE_DEBOUNCE_MS = 700;
 
-/** The engine's own record, only for the selected model, only while it says something. */
-function liveFor(e: ModelEntry, engineState: EngineStateRecord | null): RowContext['live'] {
-  return e.selected && engineState?.modelId === e.id
-    && (engineState.status === 'loading' || engineState.status === 'downloading' || engineState.status === 'failed')
-    ? { status: engineState.status, pct: engineState.progress?.pct ?? null }
-    : null;
-}
-
 /**
- * `engineState` arrives as a prop rather than through a second 'engine:state'
- * subscription, because PopupApp already holds the record for StatusIndicator.
- * A duplicate listener inside this component is what produced the orphaned
- * poll it already had to fix once.
+ * The model picker is a PURE VIEW of main's selection controller. One click is
+ * one `model:select`; main downloads, verifies and loads, and pushes
+ * `model:selection` {rev, active, pending, jobs}. The radio is `active`; a row's
+ * phase, percent or red reason is its job. The job lives in main, so closing and
+ * reopening this panel mid-download shows it again.
+ *
+ * `engineState` (PopupApp passes it for StatusIndicator) is no longer read here:
+ * the selection push is the one observable state.
  */
-export default function SettingsPanel({ engineState = null }: { engineState?: EngineStateRecord | null }) {
+export default function SettingsPanel(_props: { engineState?: EngineStateRecord | null } = {}) {
   // Starts EMPTY. It used to be seeded with a real LAN address, so the field
   // displayed a URL that had never been saved — the endpoint looked configured
   // while the adapter had none, and selecting a hosted model failed with
@@ -56,10 +52,12 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
   /** The picker's rows, from `model:catalog`. null until the first answer. */
   const [catalog, setCatalog] = useState<ModelEntry[] | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
-  /** Empty until config, the catalog or the engine record says which model is chosen. */
-  const [selectedModelId, setSelectedModelId] = useState('');
+  /** main's selection state (newest `rev`); null until a push or snapshot arrives. */
+  const [selection, setSelection] = useState<Selection | null>(null);
+  /** Only a fallback for which model is chosen, before main has said. */
+  const [configModelId, setConfigModelId] = useState('');
   const [cardUi, setCardUi] = useState<Record<string, CardUi>>({});
-  /** Download percent per model, from `model:install-progress`. */
+  /** Download percent per model for a re-download, from `model:install-progress`. */
   const [progress, setProgress] = useState<Record<string, number>>({});
   /** The row whose hover menu is open. */
   const [menuId, setMenuId] = useState<string | null>(null);
@@ -82,14 +80,11 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
   const aliveRef = useRef(true);
   /** Newest catalog request wins; an older answer arriving late is dropped. */
   const catalogSeqRef = useRef(0);
-  /** Installs the user started with "Install and use": switch only after they succeed. */
-  const useAfterInstallRef = useRef<Set<string>>(new Set());
-  /** Installs main only acknowledged; the catalog says when they finish. */
-  const ackedInstallsRef = useRef<Set<string>>(new Set());
   const catalogRef = useRef<ModelEntry[]>([]);
-  /** The latest row states, for handlers that must not go stale between renders. */
-  const uiRef = useRef<Record<string, CardUi>>({});
-  uiRef.current = cardUi;
+  /** The newest selection, for handlers that must not go stale between renders. */
+  const selectionRef = useRef<Selection | null>(null);
+  /** Models seen downloading in this window: their `ready` is logged as "installed". */
+  const downloadedRef = useRef<Set<string>>(new Set());
 
   const patchUi = useCallback((id: string, patch: Partial<CardUi>) => {
     setCardUi((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
@@ -99,61 +94,28 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
    * Reveal the endpoint fields even while a local/webgpu model is selected.
    *
    * Without this the hosted option is unreachable by construction: the fields
-   * are hidden whenever a local model is active, and selecting a hosted model
-   * FAILS with "Remote endpoint not configured" — so the selection never
+   * are hidden whenever a local/webgpu model is active, and selecting a hosted
+   * model can fail with "Remote endpoint not configured" — so the selection never
    * changes, isLocalMode stays true, and the form you need in order to fix it
-   * never appears. Clicking a server card, or "Set server address", opens it.
+   * never appears. Clicking a server card, or "Server URL", opens it.
    */
   const [showEndpointForm, setShowEndpointForm] = useState(false);
+  // main's active model; before it has said, the catalog's, then the saved config's.
+  const activeId = selection?.active?.modelId
+    || catalog?.find((e) => e.selected)?.id
+    || configModelId;
   // The catalog knows which group the chosen model is in; the id prefix is only the
   // fallback for the moment before it has answered.
-  const selectedGroup = catalog?.find((e) => e.id === selectedModelId)?.group;
-  const isLocalMode = !selectedModelId
+  const selectedGroup = catalog?.find((e) => e.id === activeId)?.group;
+  const isLocalMode = !activeId
     || (selectedGroup ? selectedGroup !== 'server'
-      : selectedModelId.startsWith('local-') || selectedModelId.startsWith('webgpu-'));
+      : activeId.startsWith('local-') || activeId.startsWith('webgpu-'));
   const endpointFieldsVisible = !isLocalMode || showEndpointForm;
 
   /** The facts about a model go to the app log (what the Debug button shows), never the list. */
   const logDetails = useCallback((entry: ModelEntry, event: 'selected' | 'installed') => {
     for (const line of detailLogLines(entry, event)) ilog(line);
   }, []);
-
-  /** Switch the engine to one model. Instant for anything already installed. */
-  const selectModel = useCallback(async (entry: ModelEntry, { auto = false }: { auto?: boolean } = {}) => {
-    const id = entry.id;
-    // A selection the user makes cancels every pending "download, then switch": the
-    // later explicit choice wins. Only a download's own follow-up (auto) keeps them.
-    if (!auto) useAfterInstallRef.current.clear();
-    // Clicking a server model always opens the endpoint fields, whether or not
-    // the switch then succeeds: that failure is the most likely reason someone
-    // needs them.
-    if (entry.group === 'server') setShowEndpointForm(true);
-    patchUi(id, { pending: 'switch', error: undefined });
-    const ipc = ipcRef.current;
-    if (!ipc) { patchUi(id, { pending: undefined }); setSelectedModelId(id); return; }
-    try {
-      const result = await ipc.invoke('engine:switch-model', id);
-      if (!aliveRef.current) return;
-      if (result?.success) {
-        // Main keeps each adapter in step with the engine record. `warning` is a
-        // problem WITH the selection, not a failure OF it: the row stays selected.
-        setSelectedModelId(id);
-        patchUi(id, { pending: undefined });
-        if (result.warning) console.warn('Selected, with a warning:', result.warning);
-        logDetails(entry, 'selected');
-      } else {
-        console.error('Model selection rejected:', result?.error);
-        patchUi(id, { pending: undefined, error: result?.error || 'Selection rejected' });
-      }
-    } catch (e) {
-      if (!aliveRef.current) return;
-      console.error('Model switch error:', e);
-      patchUi(id, {
-        pending: undefined,
-        error: e instanceof DeadlineError ? NO_REPLY_MESSAGE : e instanceof Error ? e.message : 'Switch failed',
-      });
-    }
-  }, [patchUi, logDetails]);
 
   const refreshCatalog = useCallback(async () => {
     const bridge = getModelBridge();
@@ -166,22 +128,39 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
     catalogRef.current = entries;
     setCatalog(entries);
     setCatalogError(null);
-    const chosen = entries.find((e) => e.selected);
-    if (chosen) setSelectedModelId(chosen.id);
+  }, []);
 
-    // A download main only acknowledged: the catalog tells us how it ended.
-    for (const id of [...ackedInstallsRef.current]) {
-      const entry = entries.find((e) => e.id === id);
-      if (entry && (entry.state === 'queued' || entry.state === 'downloading')) continue;
-      ackedInstallsRef.current.delete(id);
-      patchUi(id, { installing: false });
-      if (entry?.state === 'installed') logDetails(entry, 'installed');
-      if (useAfterInstallRef.current.delete(id) && entry?.state === 'installed') void selectModel(entry, { auto: true });
+  /** A `model:selection` push or snapshot: the newest `rev` wins, an older one is dropped. */
+  const applySelection = useCallback((raw: unknown) => {
+    const next = normalizeSelection(raw);
+    if (!next || !aliveRef.current) return;
+    const prev = selectionRef.current;
+    if (prev && next.rev <= prev.rev) return;
+    selectionRef.current = next;
+    setSelection(next);
+
+    for (const [id, job] of Object.entries(next.jobs)) if (job.phase === 'downloading') downloadedRef.current.add(id);
+    const settled = settledJobs(prev, next);
+    for (const id of settled) {
+      const entry = catalogRef.current.find((e) => e.id === id);
+      if (next.jobs[id].phase === 'ready' && downloadedRef.current.has(id) && entry) logDetails(entry, 'installed');
+      downloadedRef.current.delete(id);
     }
-  }, [patchUi, selectModel, logDetails]);
+    // What was active before: the last selection, or (first one) the catalog's choice.
+    const was = prev ? (prev.active?.modelId ?? null)
+      : catalogRef.current.length ? (catalogRef.current.find((e) => e.selected)?.id ?? null) : undefined;
+    const now = next.active?.modelId ?? null;
+    const becameActive = was !== undefined && now !== null && now !== was;
+    if (becameActive) {
+      const entry = catalogRef.current.find((e) => e.id === now);
+      if (entry) logDetails(entry, 'selected');
+    }
+    // The files on disk or the chosen row changed: ask the catalog again.
+    if (becameActive || settled.length) void refreshCatalog();
+  }, [logDetails, refreshCatalog]);
 
   // The picker lives off main's pushes: one refetch per catalog change, progress
-  // straight into the row. There is no timer.
+  // and selection straight into the rows. There is no timer.
   useEffect(() => {
     aliveRef.current = true;
     const bridge = getModelBridge();
@@ -193,88 +172,76 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
         : event.total ? Math.round(((event.loaded ?? 0) / event.total) * 100) : null;
       if (pct !== null) setProgress((prev) => ({ ...prev, [event.modelId]: pct }));
     });
+    const offSelection = bridge?.onSelection?.(applySelection);
+    // A panel opened mid-download asks for the job main already has.
+    try {
+      if (bridge?.selection) Promise.resolve(bridge.selection()).then(applySelection, () => {});
+    } catch { /* the push will say */ }
     return () => {
       aliveRef.current = false;
       if (typeof offChanged === 'function') offChanged();
       if (typeof offProgress === 'function') offProgress();
+      if (typeof offSelection === 'function') offSelection();
     };
-  }, [refreshCatalog]);
+  }, [refreshCatalog, applySelection]);
 
-  // The engine's own record is the truth about which model is chosen.
-  const engineModelId = engineState?.modelId ?? null;
-  useEffect(() => { if (engineModelId) setSelectedModelId(engineModelId); }, [engineModelId]);
+  /** main's job for a row: its pushed selection once there is one, else the catalog's copy. */
+  const jobOf = (e: ModelEntry) => (selection ? selection.jobs[e.id] ?? null : e.job);
 
-  /** Download a model; with `useAfter`, switch to it once (and only if) it is on disk. */
-  const runInstall = useCallback(async (entry: ModelEntry, useAfter: boolean, force = false) => {
+  const runRemove = useCallback(async (entry: ModelEntry) => {
     const bridge = getModelBridge();
-    const id = entry.id;
     if (!bridge) return;
-    patchUi(id, { installing: true, error: undefined });
-    if (useAfter) useAfterInstallRef.current.add(id);
-    const reply = await callModel(() => (force ? bridge.install(id, entry.variant, { force: true }) : bridge.install(id, entry.variant)));
-    if (!aliveRef.current) return;
-    if (installAcknowledged(reply)) {
-      ackedInstallsRef.current.add(id);
-      void refreshCatalog();
-      return;
-    }
-    setProgress((prev) => { const { [id]: _gone, ...rest } = prev; return rest; });
-    if (installSucceeded(reply)) {
-      patchUi(id, { installing: false });
-      await refreshCatalog();
-      if (!aliveRef.current) return;
-      logDetails(catalogRef.current.find((x) => x.id === id) ?? entry, 'installed');
-      // The switch happens only here, after the files are in place: until then
-      // the current model keeps working. A click elsewhere has cleared the intent.
-      if (useAfterInstallRef.current.delete(id)) await selectModel({ ...entry, selected: false }, { auto: true });
-      return;
-    }
-    useAfterInstallRef.current.delete(id);
-    patchUi(id, { installing: false, error: replyCancelled(reply) ? undefined : replyError(reply, 'Install failed') });
-    void refreshCatalog();
-  }, [patchUi, refreshCatalog, selectModel, logDetails]);
-
-  const runRemove = useCallback(async (entry: ModelEntry): Promise<boolean> => {
-    const bridge = getModelBridge();
-    if (!bridge) return false;
-    patchUi(entry.id, { pending: 'remove', error: undefined });
+    patchUi(entry.id, { removing: true, error: undefined });
     const reply = await callModel(() => withDeadline(bridge.remove(entry.id, entry.variant), IPC_REPLY_DEADLINE_MS, 'model:remove'));
-    if (!aliveRef.current) return false;
-    patchUi(entry.id, reply.success ? { pending: undefined } : { pending: undefined, error: replyError(reply, 'Remove failed') });
+    if (!aliveRef.current) return;
+    patchUi(entry.id, reply.success ? { removing: false } : { removing: false, error: replyError(reply, 'Remove failed') });
     void refreshCatalog();
-    return reply.success === true;
   }, [patchUi, refreshCatalog]);
 
-  /** Every file is fetched again by main (`force`); the working copy stays until the new one is in place. Never switches. */
-  const runRedownload = useCallback((entry: ModelEntry) => {
+  /** Every file is fetched again by main (`force`); the working copy stays until the new one is in place. Never selects. */
+  const runRedownload = useCallback(async (entry: ModelEntry) => {
     setMenuId(null);
-    void runInstall(entry, false, true);
-  }, [runInstall]);
+    const bridge = getModelBridge();
+    if (!bridge) return;
+    const id = entry.id;
+    patchUi(id, { installing: true, error: undefined });
+    const reply = await callModel(() => bridge.install(id, entry.variant, { force: true }));
+    if (!aliveRef.current) return;
+    setProgress((prev) => { const { [id]: _gone, ...rest } = prev; return rest; });
+    patchUi(id, { installing: false, error: reply.success || replyCancelled(reply) ? undefined : replyError(reply, 'Install failed') });
+    await refreshCatalog();
+    if (aliveRef.current && reply.success) {
+      const fresh = catalogRef.current.find((x) => x.id === id);
+      if (fresh) logDetails(fresh, 'installed');
+    }
+  }, [patchUi, refreshCatalog, logDetails]);
 
   const handleMenuRemove = useCallback((entry: ModelEntry) => { setMenuId(null); void runRemove(entry); }, [runRemove]);
 
   /**
-   * One click on a row is the whole interaction: pick it, fetching its files first
-   * when they are missing. The current model keeps working until the new one is ready.
+   * One click is one `model:select`. Main does the rest (download, verify, load,
+   * switch) and a newer select supersedes an older one. Nothing is queued or
+   * remembered here. A click does nothing only when it would say nothing new:
+   * a row that cannot run (its reason is already on it), the row main is already
+   * bringing up, or the active model with nothing wrong.
    */
-  const handleSelect = useCallback((entry: ModelEntry) => {
+  const handleSelect = useCallback(async (entry: ModelEntry) => {
     setMenuId(null);
-    if (blockedReason(entry)) return; // the reason is already on the row; nothing changes
-    const ui = uiRef.current[entry.id] ?? {};
-    if (ui.pending) return;
-    // A manual click anywhere cancels every earlier "download, then switch".
-    useAfterInstallRef.current.clear();
-    const busy = entry.state === 'queued' || entry.state === 'downloading' || ui.installing === true;
-    if (entry.group === 'server') { void selectModel(entry); return; }
-    if (entry.selected) {
-      if (liveFor(entry, engineState)?.status === 'failed') void selectModel(entry);
-      else if (needsDownload(entry) && !busy) void runInstall(entry, true); // repair the chosen model
-      return;
-    }
-    if (!needsDownload(entry)) { void selectModel(entry); return; }
-    if (busy) { useAfterInstallRef.current.add(entry.id); ackedInstallsRef.current.add(entry.id); return; } // already coming: switch when it lands
-    void runInstall(entry, true);
-  }, [selectModel, runInstall, engineState]);
+    // Clicking a server model always opens the endpoint fields, whether or not
+    // the selection then works: a refusal is the most likely reason someone needs them.
+    if (entry.group === 'server') setShowEndpointForm(true);
+    if (blockedReason(entry)) return;
+    const sel = selectionRef.current;
+    if (sel?.pending?.modelId === entry.id) return;
+    const job = sel ? sel.jobs[entry.id] ?? null : entry.job;
+    if (entry.group !== 'server' && entry.selected && !jobFailed(job) && !needsDownload(entry)) return;
+    const bridge = getModelBridge();
+    if (!bridge) return;
+    patchUi(entry.id, { error: undefined });
+    const reply = await callSelect(() => withDeadline(bridge.select(entry.id), IPC_REPLY_DEADLINE_MS, 'model:select'));
+    if (!aliveRef.current || reply.accepted) return;
+    patchUi(entry.id, { error: reply.reason || 'Selection rejected' });
+  }, [patchUi]);
 
   // Detect WebGPU on mount
   useEffect(() => {
@@ -309,7 +276,7 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
             if (config?.endpointUrl) setEndpointUrl((typed) => typed || config.endpointUrl);
             if (config?.apiKey) setApiKey((typed) => typed || config.apiKey);
             // Only a fallback: the catalog and the engine record know better.
-            if (config?.selectedModel) setSelectedModelId((chosen) => chosen || config.selectedModel);
+            if (config?.selectedModel) setConfigModelId((chosen) => chosen || config.selectedModel);
             // Nothing here may set a connection state. Loading a saved URL tells
             // you a string was saved, not that anything is reachable — treating
             // those as the same fact is what turned the dot green on a typed URL.
@@ -417,7 +384,8 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
     const live = (e.state === 'queued' || e.state === 'downloading' || ui?.installing) && Number.isFinite(pct);
     return {
       ...e,
-      selected: e.id === selectedModelId,
+      // The dot is filled for main's active model and nothing else.
+      selected: e.id === activeId,
       state: live ? 'downloading' : e.state,
       pct: live ? pct : e.pct,
     };
@@ -425,15 +393,14 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
   const groups = groupCatalog((catalog ?? []).map(viewEntry));
   const renderRow = (e: ModelEntry) => {
     const ui = cardUi[e.id] ?? {};
-    const status = rowStatus(e, {
-      installing: ui.installing, pending: ui.pending ?? null, error: ui.error ?? null, live: liveFor(e, engineState),
-    });
+    const job = jobOf(e);
+    const status = rowStatus(e, { job, installing: ui.installing, removing: ui.removing, error: ui.error ?? null });
     return (
       <ModelRow
         key={e.id}
         entry={e}
         status={status}
-        manageable={canManage(e) && !ui.pending && !ui.installing}
+        manageable={canManage(e) && !ui.removing && !ui.installing && !jobBusy(job)}
         menuOpen={menuId === e.id}
         onSelect={handleSelect}
         onToggleMenu={(row) => setMenuId((open) => (open === row.id ? null : row.id))}

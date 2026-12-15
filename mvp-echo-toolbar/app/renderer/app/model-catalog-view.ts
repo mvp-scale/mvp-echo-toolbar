@@ -11,9 +11,11 @@
  *     is a normal row whose click changes nothing and whose reason is its status;
  *   - the selected model and the bundled one cannot be removed or re-downloaded;
  *   - a number is shown only if the catalog carried it (no invented quality);
- *   - the facts about a model (source, path, licence...) go to the log, not the list.
+ *   - the facts about a model (source, path, licence...) go to the log, not the list;
+ *   - the picker is a PURE VIEW of main's selection state: the radio is the active
+ *     model, a row's progress/failure is its job. Nothing here decides what happens.
  */
-import type { WireCatalogEntry } from './model-api';
+import type { WireCatalogEntry, WireJob, WireSelection } from './model-api';
 
 export type Group = 'cpu' | 'webgpu' | 'server';
 export type ModelStatus = 'ready' | 'experimental' | 'unavailable' | 'retired';
@@ -21,6 +23,18 @@ export type StateKind =
   | 'installed' | 'not-installed' | 'queued' | 'downloading' | 'damaged' | 'missing' | 'partial' | 'failed';
 
 export interface Licence { spdx: string | null; attribution: string | null; url: string | null }
+
+export type JobPhase = 'queued' | 'downloading' | 'verifying' | 'loading' | 'ready' | 'failed';
+
+/** What main is doing for one model right now (from `model:selection`). */
+export interface Job { phase: JobPhase; pct: number | null; reason: string | null }
+
+export interface Selection {
+  rev: number;
+  active: { modelId: string; engine: string | null } | null;
+  pending: { modelId: string } | null;
+  jobs: Record<string, Job>;
+}
 
 export interface ModelEntry {
   id: string;
@@ -52,6 +66,8 @@ export interface ModelEntry {
   /** Where its files download from; null when main did not say. */
   source: 'mirror' | 'huggingface' | 'none' | null;
   error: string | null;
+  /** The catalog's own copy of the row's job, used until a selection push says better. */
+  job: Job | null;
 }
 
 export const GROUP_TITLES: Record<Group, string> = {
@@ -156,6 +172,51 @@ function requiresLineOf(raw: WireCatalogEntry): string | null {
   return parts.length ? parts.join('; ') : null;
 }
 
+const PHASES: readonly string[] = ['queued', 'downloading', 'verifying', 'loading', 'ready', 'failed'];
+
+function normalizeJob(raw: WireJob | null | undefined): Job | null {
+  const o = asObject(raw);
+  const phase = String(o?.phase ?? '').toLowerCase();
+  if (!o || !PHASES.includes(phase)) return null;
+  const pct = num(o.pct);
+  return { phase: phase as JobPhase, pct: pct === null ? null : Math.max(0, Math.min(100, pct)), reason: str(o.reason) };
+}
+
+/** `model:selection` (or a snapshot of it, flat or `{success,data}`) as a Selection; null when it is not one. */
+export function normalizeSelection(raw: unknown): Selection | null {
+  const outer = asObject(raw);
+  const o = outer && 'rev' in outer ? outer : asObject(outer?.data);
+  const rev = num((o as WireSelection | null)?.rev);
+  if (!o || rev === null) return null;
+  const active = asObject(o.active);
+  const pending = asObject(o.pending);
+  const jobs: Record<string, Job> = {};
+  for (const [id, j] of Object.entries(asObject(o.jobs) ?? {})) {
+    const job = normalizeJob(j as WireJob);
+    if (job) jobs[id] = job;
+  }
+  return {
+    rev,
+    active: str(active?.modelId) ? { modelId: str(active?.modelId) as string, engine: str(active?.engine) } : null,
+    pending: str(pending?.modelId) ? { modelId: str(pending?.modelId) as string } : null,
+    jobs,
+  };
+}
+
+/** The job is still working (the dot shows the pending ring). */
+export const jobBusy = (j: Job | null | undefined): boolean =>
+  !!j && (j.phase === 'queued' || j.phase === 'downloading' || j.phase === 'verifying' || j.phase === 'loading');
+
+export const jobFailed = (j: Job | null | undefined): boolean => j?.phase === 'failed';
+
+/** Ids whose job just ended (ready or failed) in `next`: the catalog should be asked again. */
+export function settledJobs(prev: Selection | null, next: Selection): string[] {
+  return Object.keys(next.jobs).filter((id) => {
+    const phase = next.jobs[id].phase;
+    return (phase === 'ready' || phase === 'failed') && prev?.jobs[id]?.phase !== phase;
+  });
+}
+
 export function normalizeEntry(raw: WireCatalogEntry): ModelEntry | null {
   if (!raw || typeof raw.id !== 'string' || !raw.id) return null;
   const { state, pct } = stateOf(raw);
@@ -184,6 +245,7 @@ export function normalizeEntry(raw: WireCatalogEntry): ModelEntry | null {
     requiresLine: requiresLineOf(raw),
     source: raw.source === 'mirror' || raw.source === 'huggingface' || raw.source === 'none' ? raw.source : null,
     error: str(raw.error) ?? (raw.reachable === false ? 'Server not reachable' : null),
+    job: normalizeJob(raw.job),
   };
 }
 
@@ -251,7 +313,8 @@ export function shortReason(reason: string | null | undefined, fallback = 'unava
   const first = String(reason ?? '').trim().split(/(?<=[.!?])\s/)[0]
     .replace(/^Experimental:\s*/i, '').replace(/[.!?]+$/, '').trim();
   if (!first) return fallback;
-  const text = first.charAt(0).toLowerCase() + first.slice(1);
+  // Lower-case the first word, but leave an acronym (GPU, WASM) alone.
+  const text = /^[A-Z][A-Z]/.test(first) ? first : first.charAt(0).toLowerCase() + first.slice(1);
   return text.length > REASON_MAX ? `${text.slice(0, REASON_MAX - 1).trimEnd()}…` : text;
 }
 
@@ -288,49 +351,59 @@ export interface RowStatus {
   title?: string;
   /** 0-100 for the thin bar under the row; null: no bar. */
   bar: number | null;
+  /** Main is working on this row (queued, downloading, verifying, loading): the dot wears a ring. */
+  pending: boolean;
 }
 
 export interface RowContext {
-  /** An install call from this window is in flight. */
+  /** main's job for this row (`model:selection`), if any. */
+  job?: Job | null;
+  /** A re-download started from this window is running. */
   installing?: boolean;
-  pending?: 'switch' | 'remove' | null;
-  /** The last failure on this row, as main wrote it. */
+  removing?: boolean;
+  /** Why the last click or menu action on this row was refused, as main wrote it. */
   error?: string | null;
-  /** The engine's own record, only for the selected model. */
-  live?: { status: string; pct?: number | null } | null;
 }
 
 const pctText = (pct: number) => `${Math.round(pct)}%`;
 
+/** The right-hand side while main works on a row: phase text or percent, and the bar. */
+function jobStatus(job: Job): RowStatus {
+  const pending = true;
+  if (job.phase === 'downloading') {
+    return job.pct !== null
+      ? { text: pctText(job.pct), tone: 'busy', bar: job.pct, pending }
+      : { text: 'downloading…', tone: 'busy', bar: 0, pending };
+  }
+  const text = job.phase === 'queued' ? 'queued' : job.phase === 'verifying' ? 'verifying…' : 'loading…';
+  return { text, tone: 'busy', bar: null, pending };
+}
+
 /** What the right-hand side of a row says. One short thing, never prose. */
 export function rowStatus(e: ModelEntry, ctx: RowContext = {}): RowStatus {
   const blocked = blockedReason(e);
-  if (blocked) return { text: blocked, tone: 'error', title: e.statusReason ?? undefined, bar: null };
-  if (ctx.error) return { text: shortReason(ctx.error, 'failed'), tone: 'error', title: ctx.error, bar: null };
+  if (blocked) return { text: blocked, tone: 'error', title: e.statusReason ?? undefined, bar: null, pending: false };
+  if (ctx.error) return { text: shortReason(ctx.error, 'failed'), tone: 'error', title: ctx.error, bar: null, pending: false };
+  const job = ctx.job ?? e.job;
+  if (job && jobFailed(job)) {
+    return { text: shortReason(job.reason, 'failed'), tone: 'error', title: job.reason ?? undefined, bar: null, pending: false };
+  }
+  if (job && jobBusy(job)) return jobStatus(job);
   const busy = e.state === 'queued' || e.state === 'downloading' || ctx.installing === true;
   if (busy) {
     const pct = Number.isFinite(e.pct) ? (e.pct as number) : null;
-    return { text: pct !== null ? pctText(pct) : e.state === 'queued' ? 'queued' : '0%', tone: 'busy', bar: pct ?? 0 };
+    return { text: pct !== null ? pctText(pct) : e.state === 'queued' ? 'queued' : '0%', tone: 'busy', bar: pct ?? 0, pending: false };
   }
-  if (ctx.pending === 'switch') return { text: 'switching…', tone: 'busy', bar: null };
-  if (ctx.pending === 'remove') return { text: 'removing…', tone: 'busy', bar: null };
-  if (e.selected && ctx.live) {
-    if (ctx.live.status === 'failed') return { text: 'failed to load', tone: 'error', bar: null };
-    if (ctx.live.status === 'loading') return { text: 'loading…', tone: 'busy', bar: null };
-    if (ctx.live.status === 'downloading') {
-      return Number.isFinite(ctx.live.pct)
-        ? { text: pctText(ctx.live.pct as number), tone: 'busy', bar: ctx.live.pct as number }
-        : { text: 'downloading…', tone: 'busy', bar: null };
-    }
-  }
-  if (e.error) return { text: shortReason(e.error, 'failed'), tone: 'error', title: e.error, bar: null };
-  if (e.state === 'failed') return { text: 'download failed', tone: 'error', bar: null };
-  if (e.state === 'damaged') return { text: 'damaged', tone: 'error', bar: null };
-  if (e.state === 'missing') return { text: 'files missing', tone: 'error', bar: null };
-  if (e.bundled) return { text: 'built in', tone: 'muted', bar: null };
-  if (e.group === 'server') return { text: '', tone: 'none', bar: null };
+  if (ctx.removing) return { text: 'removing…', tone: 'busy', bar: null, pending: false };
+  const plain = (text: string, tone: RowTone, title?: string): RowStatus => ({ text, tone, title, bar: null, pending: false });
+  if (e.error) return plain(shortReason(e.error, 'failed'), 'error', e.error);
+  if (e.state === 'failed') return plain('download failed', 'error');
+  if (e.state === 'damaged') return plain('damaged', 'error');
+  if (e.state === 'missing') return plain('files missing', 'error');
+  if (e.bundled) return plain('built in', 'muted');
+  if (e.group === 'server') return plain('', 'none');
   const size = e.diskBytes ?? e.downloadBytes;
-  return { text: size !== null ? sizeLabel(size) : '—', tone: 'muted', bar: null };
+  return plain(size !== null ? sizeLabel(size) : '—', 'muted');
 }
 
 /**
@@ -353,15 +426,6 @@ export function detailLogLines(e: ModelEntry, event: 'selected' | 'installed'): 
   return lines;
 }
 
-/** An install reply that means "the files are on disk now" (not queued, not failed). */
-export function installSucceeded(reply: { success?: boolean; data?: unknown; state?: unknown }): boolean {
-  if (reply.success !== true) return false;
-  const inner = asObject(reply.data);
-  if (inner && inner.success === false) return false;
-  const state = String(inner?.state ?? reply.state ?? 'installed');
-  return state === 'installed';
-}
-
 /** The reply's reason, verbatim, for a card. */
 export function replyError(reply: { error?: unknown; data?: unknown }, fallback: string): string {
   const inner = asObject(reply.data);
@@ -378,12 +442,4 @@ export function freedByReply(reply: { data?: unknown; freedBytes?: unknown; byte
 export function replyCancelled(reply: { code?: unknown; data?: unknown; cancelled?: unknown }): boolean {
   const inner = asObject(reply.data);
   return reply.code === 'CANCELLED' || inner?.code === 'CANCELLED' || reply.cancelled === true || inner?.cancelled === true;
-}
-
-/** An install reply that was only an acknowledgement: the work continues in main. */
-export function installAcknowledged(reply: { success?: boolean; data?: unknown; state?: unknown }): boolean {
-  if (reply.success !== true) return false;
-  const inner = asObject(reply.data);
-  const state = String(inner?.state ?? reply.state ?? '');
-  return state === 'queued' || state === 'installing' || state === 'downloading';
 }

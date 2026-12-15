@@ -352,3 +352,198 @@ describe('the model store is the only source (WP5)', () => {
     });
   });
 });
+
+// ── webgpu:load {modelId, jobId} (switching plan, work item 5) ──
+
+describe('webgpu:load: main asks the capture window for exactly one model', () => {
+  const ENSURED = (id) => ({ success: true, spec: { modelId: id, loader: 'parakeet-js', urls: { encoderUrl: 'http://127.0.0.1:1/T/e', decoderUrl: 'http://127.0.0.1:1/T/d', tokenizerUrl: 'http://127.0.0.1:1/T/t' } } });
+  const had = Object.getOwnPropertyDescriptor(globalThis.navigator, 'gpu');
+  const adapter = { features: new Set(['shader-f16']) };
+  const stubGpu = () => Object.defineProperty(globalThis.navigator, 'gpu', { configurable: true, value: { requestAdapter: async () => adapter } });
+  const restoreGpu = () => { if (had) Object.defineProperty(globalThis.navigator, 'gpu', had); else delete globalThis.navigator.gpu; };
+  afterEach(restoreGpu);
+
+  /** `replies(id)` says how a worker answers init for the model it is asked to load. */
+  async function mountLoading({ replies = () => ({ type: 'ready' }), mountState = null } = {}) {
+    const seen = { ensure: [], ready: [], failed: [], inits: [], workers: [] };
+    let load;
+    const worker = () => {
+      const w = new FakeWorker();
+      w.onPost = (msg) => {
+        if (msg.type === 'init') {
+          seen.inits.push(msg.spec?.modelId);
+          const answer = replies(msg.spec?.modelId);
+          if (answer) setImmediate(() => w.emit(answer));
+        }
+        if (msg.type === 'transcribe') setImmediate(() => w.emit({ type: 'transcription-result', text: 'x', processingTime: 5 }));
+      };
+      seen.workers.push(w);
+      return w;
+    };
+    app = await mountCaptureApp({
+      worker,
+      api: { modelStoreEnabled: true, onWebgpuInitOrchestrator: () => () => {}, onWebgpuLoad: (fn) => { load = fn; return () => {}; } },
+      ipc: {
+        'model:ensure': async (variant, id) => { seen.ensure.push([variant, id]); return ENSURED(id); },
+        'webgpu:model-ready': async (r) => { seen.ready.push(r); },
+        'webgpu:model-failed': async (f) => { seen.failed.push(f); },
+        'webgpu:model-loaded': async () => {},
+      },
+    });
+    if (mountState) await app.engineState(mountState);
+    const request = async (modelId, jobId = 1) => { load({ modelId, jobId }); await settle(); };
+    return { seen, request };
+  }
+  const readyFor = (seen, id) => seen.ready.filter((r) => r.ready === true && r.modelId === id);
+
+  test('the window listens for it', async () => {
+    const { request, seen } = await mountLoading();
+    await request('webgpu-b');
+    assert.deepStrictEqual(seen.inits, ['webgpu-b']);
+  });
+
+  test('CPU active: the requested GPU model loads and stays loaded (the selection is not GPU yet), asking the store for THAT id', async () => {
+    const { request, seen } = await mountLoading({ mountState: CPU });
+    await request('webgpu-b');
+    assert.deepStrictEqual(seen.ensure.map((e) => e[1]), ['webgpu-b']);
+    assert.strictEqual(app.orchestrator.getModelId(), 'webgpu-b');
+    assert.strictEqual(readyFor(seen, 'webgpu-b').length, 1);
+    assert.strictEqual(seen.workers[0].terminated, false, 'not released as "no longer wanted"');
+  });
+
+  test('GPU active on A: A is released, B loads, and only B is reported ready', async () => {
+    const { request, seen } = await mountLoading({ mountState: gpu({ modelId: 'webgpu-a' }) });
+    assert.strictEqual(app.orchestrator.getModelId(), 'webgpu-a');
+    await request('webgpu-b');
+    assert.strictEqual(app.orchestrator.getModelId(), 'webgpu-b');
+    assert.strictEqual(seen.workers[0].terminated, true);
+    assert.strictEqual(readyFor(seen, 'webgpu-b').length, 1);
+    assert.ok(seen.ready.some((r) => r.ready === false), 'A was reported released');
+  });
+
+  test('main still naming the old active model does not make the loaded one stale, and does not re-init the old one', async () => {
+    const { request, seen } = await mountLoading({ mountState: gpu({ modelId: 'webgpu-a' }) });
+    await request('webgpu-b');
+    await app.engineState(gpu({ rev: 5, modelId: 'webgpu-a', status: 'unknown' }));
+    await app.engineState(gpu({ rev: 6, modelId: 'webgpu-a', status: 'loading' }));
+    assert.strictEqual(app.orchestrator.getModelId(), 'webgpu-b');
+    assert.deepStrictEqual(seen.inits, ['webgpu-a', 'webgpu-b']);
+    await app.engineState(gpu({ rev: 7, modelId: 'webgpu-b', status: 'ready' }));
+    assert.strictEqual(app.orchestrator.getModelId(), 'webgpu-b', 'the commit changes nothing here');
+    assert.deepStrictEqual(seen.inits, ['webgpu-a', 'webgpu-b']);
+  });
+
+  test('already loaded: ready at once, with no second load', async () => {
+    const { request, seen } = await mountLoading({ mountState: gpu({ modelId: 'webgpu-a' }) });
+    const before = seen.inits.length;
+    await request('webgpu-a');
+    assert.strictEqual(seen.inits.length, before);
+    assert.deepStrictEqual(seen.ready.at(-1), { ready: true, modelId: 'webgpu-a' });
+  });
+
+  test('busy: a recording on A answers failed "busy" for B and A keeps serving', async () => {
+    const { request, seen } = await mountLoading({
+      mountState: gpu({ modelId: 'webgpu-a' }),
+    });
+    app.audio.startRawRecording = async () => {};
+    await app.engineState(gpu({ rev: 2, modelId: 'webgpu-a', status: 'ready' }));
+    await app.toggle(); // recording
+    await request('webgpu-b');
+    assert.deepStrictEqual(seen.failed.at(-1)?.modelId, 'webgpu-b');
+    assert.strictEqual(seen.failed.at(-1)?.message, 'busy');
+    assert.strictEqual(seen.failed.at(-1)?.code, 'busy');
+    assert.strictEqual(app.orchestrator.getModelId(), 'webgpu-a');
+    assert.deepStrictEqual(seen.inits, ['webgpu-a']);
+    assert.strictEqual(readyFor(seen, 'webgpu-b').length, 0, 'never ready for the wrong model');
+  });
+
+  test('a failed load of B is reported failed for B; asking for A again restores A', async () => {
+    const { request, seen } = await mountLoading({
+      mountState: gpu({ modelId: 'webgpu-a' }),
+      replies: (id) => (id === 'webgpu-b' ? { type: 'error', message: 'out of memory', phase: 'session-create' } : { type: 'ready' }),
+    });
+    await request('webgpu-b');
+    const failed = seen.failed.filter((f) => f.modelId === 'webgpu-b');
+    assert.strictEqual(failed.length, 1);
+    assert.match(failed[0].message, /out of memory/);
+    assert.strictEqual(app.orchestrator.getModelId(), null);
+    await request('webgpu-a', 2);
+    assert.strictEqual(app.orchestrator.getModelId(), 'webgpu-a');
+    assert.strictEqual(readyFor(seen, 'webgpu-a').length >= 1, true);
+  });
+
+  test('a failed request is one attempt: no backoff retry answers for it later', async () => {
+    const { request, seen } = await mountLoading({
+      replies: (id) => ({ type: 'error', message: 'nope', phase: 'session-create' }),
+    });
+    await request('webgpu-b');
+    const initsAfter = seen.inits.length;
+    await new Promise((r) => setTimeout(r, 30));
+    await settle();
+    assert.strictEqual(seen.inits.length, initsAfter);
+    assert.strictEqual(seen.inits.filter((i) => i === 'webgpu-b').length, 1);
+  });
+
+  test('a failed experimental model (capability, twice) does not condemn fp16 for the default model', async () => {
+    stubGpu();
+    const { request, seen } = await mountLoading({
+      replies: (id) => (id === 'webgpu-exp'
+        ? { type: 'error', message: 'cannot run it', phase: 'warmup', bytesVerified: true }
+        : { type: 'ready' }),
+    });
+    await request('webgpu-exp', 1);
+    await request('webgpu-exp', 2);
+    assert.deepStrictEqual(seen.ensure.map((e) => e.join(':')), ['fp16:webgpu-exp', 'fp16:webgpu-exp']);
+    await request('webgpu-default', 3);
+    assert.deepStrictEqual(seen.ensure.at(-1), ['fp16', 'webgpu-default'], 'the default still asks for fp16');
+    assert.strictEqual(app.orchestrator.getModelId(), 'webgpu-default');
+  });
+
+  test('a later request supersedes one in flight: no ready is ever reported for the first', async () => {
+    const answers = {};
+    const { request, seen } = await mountLoading({
+      replies: (id) => { if (id === 'webgpu-c') return { type: 'ready' }; return null; }, // B never answers
+    });
+    await request('webgpu-b', 1);
+    assert.strictEqual(app.orchestrator.isLoading(), true);
+    await request('webgpu-c', 2);
+    for (let i = 0; i < 100 && app.orchestrator.getModelId() !== 'webgpu-c'; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.strictEqual(app.orchestrator.getModelId(), 'webgpu-c');
+    assert.strictEqual(readyFor(seen, 'webgpu-b').length, 0);
+    assert.strictEqual(readyFor(seen, 'webgpu-c').length, 1);
+    assert.strictEqual(seen.failed.filter((f) => f.modelId === 'webgpu-b').length, 0, 'a superseded load is not a failure');
+  });
+});
+
+describe('Retry of a kept recording goes to the model now in use (R4)', () => {
+  test('a CPU recording kept for a model that is no longer selected is processed by the selected one, and the reroute is logged with both ids', async () => {
+    const calls = [];
+    app = await mountCaptureApp({
+      api: { processAudio: async (_a, o) => { calls.push(o.model); return { success: true, text: 'words' }; } },
+    });
+    await app.engineState(CPU);
+    app.kept.keep({ ...webmJob(), plan: { modelId: 'local-broken' } });
+    await app.retry();
+    assert.deepStrictEqual(calls, ['local-fast']);
+    assert.ok(app.logged.some((l) => /retry rerouted/.test(l) && l.includes('local-broken') && l.includes('local-fast')), app.logged.join('\n'));
+    assert.strictEqual(app.kept.get(), null, 'delivered, so no longer held');
+  });
+
+  test('a failed rerouted retry keeps the audio, planned for the model now in use', async () => {
+    app = await mountCaptureApp({ api: { processAudio: async () => ({ success: false, error: 'boom' }) } });
+    await app.engineState(CPU);
+    app.kept.keep({ ...webmJob(), plan: { modelId: 'local-broken' } });
+    await app.retry();
+    assert.strictEqual(app.kept.get()?.plan.modelId, 'local-fast');
+  });
+
+  test('the model still in use: no reroute line', async () => {
+    const calls = [];
+    app = await mountCaptureApp({ api: { processAudio: async (_a, o) => { calls.push(o.model); return { success: true, text: 'w' }; } } });
+    await app.engineState(CPU);
+    app.kept.keep(webmJob());
+    await app.retry();
+    assert.deepStrictEqual(calls, ['local-fast']);
+    assert.ok(!app.logged.some((l) => /retry rerouted/.test(l)));
+  });
+});

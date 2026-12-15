@@ -11,6 +11,7 @@ import { LoadError } from './webgpu/failure-kind';
 import type { FailurePhase } from './webgpu/failure-kind';
 import type { LoadSpec } from './webgpu/loaders/types';
 import { switchOn } from './switches';
+import { createFp16Verdict } from './webgpu/fp16-verdict';
 import type { EngineStateRecord } from './capture-plan';
 import type { createBoundedInit } from './init-gate';
 
@@ -154,4 +155,148 @@ export async function resolveLoadSpec(
     throw error;
   }
   throw storeFailure(res?.error ? String(res.error) : 'local model store unavailable (no answer from the app)', res?.code);
+}
+
+// ── webgpu:load {modelId, jobId}: main asks for EXACTLY this model ──
+
+/** What main sends (`webgpu:load`). The reply is the existing model-ready / model-failed report. */
+export interface LoadRequest {
+  modelId: string;
+  jobId?: string | number | null;
+}
+
+export interface LoadRequestDeps {
+  /** The model that is loaded AND ready right now, or null. */
+  loadedModelId: () => string | null;
+  isLoading: () => boolean;
+  /** Which model the load in flight is for (any caller), or null. */
+  loadingModelId: () => string | null;
+  /** A recording, its processing, or a live session is using the loaded model. */
+  isBusy: () => boolean;
+  /** Release the loaded model; also cancels a load in flight. */
+  dispose: () => void;
+  /** Reopen the failure budget: an explicit request is a fresh start. */
+  resetBudget: () => void;
+  /**
+   * One real attempt for `modelId`. Rejects on failure. It reports its own ready,
+   * failed and cancelled outcome to main (that is what the gate's attempt does too).
+   */
+  attempt: (modelId: string) => Promise<void>;
+  /** Report what is loaded right now (ready, with its id). */
+  reportReady: () => void;
+  reportFailed: (modelId: string, failure: { kind: 'unknown'; phase: null; message: string; code: string }) => void;
+  log?: (message: string) => void;
+}
+
+/** Wait (bounded) for a cancelled load to unwind: `loading` clears in its finally. */
+async function untilNotLoading(isLoading: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && isLoading(); i++) await new Promise((r) => setTimeout(r, 0));
+}
+
+/**
+ * Every webgpu:load ends in exactly one report for the id it names, or in none
+ * when a later request superseded it. Never "ready" for another model, never a
+ * late "ready" for a superseded id.
+ *
+ *   already loaded           -> ready at once
+ *   another model in use     -> failed 'busy' (the controller retries); nothing is touched
+ *   otherwise                -> release the loaded / in-flight one, load THIS one, report
+ *
+ * A request runs ONE attempt: no gate strikes, no backoff timer. A retry timer
+ * firing later would answer for a request the controller has already given up on.
+ */
+export function createLoadRequests(deps: LoadRequestDeps) {
+  const log = deps.log ?? (() => {});
+  let latest = 0;
+  let wanted: string | null = null;
+  let running = 0;
+  let lastStateModel: string | null = null;
+
+  async function request(req: LoadRequest | null | undefined): Promise<void> {
+    const modelId = req?.modelId;
+    if (typeof modelId !== 'string' || !modelId) return;
+
+    if (deps.loadedModelId() === modelId) {
+      wanted = modelId;
+      log(`load request for ${modelId}: already loaded`);
+      deps.reportReady();
+      return;
+    }
+    // Another model is serving a session: refuse rather than tear it down, and
+    // say so, so the controller can ask again when it ends.
+    if (deps.loadedModelId() !== null && deps.isBusy()) {
+      log(`load request for ${modelId}: busy with ${deps.loadedModelId()}`);
+      deps.reportFailed(modelId, { kind: 'unknown', phase: null, message: 'busy', code: 'busy' });
+      return;
+    }
+
+    const mine = ++latest;
+    wanted = modelId;
+    running++;
+    try {
+      if (deps.isLoading() && deps.loadingModelId() === modelId) {
+        // The load that is running is already this one: join it.
+        await untilNotLoading(deps.isLoading);
+        if (mine !== latest) return;
+        if (deps.loadedModelId() === modelId) { deps.reportReady(); return; }
+      } else if (deps.isLoading() || deps.loadedModelId() !== null) {
+        log(`load request for ${modelId}: releasing ${deps.loadingModelId() ?? deps.loadedModelId()}`);
+        deps.dispose();
+        await untilNotLoading(deps.isLoading);
+      }
+      if (mine !== latest) return; // superseded while releasing
+      deps.resetBudget();
+      await deps.attempt(modelId);
+    } catch (error: any) {
+      // The attempt reported its own failure. A collision with another init is
+      // the one thing it does not report.
+      if (error?.name === 'AlreadyLoadingError' && mine === latest) {
+        deps.reportFailed(modelId, { kind: 'unknown', phase: null, message: 'busy', code: 'busy' });
+      }
+    } finally {
+      running--;
+    }
+  }
+
+  return {
+    request,
+    /** A request is running: nothing else may start an init under it. */
+    isActive: () => running > 0,
+    /** The model the latest accepted request asked for; it is not "stale" meanwhile. */
+    wanted: (): string | null => wanted,
+    /**
+     * Feed every engine:state record. Main still names the old model until the
+     * proof passes, so the wanted id is kept while it does; a selection that
+     * moves to some third model forgets it.
+     */
+    observeState(state: { modelId: string }): void {
+      if (wanted && state.modelId !== wanted && lastStateModel !== null && state.modelId !== lastStateModel) {
+        wanted = null;
+      }
+      lastStateModel = state.modelId;
+    },
+  };
+}
+
+/**
+ * The fp16 verdict, one per model. "This machine cannot run THIS model's fp16
+ * encoder" says nothing about another model: a failed experimental load must not
+ * send the default model to the 2.4GB fp32 download. Machine-level facts (the
+ * "fp16 has loaded here" marker) stay shared through the storage.
+ */
+export function createModelVerdicts(
+  storage?: Parameters<typeof createFp16Verdict>[0],
+) {
+  const byModel = new Map<string, ReturnType<typeof createFp16Verdict>>();
+  return {
+    for(modelId: string | undefined | null): ReturnType<typeof createFp16Verdict> {
+      const key = modelId || '';
+      let verdict = byModel.get(key);
+      if (!verdict) {
+        verdict = storage ? createFp16Verdict(storage) : createFp16Verdict();
+        byModel.set(key, verdict);
+      }
+      return verdict;
+    },
+  };
 }

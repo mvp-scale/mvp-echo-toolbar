@@ -10,13 +10,21 @@
 
 const { app } = require('electron');
 const path = require('path');
+const fs = require('fs');
+const os = require('os');
 const { LocalModelManager, MODEL_ID, filesInDir } = require('../local-model-manager');
 const { log } = require('../../main/logger');
 const { writeJsonAtomic } = require('../atomic-json');
 const { loadConfigJson } = require('../config-store');
 const { getLoader } = require('./loaders');
 const { SIDECAR_TIMEOUT_MS, DEFAULT_THREADS } = require('./loaders/sherpa-process');
+const { encodeWav16 } = require('../wav-encode');
 const { resolveRegistry, rowFor, selectability } = require('../registry-handle');
+
+/** How long one load proof may take (a first read of a 0.8 GB model from a cold disk is slow). */
+const PROBE_TIMEOUT_MS = 60000;
+const PROBE_SECONDS = 1;
+const PROBE_RATE = 16000;
 
 /** An Error that carries the structured `code` of a failure. */
 function codedError(message, code) {
@@ -28,9 +36,11 @@ class LocalSidecarAdapter {
    * @param {object} [opts]
    * @param {object|null} [opts.registry]  injected registry; null = none; omitted = the shipped one
    * @param {object} [opts.modelManager]   injected model manager (tests)
+   * @param {Function} [opts.spawnImpl]    replaces child_process.spawn for sherpa (tests)
    */
-  constructor({ registry, modelManager } = {}) {
+  constructor({ registry, modelManager, spawnImpl } = {}) {
     this._registryOpt = registry;
+    this._spawnImpl = spawnImpl;
     this.modelManager = modelManager || new LocalModelManager({ registry });
     this.activeModelId = null;
     this.timeoutMs = SIDECAR_TIMEOUT_MS;
@@ -124,6 +134,13 @@ class LocalSidecarAdapter {
     return filesInDir(row, this.modelManager.getModelPath(modelId));
   }
 
+  /** Working directory for sherpa: the folder of the model's graph files (see runSherpa). */
+  _runDir(modelId) {
+    const m = this.modelManager;
+    const dir = typeof m.getRunDir === 'function' ? m.getRunDir(modelId) : m.getModelPath(modelId);
+    return dir || undefined;
+  }
+
   _threadsFor(row) {
     const n = row && row.loaderOptions && row.loaderOptions.numThreads;
     return Number.isInteger(n) && n > 0 ? n : DEFAULT_THREADS;
@@ -168,6 +185,9 @@ class LocalSidecarAdapter {
       files: this._filesFor(modelId, row),
       timeoutMs: this.timeoutMs,
       numThreads: this._threadsFor(row),
+      // The model folder: ORT resolves a graph's `.data` file against it (R1).
+      cwd: this._runDir(modelId),
+      spawnImpl: this._spawnImpl,
     });
     if (!result.success) throw codedError(result.error, result.code);
 
@@ -179,6 +199,59 @@ class LocalSidecarAdapter {
       engine: `local-cpu (${modelId})`,
       model: modelId,
     };
+  }
+
+  // ── load proof ──
+
+  /**
+   * Does this model really load and run? Runs the row's loader once on one
+   * second of generated silence (so no recording and no dictated text is
+   * involved) and requires a clean exit and a readable result line. The
+   * result text is never read or logged. Never throws.
+   *
+   * @param {string} modelId
+   * @param {{timeoutMs?: number}} [opts]
+   * @returns {Promise<{success: true, processingTime: number}
+   *   | {success: false, code: string, error: string}>}
+   */
+  async probe(modelId, { timeoutMs = PROBE_TIMEOUT_MS } = {}) {
+    const fail = (code, error) => ({ success: false, code, error });
+    let wavPath = null;
+    try {
+      const target = this._target(modelId);
+      if (target.failure) return fail(target.failure.code, target.failure.error);
+      const { row, loader } = target;
+      if (!loader.runtime) {
+        const stubbed = await loader.transcribe('', { row });
+        return fail(stubbed.code || 'loader-unavailable', stubbed.error);
+      }
+      const binaryPath = this.modelManager.getBinaryPath();
+      if (!binaryPath) return fail('run-failed', 'sherpa-onnx binary not found');
+      if (!this.modelManager.isModelDownloaded(modelId)) {
+        return fail('not-installed', `Model ${modelId} is not downloaded`);
+      }
+      wavPath = path.join(os.tmpdir(), `mvp-echo-probe-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.wav`);
+      fs.writeFileSync(wavPath, encodeWav16(new Float32Array(PROBE_RATE * PROBE_SECONDS), PROBE_RATE));
+      const result = await loader.transcribe(wavPath, {
+        row,
+        binaryPath,
+        files: this._filesFor(modelId, row),
+        timeoutMs,
+        numThreads: this._threadsFor(row),
+        cwd: this._runDir(modelId),
+        spawnImpl: this._spawnImpl,
+      });
+      if (!result.success) {
+        log(`LocalSidecarAdapter: load proof for ${modelId} failed: ${result.code || 'run-failed'}`);
+        return fail(result.code || 'run-failed', result.error);
+      }
+      log(`LocalSidecarAdapter: load proof for ${modelId} passed in ${result.processingTime}ms`);
+      return { success: true, processingTime: result.processingTime };
+    } catch (err) {
+      return fail('run-failed', `load proof error: ${err.message}`);
+    } finally {
+      if (wavPath) { try { fs.unlinkSync(wavPath); } catch (_e) { /* already gone */ } }
+    }
   }
 
   // ── Engine Port: isAvailable ──

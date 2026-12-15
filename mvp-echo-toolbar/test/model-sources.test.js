@@ -402,8 +402,13 @@ describe('S5: nothing outside the models root can be deleted', () => {
     assert.strictEqual(store.manifestFromRow(reg.get(gpu.id))[Object.keys(gpu.variants)[0]][0].name, `${gpu.storeKey}__onnx__${gf.name.slice(5)}`);
     const cpu = base.models.find((r) => r.id === unmirrored('local')[0].id);
     const cf = Object.values(cpu.variants)[0].files[0];
+    const parentName = cf.name;
     cf.name = `sub/${cf.name}`;
-    assert.strictEqual(shipped.validate(base).ok, true);
+    // a sidecar must sit beside its parent (switching-plan R1): move it into the same subfolder
+    for (const f of Object.values(cpu.variants)[0].files) {
+      if (f.sidecarOf === parentName) { f.sidecarOf = cf.name; f.name = `sub/${f.name}`; }
+    }
+    assert.strictEqual(shipped.validate(base).ok, true, shipped.validate(base).errors.join('; '));
     assert.strictEqual(store.manifestFromRow(createRegistry(base).get(cpu.id))[Object.keys(cpu.variants)[0]][0].name, `cpu/${cpu.storeKey}/${cf.name}`);
     // two names that would fold to one store name are refused
     const twin = clone(gf);

@@ -111,14 +111,15 @@ function withStatus(state) {
     return { ...state, status: 'unusable', reason: 'GPU unavailable on this system', progress: null, failure: null };
   }
   // 'downloading' is a fact about the WebGPU worker. Any other engine holding it
-  // is stale — and this is the ONE place that can be true, because select() and
+  // is stale (a CPU or server record may be 'ready' or 'failed': that is the
+  // outcome of its load proof, see applyProof) — and this is the ONE place that can be true, because select() and
   // restore() both funnel through here.
   //
   // Without this, switching GPU -> CPU at 47% wrote {engine:'local',
   // status:'downloading', progress:{pct:47}} to engine-state.json (switchModel
   // persists at engine-manager.js:573), and after a restart the popup read
   // "Downloading CPU model — 47%" forever with nothing downloading.
-  const stale = (state.status === 'downloading' || state.status === 'failed') && state.engine !== 'webgpu';
+  const stale = state.status === 'downloading' && state.engine !== 'webgpu';
   const status = (state.status === 'unusable' || stale) ? 'unknown' : state.status;
   return {
     ...state,
@@ -238,6 +239,25 @@ function applyModelReady(state, ready) {
   return { ...next, status: ready ? 'ready' : 'loading', reason: null, progress: null, failure: null };
 }
 
+/**
+ * The outcome of the load proof for a CPU or server model (the GPU reports its
+ * own through applyModelReady / applyModelFailed). `ready` = the model really
+ * loaded and ran; `failure` = it did not, and says why. Guarded on the model
+ * the proof was ABOUT. Never persisted (toPersisted drops it).
+ */
+function applyProof(state, { modelId, ok, message = '', phase = 'load-proof', at = Date.now() } = {}) {
+  if (state.engine === 'webgpu' || state.modelId !== modelId) return state;
+  if (ok) return { ...state, rev: state.rev + 1, status: 'ready', reason: null, progress: null, failure: null };
+  return {
+    ...state,
+    rev: state.rev + 1,
+    status: 'failed',
+    reason: null,
+    progress: null,
+    failure: { kind: 'unknown', phase, message: redactUrls(message), at },
+  };
+}
+
 /** Error text can carry the model server's URL, whose path is a session token. */
 const redactUrls = (text) => String(text ?? '').replace(/\b(?:https?|blob):\S+/g, '<url>').slice(0, 300);
 
@@ -315,6 +335,7 @@ module.exports = {
   sameVisibleState,
   applyDownloadProgress,
   applyModelReady,
+  applyProof,
   createState,
   engineForModel,
   assertPair,

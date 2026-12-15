@@ -163,3 +163,127 @@ describe('webgpu:model-ready names the model that loaded (WP3)', () => {
     assert.strictEqual(m.webgpuAdapter.modelManager._readyId, GPU);
   });
 });
+
+describe('the selection controller seams', () => {
+  const CPU_A = 'local-fast';
+  const CPU_B = 'local-fluid-speech-pro';
+  function bare() {
+    const { m, seen, invoke } = manager({ ...S.createState({ modelId: CPU_A }), status: 'ready' });
+    m._saveEngineState = (s) => { m.saved = s; };
+    m.localSidecarAdapter = { switchModel: async () => {}, getConfig: () => ({}) };
+    return { m, seen, invoke };
+  }
+
+  test('engine:switch-model is no longer an IPC handler; switchModel stays as the wrapper', () => {
+    const { m } = bare();
+    assert.ok(!handlers.has('engine:switch-model'));
+    assert.strictEqual(typeof m.switchModel, 'function');
+  });
+
+  test('with a controller attached, switchModel is the controller\'s job', async () => {
+    const { m } = bare();
+    const asked = [];
+    m.setSelectionController({ switchAndWait: async (id) => { asked.push(id); return { success: true, modelId: id }; } });
+    assert.deepStrictEqual(await m.switchModel(CPU_B), { success: true, modelId: CPU_B });
+    assert.deepStrictEqual(asked, [CPU_B]);
+  });
+
+  test('without one, a failed engine-side switch is a failure (success:false), never success + warning', async () => {
+    const { m } = bare();
+    m.localSidecarAdapter.switchModel = async () => { throw Object.assign(new Error('not downloaded'), { code: 'not-installed' }); };
+    const r = await m.switchModel(CPU_B);
+    assert.strictEqual(r.success, false);
+    assert.strictEqual(r.code, 'not-installed');
+  });
+
+  test('commitModel commits, persists and marks the CPU record ready; a refusal changes nothing', async () => {
+    const { m } = bare();
+    const r = await m.commitModel(CPU_B);
+    assert.deepStrictEqual([r.success, r.previous], [true, CPU_A]);
+    assert.deepStrictEqual([m.state.modelId, m.state.status], [CPU_B, 'ready']);
+    assert.strictEqual(m.saved.modelId, CPU_B);
+    assert.strictEqual(S.toPersisted(m.saved).status, 'unknown', 'ready is never persisted');
+    const gone = await m.commitModel('local-cohere-nano');
+    assert.deepStrictEqual([gone.success, gone.code], [false, 'model-unavailable']);
+    assert.strictEqual(m.state.modelId, CPU_B);
+  });
+
+  test('commitModel fails without touching the record when the adapter refuses', async () => {
+    const { m } = bare();
+    m.localSidecarAdapter.switchModel = async () => { throw Object.assign(new Error('not downloaded'), { code: 'not-installed' }); };
+    const r = await m.commitModel(CPU_B);
+    assert.deepStrictEqual([r.success, r.code], [false, 'not-installed']);
+    assert.strictEqual(m.state.modelId, CPU_A);
+    assert.strictEqual(m.saved, undefined);
+  });
+
+  test('leaving the GPU releases the window; a GPU commit marks ready and sets the model manager', async () => {
+    const { m } = bare();
+    const sent = [];
+    m._getHiddenWindow = () => ({ isDestroyed: () => false, webContents: { send: (c) => sent.push(c) } });
+    m.webgpuAdapter.switchModel = async () => {};
+    await m.commitModel(GPU);
+    assert.deepStrictEqual([m.state.modelId, m.state.status], [GPU, 'ready']);
+    assert.strictEqual(m.webgpuAdapter.modelManager.isModelDownloaded(GPU), true);
+    assert.deepStrictEqual(sent, []);
+    await m.commitModel(CPU_A);
+    assert.deepStrictEqual(sent, ['webgpu:dispose-orchestrator']);
+  });
+
+  test('noteProof marks a CPU record failed / ready and rebroadcasts only a visible change', () => {
+    const { m, seen } = bare();
+    m.noteProof({ modelId: CPU_A, ok: false, message: 'boom' });
+    assert.strictEqual(m.state.status, 'failed');
+    m.noteProof({ modelId: CPU_A, ok: false, message: 'boom' });
+    assert.strictEqual(seen.length, 1);
+    m.noteProof({ modelId: CPU_A, ok: true });
+    assert.strictEqual(m.state.status, 'ready');
+  });
+
+  test('the window\'s load reports reach listeners, whichever model they name, before the record sees them', async () => {
+    const { m, invoke } = bare();
+    const got = [];
+    const off = m.onGpuReport((r) => got.push([r.kind, r.modelId, r.ready ?? null]));
+    await invoke('webgpu:model-ready', { ready: true, modelId: 'webgpu-fluid-speech-pro' });
+    await invoke('webgpu:model-failed', { modelId: 'webgpu-fluid-speech-pro', kind: 'capability' });
+    off();
+    await invoke('webgpu:model-ready', { ready: true, modelId: GPU });
+    assert.deepStrictEqual(got, [['ready', 'webgpu-fluid-speech-pro', true], ['failed', 'webgpu-fluid-speech-pro', null]]);
+  });
+
+  test('a GPU result stored by the window and every CPU dictation tell the controller (probation)', async () => {
+    const { m, invoke } = bare();
+    const notes = [];
+    m.setSelectionController({ noteDictation: (n) => notes.push(n) });
+    await invoke('webgpu:store-transcription', { text: 'x', model: GPU });
+    m.localSidecarAdapter.transcribe = async () => { throw Object.assign(new Error('crash'), { code: 'run-failed' }); };
+    m._needsWavConversion = () => false;
+    const r = await m.processAudio(new Uint8Array([1, 2, 3]), { model: CPU_B });
+    assert.strictEqual(r.success, false);
+    const pcm = await m.processPcm(new Float32Array(160), { model: CPU_B });
+    assert.strictEqual(pcm.code, 'run-failed');
+    assert.deepStrictEqual(notes, [
+      { modelId: GPU, success: true, code: undefined },
+      { modelId: CPU_B, success: false, code: 'run-failed' },
+      { modelId: CPU_B, success: false, code: 'run-failed' },
+    ]);
+  });
+
+  test('retry of a kept recording goes to the model now in use (CPU or server), is logged, and a GPU target is left to the window', async () => {
+    const { m } = bare();
+    assert.deepStrictEqual(m._rerouteRetry({ retry: true, model: CPU_B }), { retry: true, model: CPU_A, rerouted: true });
+    assert.deepStrictEqual(m._rerouteRetry({ model: CPU_B }), { model: CPU_B }, 'only a retry is rerouted');
+    assert.deepStrictEqual(m._rerouteRetry({ retry: true, model: CPU_A }), { retry: true, model: CPU_A }, 'the active model stays');
+    m._applyState({ ...S.createState({ engine: 'webgpu', modelId: GPU, gpu: 'usable' }), status: 'ready' });
+    assert.deepStrictEqual(m._rerouteRetry({ retry: true, model: CPU_B }), { retry: true, model: CPU_B });
+  });
+
+  test('a model:ready report for a model that is not selected is informational for the record', async () => {
+    const { m, seen, invoke } = bare();
+    m._applyState({ ...S.createState({ engine: 'webgpu', modelId: GPU, gpu: 'usable' }), status: 'ready' });
+    seen.length = 0;
+    await invoke('webgpu:model-ready', { ready: false, modelId: 'webgpu-fluid-speech-pro' });
+    assert.strictEqual(m.state.status, 'ready');
+    assert.strictEqual(seen.length, 0);
+  });
+});

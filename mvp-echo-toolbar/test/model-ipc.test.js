@@ -447,6 +447,69 @@ describe('model:ensure', () => {
   });
 });
 
+describe('what the selection controller asks of model-ipc', () => {
+  test('installPlan: bundled needs nothing, a missing model needs its default variant, an installed one nothing', async () => {
+    const h = harness();
+    assert.deepStrictEqual(h.m.installPlan('local-bundled-fx'), { known: true, bundled: true, variant: 'int8', needsInstall: false });
+    assert.strictEqual(h.m.installPlan('nope').known, false);
+    const before = h.m.installPlan('webgpu-fx');
+    assert.deepStrictEqual([before.variant, before.needsInstall], ['fp16', true]);
+    await h.call('model:install', 'webgpu-fx', 'fp16', { wait: true });
+    assert.deepStrictEqual([h.m.installPlan('webgpu-fx').variant, h.m.installPlan('webgpu-fx').needsInstall], ['fp16', false]);
+  });
+
+  test('installPlan follows the quantisation the GPU asked ensure for', async () => {
+    const h = harness();
+    await h.call('model:install', 'webgpu-fx', 'fp16', { wait: true });
+    await h.m.ensure('fp32', 'webgpu-fx').catch(() => {}); // not selected: falls back, but the ask is remembered
+    assert.strictEqual(h.m.quantHint(), 'fp32');
+    const plan = h.m.installPlan('webgpu-fx');
+    assert.deepStrictEqual([plan.variant, plan.needsInstall], ['fp32', true]);
+    // A CPU row never takes the GPU's hint.
+    assert.strictEqual(h.m.installPlan('local-dl-fx').variant, 'int8');
+  });
+
+  test('ensure: not selected, fp32 missing but fp16 installed = the installed variant, no download; selected = fetches fp32', async () => {
+    const h = harness({ selected: { engine: 'webgpu', modelId: 'webgpu-fx' } });
+    await h.call('model:install', 'webgpu-fx', 'fp16', { wait: true });
+    const calls = h.downloads.length;
+    const r = await h.m.ensure('fp32', 'webgpu-fx');
+    assert.deepStrictEqual([r.success, r.variant, r.fellBackFrom], [true, 'fp16', 'fp32']);
+    assert.strictEqual(h.downloads.length, calls);
+
+    h.m.setMayInstall((id) => id === 'webgpu-fx');
+    const again = await h.m.ensure('fp32', 'webgpu-fx');
+    assert.strictEqual(again.success, false, 'the stubbed network refuses');
+    assert.ok(h.fetches.length > 0, 'but it tried to fetch fp32 itself');
+    assert.strictEqual(again.fellBackFrom, undefined);
+  });
+
+  test('verifyFiles: ok when present, damaged when a file is the wrong size', async () => {
+    const h = harness();
+    await h.call('model:install', 'webgpu-fx', 'fp16', { wait: true });
+    assert.deepStrictEqual(await h.m.verifyFiles('webgpu-fx', 'fp16'), { ok: true });
+    assert.deepStrictEqual(await h.m.verifyFiles('local-bundled-fx', 'int8'), { ok: true });
+    fs.truncateSync(path.join(h.root, 'fx__enc.onnx'), 3);
+    const r = await h.m.verifyFiles('webgpu-fx', 'fp16');
+    assert.deepStrictEqual([r.ok, r.code], [false, 'damaged']);
+    assert.strictEqual((await h.m.verifyFiles('webgpu-other-fx', 'fp16')).code, 'not-installed');
+  });
+
+  test('install progress reaches subscribers; the catalog shows each row\'s job and the snapshot', async () => {
+    const h = harness();
+    const seen = [];
+    const off = h.m.onInstallProgress((p) => seen.push(p.modelId));
+    await h.call('model:install', 'local-dl-fx', 'int8', { wait: true });
+    off();
+    assert.ok(seen.includes('local-dl-fx'));
+    h.m.setSelection({ jobs: () => ({ 'local-dl-fx': { phase: 'loading' } }), snapshot: () => ({ rev: 4 }) });
+    const cat = (await h.call('model:catalog')).data;
+    assert.deepStrictEqual(entry(cat, 'local-dl-fx').job, { phase: 'loading' });
+    assert.strictEqual(entry(cat, 'webgpu-fx').job, null);
+    assert.deepStrictEqual(cat.selection, { rev: 4 });
+  });
+});
+
 describe('the prefetch follows the selected row', () => {
   const FP16 = { backend: 'webgpu-hybrid', encoderQuant: 'fp16' };
 
