@@ -10,8 +10,10 @@
 import { singleFlight } from './single-flight';
 import {
   INIT_MAX_STRIKES, INIT_BACKOFF_BASE_MS, INIT_BACKOFF_FACTOR,
-  INIT_STRIKE_COOLDOWN_MS, INIT_USER_RETRY_COOLDOWN_MS, realClock, type Clock,
+  INIT_STRIKE_COOLDOWN_MS, INIT_USER_RETRY_COOLDOWN_MS, MAX_LOSS_RELOADS, LOSS_WINDOW_MS,
+  realClock, type Clock,
 } from './deadlines';
+import { switchOn } from './switches';
 
 /** auto = broadcast or main IPC; retry = our backoff timer; user = hotkey. */
 export type InitTrigger = 'auto' | 'retry' | 'user';
@@ -48,6 +50,9 @@ export function createBoundedInit(options: BoundedInitOptions) {
   let retryAt = 0;
   let retryTimer: unknown = null;
   let selection: { engine: string; modelId: string; seq?: number } | null = null;
+  let losses: number[] = [];
+  /** Lost with automatic reload switched off: only the user reloads. */
+  let lossHeld = false;
 
   const cancelRetry = () => {
     if (retryTimer !== null) clock.clearTimeout(retryTimer);
@@ -63,29 +68,38 @@ export function createBoundedInit(options: BoundedInitOptions) {
   const reset = () => {
     cancelRetry();
     lastFailureAt = null;
+    losses = [];
+    lossHeld = false;
     forgive(0);
   };
 
   /** May `trigger` start an attempt now? Applies decay and the user grant. */
   const admit = (trigger: InitTrigger): boolean => {
     const quiet = lastFailureAt === null ? Infinity : clock.now() - lastFailureAt;
-    if (strikes > 0 && quiet >= INIT_STRIKE_COOLDOWN_MS) forgive(0);
+    if (strikes > 0 && quiet >= INIT_STRIKE_COOLDOWN_MS && switchOn('strikeReset')) forgive(0);
     if (trigger === 'user') {
       if (quiet < INIT_USER_RETRY_COOLDOWN_MS) return false;
       // Out of strikes: grant exactly one attempt, not a fresh chain.
-      if (strikes >= INIT_MAX_STRIKES) forgive(INIT_MAX_STRIKES - 1);
+      if (strikes >= INIT_MAX_STRIKES) {
+        if (!switchOn('hotkeyRegrant')) return false;
+        forgive(INIT_MAX_STRIKES - 1);
+      }
+      lossHeld = false;
       return true;
     }
-    if (strikes >= INIT_MAX_STRIKES) return false;
+    if (lossHeld || strikes >= INIT_MAX_STRIKES) return false;
     // The timer IS the end of the backoff; timers can fire a millisecond early.
     return trigger === 'retry' || clock.now() >= retryAt;
   };
+
+  let attempting = false;
 
   const run = singleFlight(async (trigger: InitTrigger) => {
     if (options.isBusy() || !admit(trigger)) return;
     cancelRetry();
     options.onAttempt?.({ n: ++attempts, trigger, strikes });
     try {
+      attempting = true;
       await options.attempt();
       strikes = 0;
       retryAt = 0;
@@ -100,11 +114,14 @@ export function createBoundedInit(options: BoundedInitOptions) {
       }
       const delay = INIT_BACKOFF_BASE_MS * INIT_BACKOFF_FACTOR ** (strikes - 1);
       retryAt = lastFailureAt + delay;
+      if (!switchOn('initRetryTimer')) return;
       // One-shot, and only while strikes remain: never a perpetual timer.
       retryTimer = clock.setTimeout(() => {
         retryTimer = null;
         if (options.shouldRetry()) void run('retry');
       }, delay);
+    } finally {
+      attempting = false;
     }
   });
 
@@ -124,8 +141,43 @@ export function createBoundedInit(options: BoundedInitOptions) {
         reset();
       }
     },
+    /**
+     * A LOADED model was lost. Each successful reload clears the strikes, so
+     * without its own bound a device that dies after every load would reload
+     * for ever.
+     *
+     * @returns false when automatic reloads are used up (only a user retry, a
+     *   new selection or the cooldown reopens them) or switched off.
+     */
+    noteLost(): boolean {
+      // Not a strike: a hotkey press must still reload with no re-grant.
+      if (!switchOn('gpuLossReload')) {
+        cancelRetry();
+        lossHeld = true;
+        return false;
+      }
+      const t = clock.now();
+      losses = [...losses.filter((at) => t - at < LOSS_WINDOW_MS), t];
+      if (losses.length <= MAX_LOSS_RELOADS) return true;
+      cancelRetry();
+      strikes = INIT_MAX_STRIKES;
+      lastFailureAt = t;
+      return false;
+    },
     reset,
     cancelRetry,
+    /**
+     * Would a hotkey press, now or after the short gap since a failure, still
+     * load? False only with the re-grant switched off and the strikes used up.
+     * What the user is told to do hangs on this.
+     */
+    pressCanRetry(): boolean {
+      if (switchOn('hotkeyRegrant') || strikes < INIT_MAX_STRIKES) return true;
+      return switchOn('strikeReset') && lastFailureAt !== null
+        && clock.now() - lastFailureAt >= INIT_STRIKE_COOLDOWN_MS;
+    },
     strikes: () => strikes,
+    /** True from the call that starts an attempt until that attempt settles. */
+    isAttempting: () => attempting,
   };
 }

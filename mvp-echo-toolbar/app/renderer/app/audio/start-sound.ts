@@ -1,3 +1,5 @@
+import { cueOutput } from './sound-volume';
+
 /**
  * Capture-ready "talk now" cue — a short rising two-note chirp (C5 → G5).
  *
@@ -13,7 +15,7 @@ export const playStartSound = () => {
     const osc = audioContext.createOscillator();
     const gain = audioContext.createGain();
     osc.connect(gain);
-    gain.connect(audioContext.destination);
+    gain.connect(cueOutput(audioContext));
 
     const t = audioContext.currentTime;
     osc.type = 'sine';

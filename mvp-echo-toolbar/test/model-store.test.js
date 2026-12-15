@@ -199,14 +199,14 @@ describe('ensureModel', () => {
     assert.ok(calls.every((u) => u.startsWith('https://mirror.internal/models/')), calls[0]);
   });
 
-  test('switching variants prunes the one left behind', async () => {
+  test('downloading a variant removes nothing; pruning waits for a load', async () => {
     const dir = tmp();
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'encoder-model.int8.onnx'), Buffer.alloc(10));
 
-    const { pruned } = await ensureModel('fp16', { dir, manifest: TINY, urlFor: fakeUrlFor, fetchImpl: () => {}, download: fakeDownload([]) });
+    await ensureModel('fp16', { dir, manifest: TINY, urlFor: fakeUrlFor, fetchImpl: () => {}, download: fakeDownload([]) });
 
-    assert.deepStrictEqual(pruned, ['encoder-model.int8.onnx']);
+    assert.strictEqual(fs.existsSync(path.join(dir, 'encoder-model.int8.onnx')), true);
   });
 
   test('a failed download does NOT prune the variant already on disk', async () => {

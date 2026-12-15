@@ -5,6 +5,7 @@
  * Every init goes through the gate (init-gate.ts), which holds the retry bound.
  */
 import { DeadlineError } from './deadlines';
+import { switchOn } from './switches';
 import type { EngineStateRecord } from './capture-plan';
 import type { createBoundedInit } from './init-gate';
 
@@ -15,10 +16,41 @@ export function initOnEngineState(
   gate: Pick<InitGate, 'observeSelection' | 'init'>,
   state: EngineStateRecord,
   orchestratorReady: boolean,
+  reportReady?: () => void,
 ): void {
   // Before the init: a fresh user selection reopens the retry budget.
   gate.observeSelection(state);
-  if (state.engine === 'webgpu' && !orchestratorReady) void gate.init();
+  if (state.engine !== 'webgpu') return;
+  if (!orchestratorReady) void gate.init();
+  // The record forgets readiness on a selection change. A model that is still
+  // loaded sends no new report by itself, and the hotkey would stay blocked.
+  // (Main ignores a repeat, so this cannot loop.)
+  else if (state.status !== 'ready') reportReady?.();
+}
+
+/** A load that finished after the user left the GPU must not stay resident (CW-10). */
+export function releaseIfUnwanted(state: { engine: string } | null, release: () => void): void {
+  if (state && state.engine !== 'webgpu') release();
+}
+
+/** The loaded model was lost: tell main, and reload within the gate's bound. */
+export function handleModelLost(
+  gate: Pick<InitGate, 'noteLost' | 'init'>,
+  effects: {
+    reportReadiness: () => void;
+    reportFailed: (failure: { kind: 'unknown'; phase: 'device'; message: string }) => void;
+  },
+  state: { engine: string } | null,
+): void {
+  if (state?.engine !== 'webgpu') {
+    effects.reportReadiness();
+  } else if (gate.noteLost()) {
+    effects.reportReadiness();
+    void gate.init();
+  } else {
+    const message = switchOn('gpuLossReload') ? 'GPU model lost repeatedly' : 'GPU model lost; automatic reload is off';
+    effects.reportFailed({ kind: 'unknown', phase: 'device', message });
+  }
 }
 
 /** A hotkey press while the GPU model is neither ready nor loading. */

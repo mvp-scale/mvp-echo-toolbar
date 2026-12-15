@@ -13,7 +13,9 @@
  *   { type: 'error', message }
  */
 
-import { fromHub, ParakeetModel as ParakeetModelClass } from 'parakeet.js';
+import { getParakeetModel, ParakeetModel as ParakeetModelClass } from 'parakeet.js';
+import { LoadError, loadInPhases, createDeviceLossWatch, errorForLog, redactUrls } from './failure-kind';
+import { proveSessionInputs } from './session-proof';
 import { chunkPlanFor, dedupeOverlappingWords, joinWords } from './chunk-plan';
 import type { ParakeetModel } from 'parakeet.js';
 
@@ -21,6 +23,7 @@ let model: ParakeetModel | null = null;
 // Held reference to the device we watch for loss — keeps it from being GC'd
 // (a GC'd device resolves `.lost` with reason 'destroyed', which we ignore).
 let lossWatchDevice: any = null;
+let lossWatch = createDeviceLossWatch();
 
 self.onmessage = async (event: MessageEvent) => {
   const msg = event.data;
@@ -37,9 +40,12 @@ self.onmessage = async (event: MessageEvent) => {
         break;
     }
   } catch (err) {
+    const lostDevice = msg.type === 'transcribe' && await lossWatch.wasLost();
     self.postMessage({
       type: 'error',
       message: err instanceof Error ? err.message : String(err),
+      ...(err instanceof LoadError ? { phase: err.phase, bytesVerified: err.bytesVerified } : {}),
+      ...(lostDevice ? { phase: 'device' } : {}),
     });
   }
 };
@@ -78,22 +84,10 @@ async function init(
   // The progress callback fires once per network read chunk (~tens of thousands
   // of times for the ~1.2GB model). Throttle to whole-percent transitions so it
   // doesn't flood the console/log with thousands of lines per download.
-  if (urls) {
-    console.log(`[ParakeetWorker] Loading from local store: ${urls.encoderUrl}`);
-    const { filenames, ...urlMap } = urls;
-    model = await ParakeetModelClass.fromUrls({
-      ...urlMap,
-      ...(filenames ? { filenames } : {}),
-      backend,
-      // Matches what fromHub passes through; the preprocessor stays JS, so no
-      // preprocessorUrl is needed and none is downloaded.
-      preprocessorBackend: 'js',
-    });
-  } else {
-
   let lastPct = -1;
   let lastFile = '';
-  model = await fromHub('parakeet-tdt-0.6b-v2', {
+
+  const hubOptions = {
     backend,
     /**
      * Ask for the encoder this machine can actually run.
@@ -113,7 +107,7 @@ async function init(
     // Pin the decoder (which always runs on WASM in webgpu mode) to int8 — its
     // low-memory quant. This matches the current library default; making it
     // explicit guards against a future default change silently bloating load.
-    decoderQuant: 'int8',
+    decoderQuant: 'int8' as const,
     verbose: false,
     progress: (p: { loaded: number; total: number; file: string }) => {
       const pct = p.total > 0 ? Math.round((p.loaded / p.total) * 100) : 0;
@@ -125,44 +119,89 @@ async function init(
       console.log(`[ParakeetWorker] Downloading ${p.file}: ${mb}/${totalMb} MB (${pct}%)`);
       self.postMessage({ type: 'download-progress', file: p.file, loaded: p.loaded, total: p.total, pct });
     },
+  };
+
+  // fromHub() is getParakeetModel() followed by fromUrls(). They are called
+  // separately so a failure can say whether it was the download or the session.
+  // `model` is assigned in warmup only: assigning the result afterwards would
+  // bring back a model the loss watch had just cleared.
+  const loss = createDeviceLossWatch();
+  lossWatch = loss;
+  lossWatchDevice = null;
+  await loadInPhases<any, ParakeetModel>({
+    deviceLost: () => loss.wasLost(),
+    // Only fp16 has somewhere to fall back to, and the proof re-reads the model.
+    sessionInputsProven: encoderQuant === 'fp16' && backend.startsWith('webgpu')
+      ? (assets) => proveSessionInputs({
+        urls: urls ?? assets?.urls ?? {},
+        ort: (globalThis as any).ort, // set by parakeet.js once it has imported it
+        deviceAlive: async () => lossWatchDevice !== null && !(await loss.wasLost()),
+      })
+      : undefined,
+    fetch: urls ? undefined : () => getParakeetModel('parakeet-tdt-0.6b-v2', hubOptions),
+    createSession: async (assets) => {
+      // Armed first: a loss during session creation must not read as capability.
+      if (backend.startsWith('webgpu')) await watchGpuDevice(loss);
+      if (urls) {
+        console.log(`[ParakeetWorker] Loading from local store: ${redactUrls(urls.encoderUrl)}`);
+        const { filenames, ...urlMap } = urls;
+        return ParakeetModelClass.fromUrls({
+          ...urlMap,
+          ...(filenames ? { filenames } : {}),
+          backend,
+          // Matches what fromHub passes through; the preprocessor stays JS, so
+          // no preprocessorUrl is needed and none is downloaded.
+          preprocessorBackend: 'js',
+        });
+      }
+      return ParakeetModelClass.fromUrls({
+        ...assets.urls,
+        filenames: assets.filenames,
+        preprocessorBackend: assets.preprocessorBackend,
+        ...hubOptions,
+      } as any);
+    },
+    warmup: async (loaded) => {
+      model = loaded;
+
+      // Warmup: first WebGPU inference compiles shaders (1-5s)
+      console.log('[ParakeetWorker] Running warmup...');
+      await loaded.transcribe(new Float32Array(16000), 16000); // 1s silence
+    },
   });
-  }
-
-  // Watch for WebGPU device loss. On hybrid-GPU laptops the device can be lost
-  // on a driver/TDR reset; without this it surfaces as an opaque hung session.
-  // onnxruntime-web (which owns the inference device) is nested under
-  // parakeet.js and not importable here, so we watch a device acquired from
-  // navigator.gpu — a true hardware/driver reset invalidates the whole adapter,
-  // so this device's loss is a reliable proxy. Best-effort, gated to webgpu.
-  if (backend.startsWith('webgpu') && (navigator as any).gpu) {
-    try {
-      const adapter = await (navigator as any).gpu.requestAdapter();
-      lossWatchDevice = adapter ? await adapter.requestDevice() : null;
-      lossWatchDevice?.lost?.then((info: any) => {
-        // 'destroyed' = intentional/GC teardown — ignore. Only react to an
-        // unexpected loss (the driver/TDR reset case).
-        if (info?.reason === 'destroyed') return;
-        console.error(`[ParakeetWorker] WebGPU device lost: reason=${info?.reason} ${info?.message || ''}`);
-        model = null;
-        self.postMessage({ type: 'device-lost', reason: info?.reason, message: info?.message });
-      });
-    } catch {
-      /* couldn't acquire a watch device — skip, recovery still happens reactively */
-    }
-  }
-
-  // Warmup: first WebGPU inference compiles shaders (1-5s)
-  console.log('[ParakeetWorker] Running warmup...');
-  const warmup = new Float32Array(16000); // 1s silence
-  await model.transcribe(warmup, 16000);
   console.log('[ParakeetWorker] Ready');
 
   self.postMessage({ type: 'ready' });
 }
 
+/**
+ * Watch for WebGPU device loss. On hybrid-GPU laptops the device can be lost on
+ * a driver/TDR reset; without this it surfaces as an opaque hung session.
+ * onnxruntime-web (which owns the inference device) is nested under parakeet.js
+ * and not importable here, so we watch a device acquired from navigator.gpu — a
+ * true hardware/driver reset invalidates the whole adapter, so this device's
+ * loss is a reliable proxy. Best-effort.
+ */
+async function watchGpuDevice(loss: ReturnType<typeof createDeviceLossWatch>): Promise<void> {
+  if (!(navigator as any).gpu) return;
+  try {
+    const adapter = await (navigator as any).gpu.requestAdapter();
+    lossWatchDevice = adapter ? await adapter.requestDevice() : null;
+    // Only an unexpected loss (the driver/TDR reset case) gets here.
+    loss.watch(lossWatchDevice, (info: any) => {
+      console.error(`[ParakeetWorker] WebGPU device lost: reason=${info?.reason} ${errorForLog(info?.message || '')}`);
+      model = null;
+      self.postMessage({ type: 'device-lost', reason: info?.reason, message: info?.message });
+    });
+  } catch {
+    /* couldn't acquire a watch device — skip, recovery still happens reactively */
+  }
+}
+
 async function transcribe(audio: Float32Array, sampleRate: number): Promise<void> {
   if (!model) {
-    self.postMessage({ type: 'error', message: 'Model not loaded' });
+    // Only a loss (or a teardown) empties a worker that had a model.
+    self.postMessage({ type: 'error', message: 'Model not loaded', phase: 'device' });
     return;
   }
 

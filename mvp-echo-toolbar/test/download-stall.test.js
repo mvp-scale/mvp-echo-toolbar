@@ -253,3 +253,22 @@ describe('ensureModel after a stall', () => {
     assert.strictEqual(gets, 2);
   });
 });
+
+describe('downloadStallAbort switched off', () => {
+  test('silence past the limit does not fail the download; it finishes when bytes return', async (t) => {
+    process.env.MVP_NO_DOWNLOAD_STALL_ABORT = '1';
+    t.after(() => { delete process.env.MVP_NO_DOWNLOAD_STALL_ABORT; });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const dest = path.join(tmpdir(), 'off.bin');
+    const body = manualBody(); body.push(Buffer.alloc(1024));
+    const out = watch(downloadFile('u', dest, {
+      fetchImpl: async (_u, init) => (init.method === 'HEAD' ? head(2048) : { ok: true, status: 200, body }),
+    }));
+    await flush(); t.mock.timers.tick(STALL * 3); await flush();
+    assert.strictEqual(out.done, false);
+    body.push(Buffer.alloc(1024)); body.end();
+    await flush(); await flush();
+    assert.strictEqual(out.error, undefined);
+    assert.strictEqual(fs.statSync(dest).size, 2048);
+  });
+});

@@ -9,7 +9,6 @@
  *   cloud:get-config       - returns active adapter config
  *   cloud:configure        - updates active adapter config
  *   cloud:test-connection  - availability + health check
- *   engine:status          - current adapter info + health
  *   engine:switch-model    - delegate model switch to active adapter
  *   engine:list-models     - delegate model listing to active adapter
  *   processAudio           - main transcription entry point
@@ -22,15 +21,26 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { log } = require('../main/logger');
+const { writeJsonAtomic } = require('./atomic-json');
+const { loadConfigJson } = require('./config-store');
+const { validateEndpointUrl } = require('./endpoint-url');
+const { trackChild } = require('../main/child-registry');
 const {
-  createState, restore, select, engineForModel, applyModelReady, applyDownloadProgress,
-  sameVisibleState,
+  DEFAULT_MODEL, createState, restore, select, engineForModel, applyModelReady, applyDownloadProgress,
+  sameVisibleState, toPersisted, applyModelFailed, applyDownloadFailed,
 } = require('./engine-state');
 const { mark, sinceStart } = require('../main/timing');
 
 const RemoteAdapter = require('./adapters/remote-adapter');
 const LocalSidecarAdapter = require('./adapters/local-sidecar-adapter');
 const WebGpuBridgeAdapter = require('./adapters/webgpu-bridge-adapter');
+
+/** The audio bytes as a Buffer. Anything that is not bytes is refused. */
+function toAudioBuffer(data) {
+  if (data instanceof Uint8Array) return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  if (data instanceof ArrayBuffer || Array.isArray(data)) return Buffer.from(data);
+  throw new Error('No audio data received');
+}
 
 class EngineManager {
   constructor() {
@@ -83,6 +93,9 @@ class EngineManager {
     /** Phase 0 marks. A GPU switch is timed until the renderer reports ready. */
     this._readyMarked = false;
     this._pendingSwitch = null;
+
+    /** Cleared by --no-failed-state: a failed load then reads as 'loading', as before. */
+    this.failedStateEnabled = true;
 
     /** Lazy getters for windows; resolved at IPC-call time, not setupIPC time. */
     this._getHiddenWindow = () => null;
@@ -156,7 +169,9 @@ class EngineManager {
       // had chosen CPU would be silently moved to GPU on upgrade and stay there.
       // Writing here makes migration happen exactly once, which is the whole
       // point of having one record.
-      this._saveEngineState(state);
+      // Except when the record on disk was damaged: it is then left exactly as
+      // it is until the user next chooses something.
+      if (!this._keepStateFile) this._saveEngineState(state);
 
       if (state.reason) {
         log(`EngineManager: ${state.reason} (selected ${state.modelId})`);
@@ -219,22 +234,29 @@ class EngineManager {
     return path.join(app.getPath('userData'), 'engine-state.json');
   }
 
-  /** @returns {object|null} the persisted record, or null on first run. */
+  /**
+   * @returns {object|null} the persisted record, or null on first run.
+   *
+   * Null sends the caller to the legacy configs, so only a MISSING record may
+   * return it. A damaged one falls back to its backup, and failing that to the
+   * CPU default: the legacy files are a guess for installs that predate the
+   * record, and they favour the GPU (EN-03).
+   */
   _loadEngineState() {
-    try {
-      const p = this._engineStatePath();
-      if (!fs.existsSync(p)) return null;
-      return JSON.parse(fs.readFileSync(p, 'utf8'));
-    } catch (err) {
-      log('EngineManager: could not read engine-state.json:', err.message);
-      return null;
-    }
+    this._keepStateFile = false;
+    const { value, source } = loadConfigJson(this._engineStatePath(), 'EngineManager: engine-state.json');
+    if (source === 'missing') return null;
+    this._keepStateFile = source !== 'file';
+    this._stateUnread = source === 'unreadable';
+    if (value) return value;
+    log('EngineManager: starting on the CPU engine until a model is selected');
+    return { modelId: DEFAULT_MODEL };
   }
 
   _saveEngineState(state) {
     const target = this._engineStatePath();
     try {
-      fs.writeFileSync(target, JSON.stringify(state, null, 2));
+      writeJsonAtomic(target, toPersisted(state));
       // Verify rather than assume. A write that neither throws nor produces a
       // file is not something I was willing to keep reasoning about from a
       // distance — two theories about where it went were both wrong, so the
@@ -334,16 +356,30 @@ class EngineManager {
    * what happens to be selected.
    */
   configureEndpoint(config) {
+    if (!config || typeof config !== 'object') {
+      return { success: false, error: 'No endpoint settings received' };
+    }
+    if (config.endpointUrl !== undefined) {
+      const checked = validateEndpointUrl(config.endpointUrl);
+      if (!checked.ok) {
+        // The value is not logged: a key pasted into the wrong box lands here.
+        log('EngineManager: endpoint settings not saved: not an http(s) address');
+        return { success: false, error: checked.error };
+      }
+    }
     log('EngineManager: Configuring remote endpoint:', config.endpointUrl || '(no URL)');
     // Transport only. A `model` arriving here is the same conflation in the
     // other direction — SettingsPanel used to post one after every switch, so
     // picking the CPU engine wrote "local-fast" into the hosted endpoint's
     // config file. Which model is selected belongs to the record.
-    this.remoteAdapter.configure({
+    const saved = this.remoteAdapter.configure({
       endpointUrl: config.endpointUrl,
       apiKey: config.apiKey,
       language: config.language,
     });
+    return saved === false
+      ? { success: false, error: 'Could not save the settings to disk' }
+      : { success: true };
   }
 
   /** Probe the remote endpoint specifically — never whatever is active. */
@@ -425,6 +461,42 @@ class EngineManager {
   }
 
   /**
+   * The capture renderer is gone (crashed or being recreated), and with it the
+   * loaded GPU model. It cannot report that itself, so main does. Not
+   * persisted, and an 'unusable' verdict and its reason are left alone.
+   */
+  noteRendererLost() {
+    this.webgpuAdapter.modelManager.setReady(false);
+    if (!this.state || this.state.engine !== 'webgpu') return;
+    this._pendingSwitch = null;
+    if (this.state.status !== 'ready' && this.state.status !== 'downloading') return;
+    this._applyState(applyModelReady(this.state, false));
+  }
+
+  /**
+   * The renderer's load of a model failed. Not persisted, and nothing on disk is
+   * touched.
+   */
+  noteModelFailed(failure = {}) {
+    this.webgpuAdapter.modelManager.setReady(false);
+    if (!this.state) return;
+    log(`EngineManager: model load failed (kind=${failure.kind}, phase=${failure.phase})`);
+    const next = this.failedStateEnabled
+      ? applyModelFailed(this.state, failure)
+      : applyModelReady(this.state, false);
+    // Only a visible change: the renderer re-inits on broadcasts (CW-01).
+    if (!sameVisibleState(this.state, next)) this._applyState(next);
+    this._markModelReady(false);
+  }
+
+  /** A download run by main ended without succeeding (EN-05). */
+  noteDownloadFailed(failure) {
+    if (!this.state || !this.failedStateEnabled) return;
+    const next = applyDownloadFailed(this.state, failure);
+    if (!sameVisibleState(this.state, next)) this._applyState(next);
+  }
+
+  /**
    * Fold observed download progress into the record and rebroadcast.
    *
    * The single writer for this fact. Both producers call it: the renderer's hub
@@ -445,10 +517,10 @@ class EngineManager {
   /**
    * Transcribe audio data from the renderer.
    *
-   * The renderer sends a Uint8Array (serialized as a plain array over IPC).
+   * The renderer sends a Uint8Array, which IPC structured-clones as bytes.
    * We write it to a temp file, delegate to the active adapter, then clean up.
    *
-   * @param {number[]} audioData - Audio bytes as a plain array (from IPC).
+   * @param {Uint8Array|ArrayBuffer|number[]} audioData - Audio bytes (from IPC).
    * @param {Object}   [options]
    * @param {string}   [options.model]
    * @param {string}   [options.language]
@@ -465,7 +537,7 @@ class EngineManager {
 
     try {
       // Write WebM audio to temp file
-      const audioBuffer = Buffer.from(audioData);
+      const audioBuffer = toAudioBuffer(audioData);
       fs.writeFileSync(webmPath, audioBuffer);
       log(`EngineManager: Wrote WebM to ${webmPath} (${audioBuffer.byteLength} bytes)`);
 
@@ -495,17 +567,17 @@ class EngineManager {
         language: options.language,
       });
 
-      // Store for popup recall
-      this.lastTranscription = result.text;
-      this.lastTranscriptionMeta = {
-        processingTime: result.processingTime,
-        engine: result.engine,
-        language: result.language,
-        model: result.model,
-      };
-
-      // Notify popup window if open
-      this._notifyPopup();
+      // "Nothing heard" leaves the previous result recallable, like the clipboard.
+      if (result.text?.trim()) {
+        this.lastTranscription = result.text;
+        this.lastTranscriptionMeta = {
+          processingTime: result.processingTime,
+          engine: result.engine,
+          language: result.language,
+          model: result.model,
+        };
+        this._notifyPopup();
+      }
 
       return {
         success: true,
@@ -594,7 +666,13 @@ class EngineManager {
    */
   async switchModel(modelId) {
     const start = Date.now();
-    const previous = this.state || createState();
+    let previous = this.state || createState();
+    // If the record could not be read at startup, `previous` is a stand-in.
+    // Build on the real one when it can be read, so a save does not replace it.
+    if (this._stateUnread) {
+      const stored = this._loadEngineState();
+      if (!this._stateUnread && stored) previous = { ...previous, ...stored };
+    }
     let nextState;
     try {
       // userSelectSeq makes every explicit switch visibly different, including
@@ -702,21 +780,6 @@ class EngineManager {
   }
 
   /**
-   * Get current adapter info + health.
-   * @returns {Promise<{adapter: string, available: boolean, health: Object, config: Object}>}
-   */
-  async getStatus() {
-    const health = await this.activeAdapter.getHealth();
-    const config = this.activeAdapter.getConfig();
-    return {
-      adapter: this.activeAdapterName,
-      available: health.state !== 'unavailable',
-      health: health,
-      config: config,
-    };
-  }
-
-  /**
    * List models from both adapters so the UI always shows the full picture.
    * Only the active adapter's model can show "loaded"; the other is "available".
    * @returns {Promise<Array>}
@@ -783,8 +846,12 @@ class EngineManager {
     });
 
     ipcMain.handle('cloud:configure', async (_event, config) => {
-      this.configureEndpoint(config);
-      return { success: true };
+      try {
+        return this.configureEndpoint(config);
+      } catch (error) {
+        log('EngineManager: cloud:configure failed:', error.message);
+        return { success: false, error: error.message };
+      }
     });
 
     // Reports what was OBSERVED, and nothing more. The renderer turns this into
@@ -824,10 +891,6 @@ class EngineManager {
       return this.state || null;
     });
 
-    ipcMain.handle('engine:status', async () => {
-      return await this.getStatus();
-    });
-
     ipcMain.handle('engine:switch-model', async (_event, modelId) => {
       return await this.switchModel(modelId);
     });
@@ -838,9 +901,10 @@ class EngineManager {
 
     // ── Audio processing (used by CaptureApp via preload) ──
 
-    ipcMain.handle('processAudio', async (_event, audioArray, options = {}) => {
-      log('EngineManager: Processing audio array of length:', audioArray.length);
-      return await this.processAudio(audioArray, options);
+    ipcMain.handle('processAudio', async (_event, audio, options) => {
+      log('EngineManager: Processing audio, bytes:', audio?.byteLength ?? audio?.length ?? 0);
+      // processAudio reports every failure, bad input included, as a result.
+      return await this.processAudio(audio, options || {});
     });
 
     // ── Popup transcription recall ──
@@ -896,8 +960,16 @@ class EngineManager {
       return { success: true };
     });
 
+    ipcMain.handle('webgpu:model-failed', async (_event, failure) => {
+      this.noteModelFailed(failure || {});
+      return { success: true };
+    });
+
     // WebGPU transcription result from renderer (for popup recall)
     ipcMain.handle('webgpu:store-transcription', async (_event, result) => {
+      if (!result || typeof result !== 'object') {
+        return { success: false, error: 'No transcription received' };
+      }
       this.lastTranscription = result.text || '';
       this.lastTranscriptionMeta = {
         processingTime: result.processingTime,
@@ -1012,10 +1084,10 @@ class EngineManager {
 
       log('EngineManager: Spawning ffmpeg:', ffmpegPath, args.join(' '));
 
-      const child = spawn(ffmpegPath, args, {
+      const child = trackChild(spawn(ffmpegPath, args, {
         windowsHide: true,
         timeout: 30000,
-      });
+      }));
 
       let stderr = '';
       child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });

@@ -11,6 +11,7 @@
  */
 
 import type { EngineStateRecord } from './capture-plan';
+import { switchOn } from './switches';
 
 export type StatusTone = 'ok' | 'busy' | 'error' | 'idle';
 
@@ -105,11 +106,24 @@ export function statusLabel(state: EngineStateRecord | null): StatusLabel {
       // percentage would be invented — which is the dishonesty this whole
       // module exists to remove.
       return { label: `Loading ${engineName} model…`, tone: 'busy', detail: engineName };
+    case 'failed': {
+      const what = state.failure?.kind === 'transport'
+        ? `Could not get ${engineName} model`
+        : `${engineName} model failed to load`;
+      // With the re-grant off a press stops working once the retries are used
+      // up, and this window cannot count them. Selecting again always retries.
+      const how = switchOn('hotkeyRegrant') ? 'press the hotkey' : `select ${engineName} again in Settings`;
+      return { label: `${what} — ${how} to retry`, tone: 'error', detail: engineName };
+    }
     case 'unusable':
       // Prefer the record's own reason — it is written by whatever made the
       // demotion and is more specific than anything invented here.
       return { label: state.reason || `${engineName} unavailable`, tone: 'error', detail: engineName };
     default:
-      return { label: 'Starting up…', tone: 'idle', detail: engineName };
+      // Only the GPU engine has anything to load. A CPU or server record stays
+      // 'unknown' for good, and used to read "Starting up…" for good.
+      return state.engine === 'webgpu'
+        ? { label: 'Starting up…', tone: 'idle', detail: engineName }
+        : { label: 'Ready', tone: 'ok', detail: engineName };
   }
 }

@@ -19,6 +19,9 @@ const { app } = require('electron');
 const fetch = require('node-fetch');
 const { log } = require('../../main/logger');
 const { DEADLINES } = require('../deadlines');
+const { writeJsonAtomic } = require('../atomic-json');
+const { loadConfigJson } = require('../config-store');
+const { validateEndpointUrl, transcriptionUrl, serverBaseUrl } = require('../endpoint-url');
 
 // Read version from package.json so it stays in sync with builds
 const APP_VERSION = (() => {
@@ -62,6 +65,12 @@ class RemoteAdapter {
     this.configPath = path.join(app.getPath('userData'), 'toolbar-endpoint-config.json');
     this.maxRetries = 2;
     this.retryBaseDelayMs = 1000;
+    /** The config file could not be read, so what is in it is unknown. */
+    this._unread = false;
+    /** getConfig() last answered without having read the file. */
+    this._shownUnread = false;
+    /** Keys removed or replaced since the last successful save. */
+    this._replacedKeys = [];
 
     this._loadConfig();
   }
@@ -109,7 +118,7 @@ class RemoteAdapter {
         };
       };
 
-      const response = await this._fetchWithRetry(this.endpointUrl, buildRequest);
+      const response = await this._fetchWithRetry(transcriptionUrl(this.endpointUrl), buildRequest);
 
       if (!response.ok) {
         const errorBody = await response.text().catch(() => '');
@@ -118,7 +127,14 @@ class RemoteAdapter {
         );
       }
 
-      const result = await response.json();
+      let result;
+      try {
+        result = await response.json();
+      } catch (error) {
+        // The parser's message quotes the body, which may be the dictated text.
+        if (error.type !== 'invalid-json') throw error;
+        throw new Error('The server replied with something that is not JSON - check the endpoint address');
+      }
       const processingTime = Date.now() - startTime;
 
       // Extract text -- prefer top-level text field (Parakeet TDT returns it cleanly)
@@ -165,6 +181,8 @@ class RemoteAdapter {
    */
   async isAvailable() {
     if (!this.endpointUrl) return { available: false, error: 'No endpoint configured' };
+    const address = validateEndpointUrl(this.endpointUrl);
+    if (!address.ok) return { available: false, status: null, error: address.error };
 
     try {
       const baseUrl = this._getBaseUrl();
@@ -206,7 +224,16 @@ class RemoteAdapter {
         if (fetchError.code === 'ENOTFOUND') {
           return { available: false, status: null, error: 'Server not found - check the URL' };
         }
-        return { available: false, status: null, error: fetchError.message };
+        // The library's wording goes to the log; the user gets plain words.
+        log('RemoteAdapter: connection check failed:', fetchError.message);
+        const certificate = /CERT|SIGNATURE/.test(fetchError.code || '');
+        return {
+          available: false,
+          status: null,
+          error: certificate
+            ? "The server's security certificate was not accepted"
+            : 'Could not reach the server - check the address',
+        };
       } finally {
         deadline.done();
       }
@@ -392,6 +419,8 @@ class RemoteAdapter {
    * @returns {{endpointUrl: string|null, apiKey: string|null, selectedModel: string, language: string|null, isConfigured: boolean}}
    */
   getConfig() {
+    if (this._unread) this._loadConfig({ retry: true });
+    this._shownUnread = this._unread;
     return {
       endpointUrl: this.endpointUrl,
       apiKey: this.apiKey,
@@ -405,31 +434,46 @@ class RemoteAdapter {
 
   /**
    * Update adapter configuration and persist to disk.
+   * @returns {boolean} whether it reached the disk.
    * @param {Object} config
    * @param {string} [config.endpointUrl]
    * @param {string} [config.apiKey]
    * @param {string} [config.selectedModel]
    * @param {string} [config.language]
    */
-  configure(config) {
+  configure(update) {
+    // Read the file first if that has not worked yet, so the save builds on it.
+    if (this._unread) this._loadConfig({ retry: true });
+    const config = { ...update };
+    // A form filled while the file was unknown shows blanks nobody chose.
+    if (this._shownUnread) {
+      for (const field of ['endpointUrl', 'apiKey', 'language']) {
+        if (!config[field]) delete config[field];
+      }
+    }
+    const previousKey = this.apiKey;
     if (config.endpointUrl !== undefined) this.endpointUrl = (config.endpointUrl || '').trim() || null;
     if (config.apiKey !== undefined) this.apiKey = (config.apiKey || '').trim() || null;
     if (config.selectedModel !== undefined) this.selectedModel = config.selectedModel;
     if (config.model !== undefined) this.selectedModel = config.model;
     if (config.language !== undefined) this.language = config.language || null;
     this.isConfigured = !!this.endpointUrl;
-    this._saveConfig();
+    if (this._unread) {
+      log('RemoteAdapter: config not saved: the file cannot be read right now');
+      return false;
+    }
+    if (this.apiKey !== previousKey) this._replacedKeys.push(previousKey);
+    return this._saveConfig();
   }
 
   // ── Private helpers ──
 
   /**
    * Derive the server base URL from the configured endpoint URL.
-   * Strips /v1/audio/transcriptions if present.
    * @returns {string}
    */
   _getBaseUrl() {
-    return this.endpointUrl.replace(/\/v1\/audio\/transcriptions\/?$/, '');
+    return serverBaseUrl(this.endpointUrl);
   }
 
   /**
@@ -517,11 +561,15 @@ class RemoteAdapter {
 
   /**
    * Load configuration from disk.
+   * @param {object} [options]
+   * @param {boolean} [options.retry] a later attempt: if the file still cannot
+   *   be read, keep what is in memory.
    */
-  _loadConfig() {
+  _loadConfig({ retry = false } = {}) {
     try {
-      if (fs.existsSync(this.configPath)) {
-        const config = JSON.parse(fs.readFileSync(this.configPath, 'utf8'));
+      const { value: config, source } = loadConfigJson(this.configPath, 'RemoteAdapter config');
+      this._unread = source === 'unreadable';
+      if (config && !(retry && this._unread)) {
         this.endpointUrl = (config.endpointUrl || '').trim() || null;
         this.apiKey = (config.apiKey || '').trim() || null;
         this.selectedModel = config.selectedModel || 'gpu-english';
@@ -545,10 +593,13 @@ class RemoteAdapter {
         selectedModel: this.selectedModel,
         language: this.language,
       };
-      fs.writeFileSync(this.configPath, JSON.stringify(config, null, 2));
+      writeJsonAtomic(this.configPath, config, { replacedSecrets: this._replacedKeys });
+      this._replacedKeys = [];
       log('RemoteAdapter: Saved config');
+      return true;
     } catch (error) {
       log('RemoteAdapter: Failed to save config:', error);
+      return false;
     }
   }
 }

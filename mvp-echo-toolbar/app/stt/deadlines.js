@@ -38,6 +38,10 @@ const DEADLINES = {
   // about a second; allows for a cold, antivirus-scanned, busy machine.
   POPUP_READY_MS: 15_000,
 
+  // The capture window confirming it received a hotkey press. Milliseconds
+  // when healthy; the rest is room for a stalled machine. Expiry only warns.
+  HOTKEY_RECEIPT_MS: 5_000,
+
   // Small remote queries: /health and /v1/models, headers AND body. Was 10s for
   // headers only; transcription and model switch keep their own longer limits.
   REMOTE_QUERY_MS: 15_000,

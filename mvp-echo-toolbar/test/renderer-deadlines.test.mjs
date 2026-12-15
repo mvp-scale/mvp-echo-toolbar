@@ -10,7 +10,7 @@ const store = stubBrowserStorage();
 
 const D = await import('../app/renderer/app/deadlines.ts');
 const { probeBackend } = await import('../app/renderer/app/webgpu/backend-probe.ts');
-const { prepareModelCache, CACHE_KEYS } = await import('../app/renderer/app/webgpu/model-cache.ts');
+const { prepareModelCache, commitModelCache } = await import('../app/renderer/app/webgpu/model-cache.ts');
 const { InferenceOrchestrator } = await import('../app/renderer/app/webgpu/inference-orchestrator.ts');
 
 const never = () => new Promise(() => {});
@@ -45,19 +45,6 @@ describe('withDeadline', () => {
   });
 });
 
-describe('fp16 classifier', () => {
-  test('a DeadlineError is transport whatever its text says', () => {
-    const e = new D.DeadlineError('x', 1);
-    e.message = 'zzz';
-    assert.strictEqual(D.isTransportFailure(e), true);
-  });
-  test('the existing text rules are unchanged', () => {
-    assert.strictEqual(D.isTransportFailure(new Error('Failed to fetch')), true);
-    assert.strictEqual(D.isTransportFailure(new Error('Worker sent nothing for 5ms')), true);
-    assert.strictEqual(D.isTransportFailure(new Error('shader compile failed')), false);
-  });
-});
-
 describe('backend probe', () => {
   const adapter = (f16) => ({ features: { has: () => f16 } });
   test('a hung requestAdapter rejects; it never degrades to wasm or fp32', async () => {
@@ -88,25 +75,32 @@ describe('model cache prep is bounded', () => {
     }
   });
 
-  test('a hung cache clear fails init, keeps the key, and is never started twice', async () => {
+  test('a hung prune holds the next init only as long as the deadline, and is never doubled', async () => {
     store.clear();
-    store.set('mvp-echo:cache-version', CACHE_KEYS.fp32);
     let opens = 0;
-    globalThis.indexedDB = { open: () => { opens += 1; return {}; } };
+    const hung = {};
+    globalThis.indexedDB = { open: () => { opens += 1; return hung; } };
     let workers = 0;
     const orch = new InferenceOrchestrator(() => { workers += 1; return new FakeWorker(); }, { cachePrepDeadlineMs: 20 });
     const origError = console.error;
     console.error = () => {};
     try {
+      commitModelCache('fp16');
+      commitModelCache('fp16');
       for (let i = 0; i < 2; i++) {
         await assert.rejects(orch.initialize('webgpu-hybrid', undefined, 'fp16'), D.DeadlineError);
         assert.strictEqual(orch.isLoading(), false);
       }
-      assert.strictEqual(workers, 0, 'no worker may write while a clear is still pending');
-      assert.strictEqual(opens, 1, 'the retry joins the pending clear');
-      assert.strictEqual(store.get('mvp-echo:cache-version'), CACHE_KEYS.fp32);
+      assert.strictEqual(workers, 0, 'no worker may write while a prune is still pending');
+      assert.strictEqual(opens, 1);
     } finally {
       console.error = origError;
+      // Let the prune finish, so it does not hold up the tests below.
+      const origWarn = console.warn;
+      console.warn = () => {};
+      hung.onerror?.();
+      await settle();
+      console.warn = origWarn;
       delete globalThis.indexedDB;
     }
   });

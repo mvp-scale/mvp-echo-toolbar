@@ -9,21 +9,52 @@ const fs = require('fs');
 const { spawn } = require('child_process');
 const { LocalModelManager, MODEL_ID } = require('../local-model-manager');
 const { log } = require('../../main/logger');
+const { trackChild } = require('../../main/child-registry');
+const { writeJsonAtomic } = require('../atomic-json');
+const { loadConfigJson } = require('../config-store');
+
+const SIDECAR_TIMEOUT_MS = 120000;
+
+/**
+ * What is safe to log from a failed run. The sidecar writes its result, which is
+ * the dictated text, to the same stream as its errors, so result lines are
+ * dropped (EN-10).
+ */
+function diagnosticTail(stderr) {
+  return stderr.split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('{') && !line.includes('"text"'))
+    .join('\n')
+    .slice(-500);
+}
+
+/** Why a run that did not exit 0 ended. */
+function describeExit(code, signal, elapsedMs, timeoutMs) {
+  if (code === null) {
+    return elapsedMs >= timeoutMs - 50
+      ? `timed out after ${Math.round(timeoutMs / 1000)}s`
+      : `was stopped (${signal})`;
+  }
+  // NTSTATUS error range: a crash, a missing DLL or a blocked executable.
+  if (code >= 0xC0000000) return `crashed or could not start (Windows status 0x${code.toString(16)})`;
+  return `exited with code ${code}`;
+}
 
 class LocalSidecarAdapter {
   constructor() {
     this.modelManager = new LocalModelManager();
     this.activeModelId = null;
+    this.timeoutMs = SIDECAR_TIMEOUT_MS;
     this.configPath = path.join(app.getPath('userData'), 'local-sidecar-config.json');
+    this._unread = false;
     this._loadConfig();
   }
 
   _loadConfig() {
     try {
-      if (fs.existsSync(this.configPath)) {
-        const data = JSON.parse(fs.readFileSync(this.configPath, 'utf8'));
-        this.activeModelId = data.activeModelId || null;
-      }
+      const { value, source } = loadConfigJson(this.configPath, 'LocalSidecarAdapter config');
+      this._unread = source === 'unreadable';
+      if (value) this.activeModelId = value.activeModelId || null;
     } catch (err) {
       log('LocalSidecarAdapter: failed to load config:', err.message);
     }
@@ -31,9 +62,7 @@ class LocalSidecarAdapter {
 
   _saveConfig() {
     try {
-      fs.writeFileSync(this.configPath, JSON.stringify({
-        activeModelId: this.activeModelId,
-      }, null, 2));
+      writeJsonAtomic(this.configPath, { activeModelId: this.activeModelId });
     } catch (err) {
       log('LocalSidecarAdapter: failed to save config:', err.message);
     }
@@ -54,10 +83,12 @@ class LocalSidecarAdapter {
    * positive, never make a working configuration worse.
    */
   _ensureActiveModel() {
+    if (this._unread) this._loadConfig();
     if (this.activeModelId) return;
     if (!this.modelManager.isModelDownloaded(MODEL_ID)) return;
     this.activeModelId = MODEL_ID;
-    this._saveConfig();
+    // A default must not replace a choice that could not be read.
+    if (!this._unread) this._saveConfig();
     log('LocalSidecarAdapter: adopted pre-baked model', MODEL_ID);
   }
 
@@ -92,37 +123,52 @@ class LocalSidecarAdapter {
       const env = { ...process.env };
       env.PATH = binDir + path.delimiter + (env.PATH || '');
 
-      const child = spawn(binaryPath, args, {
+      const timeoutMs = this.timeoutMs;
+      const child = trackChild(spawn(binaryPath, args, {
         env,
         cwd: binDir,
         windowsHide: true,
-        timeout: 120000,
-      });
+      }));
+      // Not spawn's `timeout`: Node clears that one only on 'exit', which a
+      // failed spawn never emits, so it held the process open for the full term.
+      const killTimer = setTimeout(() => child.kill(), timeoutMs);
+      child.once('exit', () => clearTimeout(killTimer));
 
       let stdout = '';
       let stderr = '';
-      child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
-      child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+      // Decode across chunk boundaries, or a split multi-byte character is mangled.
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => { stdout += chunk; });
+      child.stderr.on('data', (chunk) => { stderr += chunk; });
 
       child.on('error', (err) => {
+        if (!child.pid) clearTimeout(killTimer);
         reject(new Error(`sherpa-onnx spawn error: ${err.message}`));
       });
 
-      child.on('close', (code) => {
+      child.on('close', (code, signal) => {
         const processingTime = Date.now() - startTime;
-        log(`LocalSidecarAdapter: sherpa-onnx exited code=${code}, time=${processingTime}ms`);
-        log(`LocalSidecarAdapter: stdout [${stdout.length} bytes]: ${stdout.trim()}`);
-        log(`LocalSidecarAdapter: stderr [${stderr.length} bytes]: ${stderr.trim()}`);
+        // Sizes only: either stream can carry the dictated text.
+        log(`LocalSidecarAdapter: sherpa-onnx exited code=${code}, time=${processingTime}ms, ` +
+            `stdout=${stdout.length} chars, stderr=${stderr.length} chars`);
 
         if (code !== 0) {
-          reject(new Error(`sherpa-onnx exited with code ${code}: ${stderr.trim()}`));
+          reject(new Error(
+            `sherpa-onnx ${describeExit(code, signal, processingTime, timeoutMs)}: ${diagnosticTail(stderr)}`
+          ));
           return;
         }
 
         // sherpa-onnx may write results to stdout or stderr depending
         // on platform/build.  Parse whichever has content.
         const text = this._parseOutput(stdout, stderr);
-        log('LocalSidecarAdapter: parsed text: "' + text + '"');
+        if (text === null) {
+          // Not "no speech": we could not read the answer at all (EN-13).
+          reject(new Error('sherpa-onnx finished but its output was unreadable (no result line)'));
+          return;
+        }
+        log(`LocalSidecarAdapter: parsed ${text.length} chars`);
         resolve({
           text,
           language: 'en',
@@ -142,10 +188,11 @@ class LocalSidecarAdapter {
    *   {"lang":"","emotion":"","event":"","text":"Hello world","timestamps":[],...}
    *
    * Extract the "text" field from that JSON.
+   *
+   * @returns {string|null} null when there is no result line at all.
    */
   _parseOutput(stdout, stderr) {
     const raw = (stdout + '\n' + stderr).trim();
-    if (!raw) return '';
 
     // Find the JSON result line and extract the text field
     for (const line of raw.split('\n')) {
@@ -161,7 +208,7 @@ class LocalSidecarAdapter {
       }
     }
 
-    return '';
+    return null;
   }
 
   // ── Engine Port: isAvailable ──

@@ -248,7 +248,7 @@ class WhisperRemoteEngine {
         // Filter out segments with high no_speech probability
         const validSegments = result.segments.filter(seg => {
           if (seg.no_speech_prob !== undefined && seg.no_speech_prob > 0.6) {
-            console.log(`Filtered silent segment (no_speech_prob=${seg.no_speech_prob.toFixed(2)}): "${seg.text}"`);
+            console.log(`Filtered silent segment (no_speech_prob=${seg.no_speech_prob.toFixed(2)}, ${seg.text?.length ?? 0} chars)`);
             return false;
           }
           return true;
@@ -322,7 +322,7 @@ class WhisperRemoteEngine {
     // If 2+ repetitions at end, keep only one
     if (repeatCount > 1) {
       const cleanSentences = sentences.slice(0, sentences.length - repeatCount + 1);
-      console.log(`Removed ${repeatCount - 1} repeated sentences: "${lastNorm}"`);
+      console.log(`Removed ${repeatCount - 1} repeated sentences (${lastNorm.length} chars each)`);
       return cleanSentences.join(' ');
     }
 
@@ -357,7 +357,7 @@ class WhisperRemoteEngine {
       // If phrase repeats 2+ times at end, keep only one
       if (repeatCount > 1) {
         const keepWords = words.slice(0, words.length - (repeatCount - 1) * phraseLen);
-        console.log(`Removed ${repeatCount - 1} trailing phrase repetitions: "${lastPhrase}"`);
+        console.log(`Removed ${repeatCount - 1} trailing phrase repetitions (${lastPhrase.length} chars each)`);
         return keepWords.join(' ');
       }
     }
@@ -390,7 +390,7 @@ class WhisperRemoteEngine {
     ];
 
     if (fullTextHallucinations.includes(trimmed.toLowerCase())) {
-      console.log(`Filtered full-text hallucination: "${trimmed}"`);
+      console.log(`Filtered full-text hallucination (${trimmed.length} chars)`);
       return '';
     }
 
@@ -410,7 +410,7 @@ class WhisperRemoteEngine {
     }
 
     if (cleaned !== trimmed) {
-      console.log(`Stripped trailing hallucination from: "${trimmed}" → "${cleaned}"`);
+      console.log(`Stripped trailing hallucination: ${trimmed.length} -> ${cleaned.length} chars`);
     }
 
     return cleaned.trim();

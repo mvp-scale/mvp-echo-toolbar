@@ -95,14 +95,15 @@ function isComplete(variant, dir, manifest = MANIFEST) {
 }
 
 /**
- * Delete every variant that is not `keep`.
+ * Delete every variant that is not `keep`. fp16 is never deleted: a GPU probe
+ * that flips between variants would re-download it every time.
  *
  * At 1.2GB each, leaving the old one behind after a switch silently doubles
  * disk use — and a machine that moves fp32 -> fp16 has no further use for the
  * files it just stopped loading.
  */
 function pruneOtherVariants(keep, dir, manifest = MANIFEST) {
-  const wanted = new Set((manifest[keep] || []).map((f) => f.name));
+  const wanted = new Set([...(manifest[keep] || []), ...(manifest.fp16 || [])].map((f) => f.name));
   const removed = [];
   for (const variant of Object.keys(manifest)) {
     if (variant === keep) continue;
@@ -115,6 +116,45 @@ function pruneOtherVariants(keep, dir, manifest = MANIFEST) {
     }
   }
   return removed;
+}
+
+/**
+ * Delete the other variants, called only once `loaded` has loaded from this
+ * store in this session. Pruning on download alone could remove the variant
+ * that works in favour of one that then fails to load.
+ *
+ * Does nothing while any download is writing into the directory.
+ */
+function pruneAfterLoad(loaded, dir, manifest = MANIFEST) {
+  if (!Object.hasOwn(manifest, loaded)) return [];
+  if (inFlight.size > 0 || !isComplete(loaded, dir, manifest)) return [];
+  return pruneOtherVariants(loaded, dir, manifest);
+}
+
+/** Longest the store stays quiet while bytes are still arriving. */
+const PROGRESS_HEARTBEAT_MS = 1000;
+
+/**
+ * Throttle progress at its source (MP-10): the downloader reports every network
+ * chunk, about 19,000 per model, and each one became an IPC broadcast to every
+ * window.
+ *
+ * A message goes out on a new whole percent, once per heartbeat while only bytes
+ * move (the renderer rearms its model:ensure deadline on them), and always for
+ * the final byte.
+ */
+function throttleProgress(emit, now) {
+  let last = null;
+  let lastAt = 0;
+  return (progress) => {
+    if (last && progress.loaded === last.loaded) return;
+    const at = now();
+    if (last && progress.pct === last.pct && progress.loaded < progress.total
+        && at - lastAt < PROGRESS_HEARTBEAT_MS) return;
+    last = progress;
+    lastAt = at;
+    emit(progress);
+  };
 }
 
 /**
@@ -178,6 +218,7 @@ async function _ensureModel(variant, opts = {}) {
     // Injected so tests can declare byte-sized files instead of writing
     // gigabytes to disk to exercise a size check.
     manifest = MANIFEST,
+    now = Date.now,
   } = opts;
 
   const files = manifest[variant];
@@ -192,10 +233,11 @@ async function _ensureModel(variant, opts = {}) {
 
   const total = files.reduce((n, f) => n + f.bytes, 0);
   let done = 0;
+  const emit = throttleProgress((p) => onProgress?.(p), now);
 
   for (const f of files) {
     const dest = path.join(dir, f.name);
-    const report = ({ loaded }) => onProgress?.({
+    const report = ({ loaded }) => emit({
       file: f.name,
       loaded: done + loaded,
       total,
@@ -214,10 +256,8 @@ async function _ensureModel(variant, opts = {}) {
     done += f.bytes;
   }
 
-  // Only once the wanted variant is verifiably complete — never before, or a
-  // failed download leaves the machine with neither.
-  const pruned = pruneOtherVariants(variant, dir, manifest);
-
+  // Nothing is deleted here. Bytes on disk are not yet a model that loads: see
+  // pruneAfterLoad.
   const urls = {};
   for (const f of files) urls[f.key] = urlFor(f.name);
 
@@ -229,7 +269,9 @@ async function _ensureModel(variant, opts = {}) {
     decoder: files.find((f) => f.key === 'decoderUrl')?.name,
   };
 
-  return { dir, urls, filenames, pruned, bytes: total };
+  return { dir, urls, filenames, bytes: total };
 }
 
-module.exports = { MANIFEST, DEFAULT_BASE, modelDir, isComplete, pruneOtherVariants, ensureModel };
+module.exports = {
+  MANIFEST, DEFAULT_BASE, modelDir, isComplete, pruneOtherVariants, pruneAfterLoad, ensureModel,
+};

@@ -22,11 +22,9 @@ export async function probeBackend(
     const adapter = await withDeadline<any>(gpu.requestAdapter(), deadlineMs, 'requestAdapter');
     if (adapter) {
       choice.backend = 'webgpu-hybrid';
-      // One bad experience is enough: if fp16 was requested here before and
-      // the session failed to compile, this machine stays on fp32 rather
-      // than re-testing the same failure on every launch.
+      // `fp16Broken` is this session's verdict (fp16-verdict.ts).
       if (adapter.features?.has?.('shader-f16') && !fp16Broken) choice.encoderQuant = 'fp16';
-      else if (fp16Broken) console.warn('CaptureApp: fp16 previously failed on this machine — using fp32');
+      else if (fp16Broken) console.warn('CaptureApp: fp16 failed earlier in this session — using fp32');
     }
   } catch (error) {
     if (error instanceof DeadlineError) throw error;

@@ -6,14 +6,21 @@ const fs = require('fs');
 const { EngineManager } = require('../stt/engine-manager');
 const TrayManager = require('./tray-manager');
 const { log, clearLog, getLogPath, flushSync } = require('./logger');
-const { ensureModel, modelDir, isComplete } = require('./model-store');
+const { ensureModel, modelDir, isComplete, pruneAfterLoad } = require('./model-store');
 const { createModelServer } = require('./model-server');
 const { DEADLINES, withDeadline, ensureFailure } = require('../stt/deadlines');
 const { waitForWindowReady } = require('./window-ready');
 const { mark, sinceStart } = require('./timing');
+const { abortAllDownloads } = require('./model-downloader');
+const { killAllChildren } = require('./child-registry');
+const { switchOn, switchesOff, RENDERER_ARG } = require('./switches');
+const { writeJsonAtomic, readJsonWithBackup } = require('../stt/atomic-json');
+const { loadConfigJson } = require('../stt/config-store');
+const {
+  UNRESPONSIVE_RECOVERY_MS, QUIT_WATCHDOG_MS,
+  createRebuildBudget, invalidConfigKeys, sanitizeAppConfig, registerShortcut, shortcutDisplayLabel,
+} = require('./lifecycle');
 
-const engineManager = new EngineManager();
-const trayManager = new TrayManager();
 const logPath = getLogPath();
 /** The loopback model server. Created at app-ready, bound lazily on first use. */
 let modelServer = null;
@@ -102,6 +109,64 @@ process.on('unhandledRejection', (reason) => {
   log(`UNHANDLED REJECTION: ${reason && reason.stack ? reason.stack : reason}`);
 });
 
+// ── App Config (configurable keybind) ──
+
+const DEFAULT_SHORTCUT = 'CommandOrControl+Alt+Z';
+
+/** @returns {{config: object, source: string}} `source` as in readJsonWithBackup. */
+function readAppConfig() {
+  const configPath = path.join(app.getPath('userData'), 'app-config.json');
+  const defaults = {
+    shortcut: DEFAULT_SHORTCUT, micReadinessMode: 'keep-ready', micIdleReleaseMs: 30000,
+    soundVolume: 100, soundMuted: false,
+  };
+
+  // A damaged file is copied aside first: the next save replaces it.
+  const { value, source } = loadConfigJson(configPath, 'app-config.json');
+  if (value) {
+    // Merge with defaults so new keys are always present
+    const { config, invalid } = sanitizeAppConfig(value, defaults);
+    if (invalid.length) log(`app-config.json: invalid value for ${invalid.join(', ')}; using the default`);
+    log('Loaded app config: ' + JSON.stringify(config));
+    return { config, source };
+  }
+  // Only a missing file gets the defaults written.
+  if (source !== 'missing') return { config: defaults, source };
+
+  // Create default config file
+  try {
+    writeJsonAtomic(configPath, defaults);
+    log('Created default app-config.json');
+  } catch (e) {
+    log('Failed to write default app-config.json: ' + e.message);
+  }
+
+  return { config: defaults, source };
+}
+
+function loadAppConfig() {
+  return readAppConfig().config;
+}
+
+// ── Single Instance Lock ──
+// Prevent multiple instances. If a second copy launches, focus the existing one.
+const gotTheLock = app.requestSingleInstanceLock();
+
+if (!gotTheLock) {
+  log('MVP-Echo Toolbar: Another instance is already running. Exiting.');
+  app.quit();
+  // Stop the rest of this module from initializing (tray, shortcuts, windows,
+  // IPC) on a process that is already tearing down. Module-scope return is
+  // valid here — Electron wraps main modules in the CommonJS function wrapper.
+  return;
+}
+
+// Everything below the lock check. A second launch used to clear the running
+// instance's log and delete its in-flight recording before finding out it was
+// second (MP-09).
+const engineManager = new EngineManager();
+const trayManager = new TrayManager();
+
 // ── Startup Cleanup (Boy Scout: leave no trace) ──
 
 // Fresh log file each session
@@ -134,55 +199,6 @@ if (DIAG_ENABLED) {
 }
 
 
-// ── App Config (configurable keybind) ──
-
-function loadAppConfig() {
-  const configPath = path.join(app.getPath('userData'), 'app-config.json');
-  const defaults = { shortcut: 'CommandOrControl+Alt+Z', micReadinessMode: 'keep-ready', micIdleReleaseMs: 30000 };
-
-  try {
-    if (fs.existsSync(configPath)) {
-      const raw = fs.readFileSync(configPath, 'utf8');
-      const parsed = JSON.parse(raw);
-      // Merge with defaults so new keys are always present
-      const merged = { ...defaults, ...parsed };
-      log('Loaded app config: ' + JSON.stringify(merged));
-      return merged;
-    }
-  } catch (e) {
-    log('Failed to read app-config.json, using defaults: ' + e.message);
-  }
-
-  // Create default config file
-  try {
-    fs.writeFileSync(configPath, JSON.stringify(defaults, null, 2));
-    log('Created default app-config.json');
-  } catch (e) {
-    log('Failed to write default app-config.json: ' + e.message);
-  }
-
-  return defaults;
-}
-
-function shortcutDisplayLabel(accelerator) {
-  return accelerator
-    .replace('CommandOrControl', 'Ctrl')
-    .replace('CmdOrCtrl', 'Ctrl');
-}
-
-// ── Single Instance Lock ──
-// Prevent multiple instances. If a second copy launches, focus the existing one.
-const gotTheLock = app.requestSingleInstanceLock();
-
-if (!gotTheLock) {
-  log('MVP-Echo Toolbar: Another instance is already running. Exiting.');
-  app.quit();
-  // Stop the rest of this module from initializing (tray, shortcuts, windows,
-  // IPC) on a process that is already tearing down. Module-scope return is
-  // valid here — Electron wraps main modules in the CommonJS function wrapper.
-  return;
-}
-
 app.on('second-instance', (_event, argv) => {
   // A second launch carrying --replay is a test command, not a request to show
   // the UI: forward it to the already-running instance instead of quitting
@@ -194,6 +210,8 @@ app.on('second-instance', (_event, argv) => {
     return;
   }
   log('MVP-Echo Toolbar: Second instance detected, showing popup.');
+  // Double-clicking the exe is what a user does when the hotkey seems dead.
+  verifyHotkey('second launch');
   togglePopup();
 });
 
@@ -201,13 +219,41 @@ let hiddenWindow = null;
 let popupWindow = null;
 let shortcutActive = false;
 let countdownActive = false;
-let rendererCrashCount = 0;
-const MAX_RENDERER_CRASHES = 3;
 
-/** True once EngineManager has finished initializing and the hotkey can record. */
-let engineReady = false;
+/** True once EngineManager has finished initializing. */
+let engineInitialized = false;
 /** True when startup ended in a terminal failure (no retry is pending). */
 let startupFailed = false;
+/** Set while startup is waiting for a capture window after the first wait gave up. */
+let onLateCaptureUp = null;
+/**
+ * The capture window: 'loading' until its page is up, 'dead' when it is gone and
+ * will not be rebuilt for now. The hotkey needs this to be 'up' as well as the
+ * engine initialized (MP-05).
+ */
+let captureState = 'loading';
+/** True from before-quit on. Nothing is created or recovered after that. */
+let quitting = false;
+/** { accelerator, handler } once startup has chosen them. */
+let hotkey = null;
+
+// ── Automatic behaviour. Off switches: ./switches.js ──
+const flagSet = (flag, env) => process.argv.includes(flag) || !!process.env[env];
+const offAtStartup = switchesOff();
+log(`Automatic behaviour switches: ${offAtStartup.length ? `OFF: ${offAtStartup.join(', ')}` : 'all on'}`);
+// Rebuilding a lost capture window, at most 3 times per 10 minutes.
+const CAPTURE_RECOVERY_ENABLED = switchOn('captureRecovery');
+// Opt-in: crash and rebuild a capture window that stays unresponsive. Off by
+// default because a busy renderer on a slow machine can look hung.
+const RECOVER_UNRESPONSIVE = flagSet('--recover-unresponsive', 'MVP_RECOVER_UNRESPONSIVE');
+// Forcing the process out when a quit stalls.
+const QUIT_WATCHDOG_ENABLED = switchOn('quitWatchdog');
+// The 'failed' state after a model load or download fails. Off: such a failure
+// reads as 'loading', as it did before.
+engineManager.failedStateEnabled = switchOn('failedState');
+const rebuildBudget = createRebuildBudget();
+
+const isAlive = (win) => !!win && !win.isDestroyed();
 
 function getPreloadPath() {
   return path.resolve(__dirname, '../preload/preload.js');
@@ -231,7 +277,8 @@ function getPreloadPath() {
  * the preload actually reads.
  */
 function rendererFlags() {
-  return process.argv.includes('--no-model-store') ? ['--no-model-store'] : [];
+  const flags = process.argv.includes('--no-model-store') ? ['--no-model-store'] : [];
+  return offAtStartup.length ? [...flags, RENDERER_ARG + offAtStartup.join(',')] : flags;
 }
 
 /**
@@ -376,10 +423,186 @@ function forwardConsole(win, label) {
 }
 
 /**
+ * Observe a hung renderer. Logged always; `onStillHung` runs only under
+ * --recover-unresponsive and only if it never responds in the meantime.
+ */
+function watchResponsiveness(win, label, onStillHung) {
+  let timer = null;
+  const disarm = () => { clearTimeout(timer); timer = null; };
+  win.webContents.on('unresponsive', () => {
+    log(`${label} window unresponsive`);
+    if (!onStillHung || !RECOVER_UNRESPONSIVE || timer) return;
+    timer = setTimeout(() => { timer = null; onStillHung(); }, UNRESPONSIVE_RECOVERY_MS);
+  });
+  win.webContents.on('responsive', () => {
+    log(`${label} window responsive again`);
+    disarm();
+  });
+  win.on('closed', disarm);
+}
+
+/** What goes with the capture renderer when it is lost or deliberately destroyed. */
+/** Presses sent to the capture window and not yet confirmed: id -> timer. */
+const unconfirmedPresses = new Map();
+/** Presses whose deadline passed, so a late receipt can be told apart. */
+const overduePresses = new Set();
+let pressSeq = 0;
+/** What the tray showed when the press warning went over it. */
+let coveredByPressWarning = null;
+
+function forgetPresses() {
+  for (const timer of unconfirmedPresses.values()) clearTimeout(timer);
+  unconfirmedPresses.clear();
+  overduePresses.clear();
+}
+
+/**
+ * A send into a hung page, or one with no listener yet, vanishes silently. This
+ * only says so. No resend: the press may still arrive, and a second copy would
+ * toggle recording twice. No rebuild: a busy window can merely be slow.
+ */
+function sendToggle(win) {
+  const id = ++pressSeq;
+  if (!switchOn('pressWarning')) {
+    win.webContents.send('global-shortcut-toggle', id);
+    return;
+  }
+  unconfirmedPresses.set(id, setTimeout(() => {
+    unconfirmedPresses.delete(id);
+    if (quitting || hiddenWindow !== win) return;
+    overduePresses.add(id);
+    log(`Hotkey press ${id} not confirmed by the capture window within ${DEADLINES.HOTKEY_RECEIPT_MS}ms - ` +
+        'it may be lost. Not resending.');
+    // A second warning must not record the first one as what it covers.
+    if (trayManager.detail !== TrayManager.DETAILS.pressUnconfirmed) {
+      coveredByPressWarning = { state: trayManager.state, detail: trayManager.detail };
+    }
+    trayManager.setState('error', TrayManager.DETAILS.pressUnconfirmed);
+  }, DEADLINES.HOTKEY_RECEIPT_MS));
+  win.webContents.send('global-shortcut-toggle', id);
+}
+
+function confirmPress(id) {
+  clearTimeout(unconfirmedPresses.get(id));
+  unconfirmedPresses.delete(id);
+  if (!overduePresses.delete(id)) return;
+  log(`Hotkey press ${id} confirmed late`);
+  // Only our own warning is taken down, back to what it covered: the window may
+  // still be busy, and it does not resend a state it believes is showing.
+  if (trayManager.detail !== TrayManager.DETAILS.pressUnconfirmed) return;
+  trayManager.setState(coveredByPressWarning.state, coveredByPressWarning.detail);
+}
+
+function forgetCaptureRenderer() {
+  // Its presses go with it; the loss has its own message.
+  forgetPresses();
+  // Only that renderer could end a countdown; left set, it disables the popup's
+  // hide-on-blur for the rest of the session.
+  countdownActive = false;
+  // A held recording lived in its memory.
+  trayManager.setRetryAvailable(false);
+  trayManager.resetBaseline();
+  // It can no longer report the GPU model as gone, so the record is told here.
+  try { engineManager.noteRendererLost(); } catch (e) { log('noteRendererLost failed:', e); }
+}
+
+/** Destroy the capture window without its events being mistaken for a new loss. */
+function discardCaptureWindow() {
+  const old = hiddenWindow;
+  hiddenWindow = null;
+  if (isAlive(old)) old.destroy();
+}
+
+/**
+ * Replace a lost capture window, within the budget. When it will not, the tray
+ * says so: it used to say "Ready" with nothing left to record with (MP-04).
+ *
+ * @returns {boolean} whether a new window is on its way
+ */
+function recoverCaptureWindow(why, { recreate = true } = {}) {
+  if (quitting) return false;
+  forgetCaptureRenderer();
+  discardCaptureWindow();
+
+  const allowed = recreate && CAPTURE_RECOVERY_ENABLED && rebuildBudget.take();
+  if (!allowed) {
+    captureState = 'dead';
+    trayManager.setState('error', TrayManager.DETAILS.captureLost);
+    const cause = !recreate ? 'it exited cleanly'
+      : !CAPTURE_RECOVERY_ENABLED ? 'capture recovery is switched off'
+        : 'too many rebuilds in the last 10 minutes';
+    log(`Capture window lost (${why}) - not recreating it: ${cause}. Recording is unavailable; ` +
+        'restart the app if it does not come back.');
+    return false;
+  }
+
+  log(`Capture window lost (${why}) - recreating it`);
+  captureState = 'loading';
+  trayManager.setState('starting');
+  createHiddenWindow();
+  return true;
+}
+
+/** Re-register the hotkey if this app no longer holds it (MP-06). */
+function verifyHotkey(why) {
+  if (!hotkey || quitting) return;
+  const { accelerator, handler } = hotkey;
+  if (globalShortcut.isRegistered(accelerator)) {
+    trayManager.setHotkeyProblem(null);
+    return;
+  }
+  let restored = false;
+  try { restored = !!globalShortcut.register(accelerator, handler); } catch (e) { log('Hotkey re-registration threw:', e); }
+  trayManager.setHotkeyProblem(restored ? null : shortcutDisplayLabel(accelerator));
+  log(restored
+    ? `Global shortcut ${shortcutDisplayLabel(accelerator)} registered (${why})`
+    : `Global shortcut ${shortcutDisplayLabel(accelerator)} still unavailable (${why}) - another application may be using it`);
+}
+
+/** After an event that can silently break a tray app, check what must still be true. */
+function healthCheck(why) {
+  if (quitting) return;
+  verifyHotkey(why);
+  if (engineInitialized && (captureState === 'dead' || !isAlive(hiddenWindow))) {
+    recoverCaptureWindow(`${why} health check`);
+  }
+  const record = engineManager.state;
+  log(`Health after ${why}: hotkey=${!!hotkey && globalShortcut.isRegistered(hotkey.accelerator)} ` +
+      `capture=${captureState} engine=${record?.engine ?? 'unknown'} status=${record?.status ?? 'unknown'}`);
+}
+
+/** Sleep, lock and process deaths (MP-12). powerMonitor needs the app ready. */
+function watchSystemEvents() {
+  const { powerMonitor } = require('electron');
+  for (const event of ['suspend', 'lock-screen']) {
+    powerMonitor.on(event, () => log(`System ${event}`));
+  }
+  for (const reason of ['resume', 'unlock-screen']) {
+    powerMonitor.on(reason, () => {
+      log(`System ${reason}`);
+      if (quitting) return;
+      healthCheck(reason);
+      // Only sleep makes the renderer rebuild its audio engine; a lock does not.
+      if (reason === 'resume' && captureState === 'up' && isAlive(hiddenWindow)) {
+        hiddenWindow.webContents.send('capture:system-resume', { reason });
+      }
+    });
+  }
+  // Chromium restarts its own GPU and utility processes. This only records the
+  // death and checks the app; it makes no judgement about what the GPU can do.
+  app.on('child-process-gone', (_event, details) => {
+    log(`Child process gone: type=${details.type} reason=${details.reason} ` +
+        `exitCode=${details.exitCode} name=${details.name || details.serviceName || '-'}`);
+    if (details.type === 'GPU' && details.reason !== 'clean-exit') healthCheck('gpu-process-gone');
+  });
+}
+
+/**
  * Create hidden window for audio capture
  * This window is never shown but keeps MediaRecorder/Web Audio API alive
  */
 function createHiddenWindow() {
+  if (quitting) return;
   const preloadPath = getPreloadPath();
   log('MVP-Echo Toolbar: Creating hidden capture window');
 
@@ -408,37 +631,44 @@ function createHiddenWindow() {
   lockNavigation(hiddenWindow);
   forwardConsole(hiddenWindow, "capture");
 
-  hiddenWindow.on('closed', () => {
-    hiddenWindow = null;
+  // Every listener checks it is still about the CURRENT window: a late event
+  // from a replaced one must not drop or rebuild its successor.
+  const win = hiddenWindow;
+  win.on('closed', () => {
+    if (hiddenWindow === win) hiddenWindow = null;
   });
 
-  // A clean load means we're healthy — reset the crash budget so the cap is a
-  // rapid-crash-LOOP breaker, not a lifetime limit. Without this, 3 unrelated
-  // renderer crashes spread over a days-long session would permanently stop
-  // recovery and silently kill recording.
-  hiddenWindow.webContents.on('did-finish-load', () => {
-    rendererCrashCount = 0;
+  let loadFailed = false;
+  win.webContents.on('did-finish-load', () => {
+    // Chromium's error page also "finishes loading".
+    if (hiddenWindow !== win || loadFailed) return;
+    captureState = 'up';
+    if (engineInitialized) trayManager.showBaseline();
+    else onLateCaptureUp?.();
+  });
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
+    if (hiddenWindow !== win || isMainFrame === false || errorCode === -3) return;
+    loadFailed = true;
+    captureState = 'dead';
+    trayManager.setState('error', TrayManager.DETAILS.captureLost);
+    log(`CRITICAL: capture window failed to load: ${errorCode} ${errorDescription}`);
   });
 
-  // Detect renderer crashes — reset tray AND recreate the capture window.
-  // Without recreation the hidden window stays null and recording is silently
-  // dead until the app is restarted. Guarded by a crash-count cap so a
-  // crash-on-load can't spin into an infinite respawn loop.
-  hiddenWindow.webContents.on('render-process-gone', (_event, details) => {
+  // Without a rebuild, recording stays silently dead until a restart.
+  win.webContents.on('render-process-gone', (_event, details) => {
+    if (hiddenWindow !== win || quitting) return;
     log(`CRITICAL: Hidden window renderer gone! reason=${details.reason}, exitCode=${details.exitCode}`);
-    // Only the dead renderer could end a countdown; left set, it disables the
-    // popup's hide-on-blur for the rest of the session.
-    countdownActive = false;
-    // Reset tray so the user isn't stuck on "Recording"/"Processing" forever.
-    try { trayManager.setState('ready'); } catch (_e) {}
+    recoverCaptureWindow(`renderer ${details.reason}`, { recreate: details.reason !== 'clean-exit' });
+  });
 
-    if (++rendererCrashCount > MAX_RENDERER_CRASHES) {
-      log('Renderer crash loop detected — not recreating hidden window');
+  watchResponsiveness(win, 'capture', () => {
+    if (hiddenWindow !== win || quitting || !isAlive(win)) return;
+    if (!rebuildBudget.hasRoom() || !CAPTURE_RECOVERY_ENABLED) {
+      log('Capture window still unresponsive; rebuild not allowed, leaving it');
       return;
     }
-    if (hiddenWindow && !hiddenWindow.isDestroyed()) hiddenWindow.destroy();
-    hiddenWindow = null;
-    createHiddenWindow(); // rebuild the capture window so recording works again
+    log(`Capture window unresponsive for ${UNRESPONSIVE_RECOVERY_MS / 1000}s - forcing its renderer to exit`);
+    win.webContents.forcefullyCrashRenderer(); // arrives as render-process-gone
   });
 }
 
@@ -447,7 +677,7 @@ function createHiddenWindow() {
  * Created lazily on first tray click, then hidden/shown
  */
 function createPopupWindow() {
-  if (popupWindow && !popupWindow.isDestroyed()) {
+  if (quitting || (popupWindow && !popupWindow.isDestroyed())) {
     return;
   }
 
@@ -490,9 +720,21 @@ function createPopupWindow() {
     }
   });
 
-  popupWindow.on('closed', () => {
-    popupWindow = null;
+  const win = popupWindow;
+  win.on('closed', () => {
+    if (popupWindow === win) popupWindow = null;
   });
+  // A dead popup stayed on screen, blank and always-on-top. Discard it; the next
+  // tray click builds a new one.
+  win.webContents.on('render-process-gone', (_event, details) => {
+    log(`Popup window renderer gone: reason=${details.reason}, exitCode=${details.exitCode}`);
+    if (popupWindow === win) {
+      popupWindow = null;
+      countdownActive = false;
+    }
+    if (!win.isDestroyed()) win.destroy();
+  });
+  watchResponsiveness(win, 'popup');
 }
 
 /**
@@ -536,6 +778,7 @@ function positionPopup() {
  * Toggle popup visibility
  */
 function togglePopup() {
+  if (quitting) return;
   if (!popupWindow || popupWindow.isDestroyed()) {
     createPopupWindow();
     // Wait for window to be ready before showing
@@ -601,9 +844,15 @@ function showWelcomeWindow() {
     welcomeWindow.focus();
   });
 
-  welcomeWindow.on('closed', () => {
-    welcomeWindow = null;
+  const win = welcomeWindow;
+  win.on('closed', () => {
+    if (welcomeWindow === win) welcomeWindow = null;
   });
+  win.webContents.on('render-process-gone', (_event, details) => {
+    log(`Welcome window renderer gone: reason=${details.reason}, exitCode=${details.exitCode}`);
+    if (!win.isDestroyed()) win.destroy();
+  });
+  watchResponsiveness(win, 'welcome');
 }
 
 // ── App Lifecycle ──
@@ -619,6 +868,7 @@ app.whenReady().then(async () => {
   // Node's ignores — using Node here would break every user behind a corporate
   // proxy who works today.
   ipcMain.handle('model:ensure', async (_e, variant, modelId) => {
+    if (quitting) return { success: false, error: 'app is quitting', transient: true };
     try {
       // Started here rather than at app-ready so a user who never selects the
       // GPU engine never has a listening socket at all. start() is idempotent
@@ -639,7 +889,6 @@ app.whenReady().then(async () => {
           engineManager.reportDownloadProgress({ modelId, loaded, total, pct });
         },
       });
-      if (res.pruned.length) log(`ModelStore: pruned stale variant files: ${res.pruned.join(', ')}`);
       // The port, never the token: the log is pasted into issues, and a token in
       // it would be a working URL to the model directory for the session.
       log(`ModelStore: serving ${variant} on 127.0.0.1:${addr.port}`);
@@ -664,9 +913,37 @@ app.whenReady().then(async () => {
   // Fetching a gigabyte for someone who has only ever used the CPU engine is
   // their bandwidth spent on our guess. The moment they pick GPU, the download
   // is already done or already running.
+  // Which encoder this machine runs is a fact only the renderer can probe.
+  // Guessing fp16 here fetched 1.2GB for machines that cannot run it (XB-1).
+  let rendererBackend = null;
+  let prefetchStarted = false;
+
+  ipcMain.handle('webgpu:backend', async (_e, report) => {
+    rendererBackend = report || null;
+    if (engineInitialized) prefetchSelectedModel();
+    return { success: true };
+  });
+
+  // The renderer loaded `variant`. Only now, and only when it came from this
+  // store, may the other variants' files be deleted.
+  ipcMain.handle('webgpu:model-loaded', async (_e, loaded) => {
+    if (loaded?.source !== 'disk' || !switchOn('modelPrune')) return { success: true };
+    try {
+      const removed = pruneAfterLoad(loaded.variant, MODELS_DIR);
+      if (removed.length) log(`ModelStore: ${loaded.variant} loaded - removed superseded files: ${removed.join(', ')}`);
+    } catch (err) {
+      log('ModelStore: prune failed (not fatal):', err.message);
+    }
+    return { success: true };
+  });
+
   function prefetchSelectedModel() {
     const state = engineManager.state;
-    if (!state || state.engine !== 'webgpu') return;
+    if (!state || state.engine !== 'webgpu' || quitting) return;
+    if (process.argv.includes('--no-model-store')) return;
+    if (rendererBackend?.backend !== 'webgpu-hybrid' || rendererBackend.encoderQuant !== 'fp16') return;
+    if (prefetchStarted) return;
+    prefetchStarted = true;
     const variant = 'fp16';
     if (isComplete(variant, MODELS_DIR)) return;   // nothing to do, stay quiet
     log('ModelStore: prefetching the GPU model in the background');
@@ -674,7 +951,7 @@ app.whenReady().then(async () => {
     // mid-prefetch joins this download rather than starting a second one.
     prefetchInFlight = true;
     withDeadline(modelServer.start(), DEADLINES.MODEL_SERVER_START_MS, 'model server start')
-      .then(() => ensureModel(variant, {
+      .then(() => !quitting && ensureModel(variant, {
         dir: MODELS_DIR,
         urlFor: modelServer.urlFor,
         fetchImpl: net.fetch,
@@ -683,13 +960,17 @@ app.whenReady().then(async () => {
         },
       }))
       .then(() => log('ModelStore: prefetch complete'))
-      .catch((err) => log('ModelStore: prefetch failed (not fatal):', err.message))
+      .catch((err) => {
+        log('ModelStore: prefetch failed (not fatal):', err.message);
+        // Without this the record kept saying 'downloading 47%' (EN-05).
+        engineManager.noteDownloadFailed({ modelId: state.modelId, message: err.message });
+      })
       .finally(() => { prefetchInFlight = false; });
   }
 
   // Load user config (keybind, etc.)
   const appConfig = loadAppConfig();
-  const shortcutLabel = shortcutDisplayLabel(appConfig.shortcut);
+  let shortcutLabel = shortcutDisplayLabel(appConfig.shortcut);
 
   // Auto-approve the mic, and persistent-storage. The latter exempts the ~1.2GB
   // parakeet model blob (cached in IndexedDB) from Chromium quota eviction —
@@ -746,21 +1027,23 @@ app.whenReady().then(async () => {
   trayManager.create({
     onTogglePopup: togglePopup,
     onQuit: () => app.quit(),
+    onRetryLast: () => {
+      if (captureState === 'up' && isAlive(hiddenWindow)) hiddenWindow.webContents.send('capture:retry-last');
+      else log('Retry last recording: capture window not available');
+    },
     shortcutLabel,
   });
+  watchSystemEvents();
   mark('t_tray', sinceStart());
 
   // Welcome window: show unless user dismissed this version's welcome
   const welcomeCfgPath = path.join(app.getPath('userData'), 'welcome-config.json');
   const currentVersion = app.getVersion();
   let showWelcome = true;
-  try {
-    if (fs.existsSync(welcomeCfgPath)) {
-      const data = JSON.parse(fs.readFileSync(welcomeCfgPath, 'utf8'));
-      // Show welcome again if version changed (new release)
-      showWelcome = data.dismissedVersion !== currentVersion;
-    }
-  } catch (_e) { /* show by default on error */ }
+  // Shown by default when there is nothing readable.
+  const welcomeData = readJsonWithBackup(welcomeCfgPath).value;
+  // Show welcome again if version changed (new release)
+  if (welcomeData) showWelcome = welcomeData.dismissedVersion !== currentVersion;
 
   if (showWelcome) {
     log('Showing welcome window');
@@ -787,8 +1070,9 @@ app.whenReady().then(async () => {
   // init. Those can take seconds (GPU probe) or, on a failed load, never
   // complete at all -- and the hotkey is the app's primary interaction, so its
   // registration must not be hostage to them. Presses that arrive early are
-  // handled by the engineReady gate inside the handler.
-  const ret = globalShortcut.register(appConfig.shortcut, () => {
+  // handled by the engineInitialized and captureState gates inside the handler.
+  const onHotkey = () => {
+    if (quitting) return;
     if (shortcutActive) {
       log('Global shortcut ignored (debounce active)');
       return;
@@ -798,14 +1082,14 @@ app.whenReady().then(async () => {
     // the renderer's selectedModel is still '' -- so it would NOT take its
     // "model not ready" branch and would instead start a recording routed to
     // the wrong (default) adapter, which then fails silently.
-    if (!engineReady) {
+    if (!engineInitialized) {
       if (startupFailed) {
         // Startup is not "in progress" — it is over and it failed, with no
         // retry. Showing "Starting up..." here would erase the error state
         // (the only signal the user gets) and imply recovery that isn't
         // happening. Re-assert the error instead.
         log(`Global ${shortcutLabel} received but startup failed - staying in error state`);
-        trayManager.setState('error');
+        trayManager.setState('error', TrayManager.DETAILS.startupFailed);
         return;
       }
       log(`Global ${shortcutLabel} received before engine ready - ignoring`);
@@ -813,23 +1097,50 @@ app.whenReady().then(async () => {
       return;
     }
 
+    // A send into a missing or still-loading window vanishes without a trace.
+    if (captureState !== 'up' || !isAlive(hiddenWindow)) {
+      log(`Global ${shortcutLabel} dropped - capture window is ${isAlive(hiddenWindow) ? captureState : 'gone'}`);
+      const gone = captureState === 'dead' || !isAlive(hiddenWindow);
+      // A press is the user asking again, so it may start a rebuild if the
+      // budget has refilled.
+      if (gone && CAPTURE_RECOVERY_ENABLED && rebuildBudget.hasRoom()) {
+        recoverCaptureWindow('hotkey press');
+      } else {
+        if (gone) trayManager.setState('error', TrayManager.DETAILS.captureLost);
+        else trayManager.setState('starting');
+      }
+      return;
+    }
+
     shortcutActive = true;
     log(`Global ${shortcutLabel} detected - sending to hidden window`);
 
     // Send to hidden window WITHOUT bringing anything to foreground
-    if (hiddenWindow && !hiddenWindow.isDestroyed()) {
-      hiddenWindow.webContents.send('global-shortcut-toggle');
-    }
+    sendToggle(hiddenWindow);
 
     setTimeout(() => {
       shortcutActive = false;
     }, 500);
-  });
+  };
 
-  mark('t_hotkey', sinceStart(), { registered: !!ret });
+  const registration = registerShortcut(
+    (accelerator, handler) => globalShortcut.register(accelerator, handler),
+    appConfig.shortcut, DEFAULT_SHORTCUT, onHotkey,
+  );
+  hotkey = { accelerator: registration.accelerator, handler: onHotkey };
+  if (registration.rejected) {
+    log(`Configured shortcut "${appConfig.shortcut}" cannot be registered (${registration.rejected}); ` +
+        `using ${registration.accelerator}`);
+    shortcutLabel = shortcutDisplayLabel(registration.accelerator);
+    trayManager.setShortcutLabel(shortcutLabel);
+  }
 
-  if (!ret) {
-    log(`Global shortcut ${shortcutLabel} registration failed`);
+  mark('t_hotkey', sinceStart(), { registered: registration.registered });
+  trayManager.setHotkeyProblem(registration.registered ? null : shortcutDisplayLabel(registration.accelerator));
+
+  if (!registration.registered) {
+    log(`Global shortcut ${shortcutLabel} registration failed - another application may be using it. ` +
+        'Rechecked on resume, unlock and a second launch.');
   } else {
     log(`Global shortcut ${shortcutLabel} registered successfully`);
   }
@@ -837,17 +1148,23 @@ app.whenReady().then(async () => {
   // Wait for the renderer to load before probing GPU via executeJavaScript.
   // Bounded: a failed or hung load must surface, not wedge startup forever.
   const loadResult = await waitForFirstLoad(hiddenWindow);
-  if (!loadResult.ok) {
+  // If the first window crashed and its replacement is already up, carry on.
+  if (!loadResult.ok && captureState !== 'up') {
     startupFailed = true;
-    rendererCrashCount++;
+    captureState = 'dead';
     log(`CRITICAL: hidden capture window failed to load (${loadResult.reason}). ` +
-        `Recording is unavailable; engine init skipped. ` +
-        `(load failures this session: ${rendererCrashCount}/${MAX_RENDERER_CRASHES})`);
-    try { trayManager.setState('error'); } catch (_e) { /* ignore */ }
+        'Recording is unavailable; engine init waits for a capture window.');
+    try { trayManager.setState('error', TrayManager.DETAILS.startupFailed); } catch (_e) { /* ignore */ }
     // Unblock IPC handlers awaiting readiness so the popup/Settings can still
     // open and show an error rather than hanging on every invoke().
     engineManager.abortInitialization(loadResult.reason);
-    return;
+    // Not final: a replacement (or a very slow first window) may still come up.
+    // Deliberately unbounded; nothing is held while it waits.
+    await new Promise((resolve) => { onLateCaptureUp = resolve; });
+    onLateCaptureUp = null;
+    startupFailed = false;
+    log('Capture window is up after all - continuing startup');
+    trayManager.setState('starting');
   }
 
   // Initialize engine manager (probes adapters, selects best one).
@@ -867,8 +1184,9 @@ app.whenReady().then(async () => {
   const engineStatus = await engineManager.initializeAndSignalReady();
   log('EngineManager initialized: ' + JSON.stringify(engineStatus));
 
-  engineReady = true;
-  trayManager.setState('ready');
+  engineInitialized = true;
+  // The window may have been lost while the engine was initializing.
+  if (captureState === 'up') trayManager.showBaseline();
   log('MVP-Echo Toolbar: Engine ready');
 
   // Only once the record has been restored, so we know whether GPU is even the
@@ -876,6 +1194,19 @@ app.whenReady().then(async () => {
   prefetchSelectedModel();
 
   if (REPLAY_PATH) triggerReplay(REPLAY_PATH);
+}).catch((error) => {
+  // The unhandledRejection logger swallows this, which left a process holding the
+  // single-instance lock with startup half done (MP-07).
+  log('CRITICAL: startup failed:', error);
+  startupFailed = true;
+  try {
+    // Without a tray there is no way to quit what is left.
+    if (!trayManager.tray) trayManager.create({ onQuit: () => app.quit() });
+    trayManager.setState('error', TrayManager.DETAILS.startupFailed);
+  } catch (e) {
+    log('Could not show the startup failure in the tray:', e);
+  }
+  engineManager.abortInitialization(error.message);
 });
 
 // Tray app: window-all-closed does NOT quit
@@ -890,12 +1221,30 @@ app.on('will-quit', () => {
 });
 
 app.on('before-quit', () => {
-  trayManager.destroy();
-  // Quit is one of the things a user can do DURING a 1.2GB load. Close the
-  // listener so the port goes with the process rather than being held by a
-  // half-open renderer socket.
-  modelServer?.close().catch(() => {});
+  if (quitting) return;
+  quitting = true;
   log('MVP-Echo Toolbar: Shutting down');
+
+  if (QUIT_WATCHDOG_ENABLED) {
+    const watchdog = setTimeout(() => {
+      log(`Quit did not finish within ${QUIT_WATCHDOG_MS}ms - forcing exit`);
+      // app.exit skips will-quit, so its work is done here first.
+      try { globalShortcut.unregisterAll(); } catch (_e) { /* exiting anyway */ }
+      flushSync();
+      app.exit(0);
+    }, QUIT_WATCHDOG_MS);
+    watchdog?.unref?.();
+  }
+
+  // Quit is one of the things a user can do DURING a 1.2GB load or a
+  // transcription. Stop both, so no .part and no child process outlives us.
+  if (switchOn('quitAbortDownloads')) abortAllDownloads('app is quitting');
+  const killed = switchOn('quitKillChildren') ? killAllChildren() : 0;
+  if (killed) log(`Shutdown: ended ${killed} child process(es)`);
+  trayManager.destroy();
+  // Close the listener so the port goes with the process rather than being held
+  // by a half-open renderer socket.
+  modelServer?.close().catch(() => {});
 });
 
 // ── IPC Handlers ──
@@ -988,20 +1337,20 @@ ipcMain.handle('diag:save-audio', async (_event, name, buf) => {
   }
 });
 
-// Last-resort audio recovery: reload the hidden capture window when the renderer
-// reports a wedged-and-unrecoverable audio pipeline. Reload resets the entire
-// audio/WebGPU stack (the model re-loads from the local cache).
-ipcMain.handle('capture:request-reload', async () => {
-  // Destroy + recreate rather than reload(): a plain reload reuses the same
-  // renderer/GPU process and inherits the wedged audio/device handles. A fresh
-  // window fully resets the audio + WebGPU stack (model re-loads from cache).
-  log('Capture window reload requested (wedged audio recovery) — destroying + recreating');
-  try {
-    if (hiddenWindow && !hiddenWindow.isDestroyed()) hiddenWindow.destroy();
-  } catch (_e) { /* ignore */ }
-  hiddenWindow = null;
-  createHiddenWindow();
+// The capture window received a hotkey press.
+ipcMain.handle('capture:toggle-received', async (_event, id) => {
+  confirmPress(id);
   return { success: true };
+});
+
+// The capture window holds a failed recording, or no longer does.
+ipcMain.handle('capture:retry-available', async (_event, available) => {
+  try {
+    if (!quitting) trayManager.setRetryAvailable(!!available);
+    return { success: true };
+  } catch (e) {
+    return { success: false, error: e && e.message };
+  }
 });
 
 // Tray state update. The tray is a pure reflection of renderer state — the
@@ -1011,22 +1360,18 @@ ipcMain.handle('capture:request-reload', async () => {
 // unsynchronized source of truth: the 30s one fired mid-transcription and
 // flipped the tray to "ready" while the renderer was still processing, so the
 // next shortcut press was silently ignored ("alive but dead"). Removed.
-ipcMain.handle('tray:update-state', async (_event, state, detail) => {
-  trayManager.setState(state, detail);
+ipcMain.handle('tray:update-state', async (_event, state, detail, isBaseline) => {
+  if (isBaseline) trayManager.setBaseline(state, detail);
+  else trayManager.setState(state, detail);
   return { success: true };
 });
 
-// Copy last transcription and close popup
-ipcMain.handle('popup:copy-and-close', async () => {
-  const last = engineManager.getLastTranscription();
-  if (last.text) {
-    clipboard.writeText(last.text);
-  }
-  if (popupWindow && !popupWindow.isDestroyed()) {
-    popupWindow.hide();
-  }
-  return { success: true };
-});
+// For the popup banner: is the hotkey actually ours right now? (UX-05)
+ipcMain.handle('hotkey:get-status', async () => ({
+  label: hotkey ? shortcutDisplayLabel(hotkey.accelerator) : '',
+  // Nothing to report before startup has tried.
+  registered: !hotkey || globalShortcut.isRegistered(hotkey.accelerator),
+}));
 
 // Hide popup
 ipcMain.handle('popup:hide', async () => {
@@ -1038,6 +1383,7 @@ ipcMain.handle('popup:hide', async () => {
 
 // Countdown: hidden window sends timing data, main forwards to popup
 ipcMain.handle('countdown:update', async (_event, data) => {
+  if (quitting || !data) return { success: false, error: quitting ? 'app is quitting' : 'no countdown data' };
   countdownActive = !!data.active;
 
   // Ensure popup exists
@@ -1085,24 +1431,10 @@ ipcMain.handle('debug:renderer-log', async (_event, message) => {
 // Welcome screen preference handlers
 const welcomeConfigPath = path.join(app.getPath('userData'), 'welcome-config.json');
 
-ipcMain.handle('welcome:get-preference', async () => {
-  try {
-    const currentVersion = app.getVersion();
-    if (fs.existsSync(welcomeConfigPath)) {
-      const data = JSON.parse(fs.readFileSync(welcomeConfigPath, 'utf8'));
-      // Show welcome if this version hasn't been dismissed
-      return { showOnStartup: data.dismissedVersion !== currentVersion };
-    }
-  } catch (err) {
-    log('Failed to read welcome config: ' + err.message);
-  }
-  return { showOnStartup: true };
-});
-
 ipcMain.handle('welcome:set-preference', async (_event, preference) => {
   try {
     const data = { dismissedVersion: preference.dismissedVersion || app.getVersion() };
-    fs.writeFileSync(welcomeConfigPath, JSON.stringify(data, null, 2), 'utf8');
+    writeJsonAtomic(welcomeConfigPath, data);
     log('Welcome preference saved: ' + JSON.stringify(data));
     return { success: true };
   } catch (err) {
@@ -1124,10 +1456,26 @@ ipcMain.handle('app-config:get', async () => {
 ipcMain.handle('app-config:set', async (_event, updates) => {
   const configPath = path.join(app.getPath('userData'), 'app-config.json');
   try {
-    const current = loadAppConfig();
+    if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
+      return { success: false, error: 'updates must be an object' };
+    }
+    const invalid = invalidConfigKeys(updates);
+    if (invalid.length) {
+      log(`app-config:set refused an invalid value for ${invalid.join(', ')}`);
+      return { success: false, error: `invalid value for ${invalid.join(', ')}` };
+    }
+    const { config: current, source } = readAppConfig();
+    // `current` is a stand-in here; saving it would replace the real settings.
+    if (source === 'unreadable') {
+      return { success: false, error: 'The settings file cannot be read right now; try again' };
+    }
     const next = { ...current, ...updates };
-    fs.writeFileSync(configPath, JSON.stringify(next, null, 2), 'utf8');
+    writeJsonAtomic(configPath, next);
     log('App config updated: ' + JSON.stringify(next));
+    // The cues play in the capture window, which does not ask again by itself.
+    if (('soundVolume' in updates || 'soundMuted' in updates) && isAlive(hiddenWindow)) {
+      hiddenWindow.webContents.send('sound:settings', { soundVolume: next.soundVolume, soundMuted: next.soundMuted });
+    }
     return { success: true };
   } catch (e) {
     log('Failed to write app-config.json: ' + (e && e.message ? e.message : e));

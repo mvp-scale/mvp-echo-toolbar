@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import ReactDOM from 'react-dom/client';
-import { WelcomeScreen } from './components/WelcomeScreen';
+import { WelcomeScreen, loadWelcomeVersion } from './components/WelcomeScreen';
 import './styles/globals.css';
 
 const rootElement = document.getElementById('welcome-root');
@@ -17,20 +17,13 @@ function handleDismiss() {
 }
 
 function WelcomeApp() {
-  const [version, setVersion] = useState('');
+  const [version, setVersion] = useState<string | null>(null); // null: still asking
 
   useEffect(() => {
-    const api = (window as any).electronAPI;
-    if (api?.getAppVersion) {
-      api.getAppVersion()
-        .then((v: string) => setVersion(v))
-        .catch(() => setVersion('3.0.0'));
-    } else {
-      setVersion('3.0.0');
-    }
+    loadWelcomeVersion((window as any).electronAPI).then(setVersion);
   }, []);
 
-  if (!version) return null;
+  if (version === null) return null;
 
   return <WelcomeScreen onDismiss={handleDismiss} version={version} />;
 }

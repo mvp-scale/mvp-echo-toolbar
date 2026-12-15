@@ -85,6 +85,17 @@ describe('LocalSidecarAdapter — bootstraps the pre-baked model', () => {
     );
   });
 
+  test('a spawn that fails leaves no timeout timer holding the process open', async () => {
+    const { adapter } = makeAdapter();
+    const timers = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+    const before = timers();
+
+    await assert.rejects(() => adapter.transcribe('/tmp/does-not-exist.wav'), /spawn error/);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.strictEqual(timers(), before);
+  });
+
   test('an explicit user selection is never overwritten', async () => {
     const { adapter, saves } = makeAdapter();
     adapter.activeModelId = 'some-other-model';

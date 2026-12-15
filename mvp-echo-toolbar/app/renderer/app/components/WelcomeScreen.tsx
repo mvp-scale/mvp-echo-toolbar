@@ -1,4 +1,17 @@
 import React, { useState } from 'react';
+import { withDeadline } from '../deadlines';
+import { IPC_REPLY_DEADLINE_MS } from '../ipc-deadlines';
+
+/** The running app's version, or '' when it cannot be told: never a guess. */
+export async function loadWelcomeVersion(
+  api: { getAppVersion?: () => Promise<string> } | undefined,
+): Promise<string> {
+  try {
+    return (await withDeadline(api?.getAppVersion?.(), IPC_REPLY_DEADLINE_MS, 'getAppVersion')) ?? '';
+  } catch {
+    return '';
+  }
+}
 
 interface WelcomeScreenProps {
   onDismiss: () => void;
@@ -7,14 +20,18 @@ interface WelcomeScreenProps {
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   onDismiss,
-  version = '3.0.0'
+  version
 }) => {
   const [dontShowAgain, setDontShowAgain] = useState(false);
 
   const handleGetStarted = async () => {
-    if (dontShowAgain) {
+    // The preference is per version, so there is nothing to save without one.
+    if (dontShowAgain && version) {
       try {
-        await (window as any).electronAPI.setWelcomePreference({ dismissedVersion: version });
+        await withDeadline(
+          (window as any).electronAPI.setWelcomePreference({ dismissedVersion: version }),
+          IPC_REPLY_DEADLINE_MS, 'setWelcomePreference',
+        );
       } catch (err) {
         console.warn('Failed to save welcome preference:', err);
       }
@@ -37,7 +54,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
             </svg>
           </div>
           <h1 className="text-xl font-bold text-foreground">MVP-Echo Toolbar</h1>
-          <p className="text-sm text-muted-foreground mt-1">v{version}</p>
+          {version && <p className="text-sm text-muted-foreground mt-1">v{version}</p>}
         </div>
 
         <div className="px-8 pb-2">

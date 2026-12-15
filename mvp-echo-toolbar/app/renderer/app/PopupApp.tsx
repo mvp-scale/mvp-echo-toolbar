@@ -3,6 +3,9 @@ import TranscriptionDisplay from './components/TranscriptionDisplay';
 import SettingsPanel from './components/SettingsPanel';
 import StatusIndicator from './components/StatusIndicator';
 import type { EngineStateRecord } from './capture-plan';
+import { formatCountdown, hotkeyBanner } from './state-signal';
+import { withDeadline } from './deadlines';
+import { CLIPBOARD_DEADLINE_MS } from './ipc-deadlines';
 
 interface TranscriptionData {
   text: string;
@@ -26,8 +29,7 @@ const isElectron = typeof (window as any).electronAPI !== 'undefined' &&
  * CountdownDisplay - Large countdown timer shown when recording approaches the limit
  */
 function CountdownDisplay({ remaining }: { remaining: number }) {
-  const seconds = remaining % 60;
-  const timeStr = `0:${seconds.toString().padStart(2, '0')}`;
+  const timeStr = formatCountdown(remaining);
 
   // Intensity ramps from 0.5 → 1.0 as remaining goes 60 → 0
   const intensity = Math.max(0, Math.min(1, 1 - remaining / 60));
@@ -84,6 +86,20 @@ export default function PopupApp() {
     ipc.invoke('engine:get-state').then(setEngineState).catch(() => {});
     return () => ipc.removeListener?.('engine:state', onState);
   }, []);
+
+  // A hotkey that is not registered is said where the user looks (UX-05). Asked
+  // again whenever the popup comes forward: main re-registers on resume, unlock
+  // and a second launch.
+  const [hotkeyStatus, setHotkeyStatus] = useState<{ label: string; registered: boolean } | null>(null);
+  useEffect(() => {
+    const ipc = (window as any).electron?.ipcRenderer;
+    if (!ipc) return;
+    const check = () => { ipc.invoke('hotkey:get-status').then(setHotkeyStatus).catch(() => {}); };
+    check();
+    window.addEventListener('focus', check);
+    return () => window.removeEventListener('focus', check);
+  }, []);
+  const banner = hotkeyBanner(hotkeyStatus);
 
   // Load last transcription on mount
   useEffect(() => {
@@ -151,7 +167,10 @@ export default function PopupApp() {
     if (!api || !transcription.text) return { success: false };
     // Propagate the real answer. main verifies the write by reading the
     // clipboard back; discarding that is what let the badge lie.
-    const result = await api.copyToClipboard(transcription.text);
+    // No answer is "not copied": the badge must never claim an unverified copy.
+    const result: any = await withDeadline(
+      api.copyToClipboard(transcription.text), CLIPBOARD_DEADLINE_MS, 'copyToClipboard',
+    ).catch(() => ({ success: false }));
     return { success: result?.success !== false };
   }, [transcription.text]);
 
@@ -191,6 +210,12 @@ export default function PopupApp() {
           </svg>
         </button>
       </div>
+
+      {banner && (
+        <div role="alert" className="flex-shrink-0 px-3 py-1.5 text-[10px] bg-red-500/10 text-red-500 border-b border-border">
+          {banner}
+        </div>
+      )}
 
       {/* Scrollable content area — countdown replaces transcription when active */}
       <div className="flex-1 overflow-y-auto min-h-0">

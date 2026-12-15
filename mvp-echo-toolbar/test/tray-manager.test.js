@@ -152,3 +152,36 @@ describe('the tray must not blink', () => {
     assert.strictEqual(n.image, before + 1, 'suppressing real changes would be worse than blinking');
   });
 });
+
+describe('retry last recording menu item', () => {
+  const { stub } = require('../testkit/electron-stub').installElectronStub();
+  stub.Menu = { buildFromTemplate: (t) => t };
+  delete require.cache[require.resolve('../app/main/tray-manager')];
+  const Fresh = require('../app/main/tray-manager');
+
+  const make = (onRetryLast) => {
+    const mgr = new Fresh();
+    let menu = [];
+    mgr.tray = { setContextMenu: (m) => { menu = m; }, setImage() {}, setToolTip() {} };
+    mgr.onRetryLast = onRetryLast;
+    mgr.onTogglePopup = () => {};
+    mgr.onQuit = () => {};
+    mgr.updateContextMenu();
+    return { mgr, item: () => menu.find((m) => m.label === 'Retry last recording') };
+  };
+
+  test('it exists only while a recording is held', () => {
+    let clicks = 0;
+    const { mgr, item } = make(() => { clicks++; });
+    assert.strictEqual(item(), undefined);
+    mgr.setRetryAvailable(true);
+    item().click();
+    assert.strictEqual(clicks, 1);
+    mgr.setRetryAvailable(false);
+    assert.strictEqual(item(), undefined);
+  });
+
+  test('setting it before the tray exists is harmless', () => {
+    assert.doesNotThrow(() => new Fresh().setRetryAvailable(true));
+  });
+});

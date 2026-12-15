@@ -10,6 +10,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * re-download). `--no-model-store` is the way back to the hub path.
    */
   modelStoreEnabled: !process.argv.includes('--no-model-store'),
+  /** Automatic behaviour switched off, as resolved by main (app/main/switches.js). */
+  switchesOff: (process.argv.find((a) => a.startsWith('--mvp-switches-off=')) || '')
+    .split('=').slice(1).join('').split(',').filter(Boolean),
   // Audio processing
   startRecording: (source) => ipcRenderer.invoke('start-recording', source),
   stopRecording: (source) => ipcRenderer.invoke('stop-recording', source),
@@ -19,12 +22,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   copyToClipboard: (text) => ipcRenderer.invoke('copy-to-clipboard', text),
 
   // Tray state updates (from hidden window)
-  updateTrayState: (state, detail) => ipcRenderer.invoke('tray:update-state', state, detail),
+  updateTrayState: (state, detail, isBaseline) =>
+    ipcRenderer.invoke('tray:update-state', state, detail, isBaseline),
 
   // Global shortcut listener (hidden window)
   onGlobalShortcutToggle: (callback) => {
     ipcRenderer.removeAllListeners('global-shortcut-toggle');
-    ipcRenderer.on('global-shortcut-toggle', callback);
+    ipcRenderer.on('global-shortcut-toggle', (event, pressId) => {
+      // Receipt first, whatever the window then does with the press (MP-05).
+      ipcRenderer.invoke('capture:toggle-received', pressId)?.catch?.(() => {});
+      callback(event);
+    });
     return () => ipcRenderer.removeAllListeners('global-shortcut-toggle');
   },
 
@@ -48,24 +56,39 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeAllListeners('transcription-updated');
   },
 
-  // Popup: copy and close
-  copyAndClose: () => ipcRenderer.invoke('popup:copy-and-close'),
-
   // Popup: hide
   hidePopup: () => ipcRenderer.invoke('popup:hide'),
 
   // Welcome screen
-  getWelcomePreference: () => ipcRenderer.invoke('welcome:get-preference'),
   setWelcomePreference: (pref) => ipcRenderer.invoke('welcome:set-preference', pref),
   closeWelcome: () => ipcRenderer.invoke('welcome:close'),
 
   // App info
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
 
-  // Last-resort recovery: ask main to reload the hidden capture window when the
-  // audio pipeline is wedged and an in-renderer engine rebuild didn't recover.
-  requestCaptureReload: () => ipcRenderer.invoke('capture:request-reload'),
+  // Main -> capture window: the sound volume or mute setting was saved.
+  onSoundSettings: (callback) => {
+    ipcRenderer.removeAllListeners('sound:settings');
+    ipcRenderer.on('sound:settings', (_event, data) => callback(data));
+    return () => ipcRenderer.removeAllListeners('sound:settings');
+  },
 
+  // Main -> capture window: the machine woke or was unlocked.
+  onSystemResume: (callback) => {
+    ipcRenderer.removeAllListeners('capture:system-resume');
+    ipcRenderer.on('capture:system-resume', (_event, data) => callback(data));
+    return () => ipcRenderer.removeAllListeners('capture:system-resume');
+  },
+
+  // Main -> capture window: the user chose "Retry last recording" in the tray.
+  onRetryLastRecording: (callback) => {
+    ipcRenderer.removeAllListeners('capture:retry-last');
+    ipcRenderer.on('capture:retry-last', () => callback());
+    return () => ipcRenderer.removeAllListeners('capture:retry-last');
+  },
+
+  // Capture window -> main: whether a failed recording is being held.
+  setRetryAvailable: (available) => ipcRenderer.invoke('capture:retry-available', !!available),
 
   // WebGPU adapter -- transcription result from renderer-side inference
   webgpuStoreTranscription: (result) => ipcRenderer.invoke('webgpu:store-transcription', result),
@@ -98,13 +121,14 @@ contextBridge.exposeInMainWorld('electron', {
     invoke: (channel, ...args) => {
       const validChannels = [
         'cloud:configure', 'cloud:test-connection', 'cloud:get-config',
-        'engine:list-models', 'engine:switch-model', 'engine:status', 'engine:get-state',
+        'engine:list-models', 'engine:switch-model', 'engine:get-state',
         'model:ensure',
         'debug:open-devtools', 'debug:renderer-log',
         'webgpu:check-availability', 'webgpu:model-status',
         'webgpu:model-ready', 'webgpu:download-progress',
+        'webgpu:model-failed', 'webgpu:model-loaded', 'webgpu:backend',
         'diag:enabled', 'diag:record', 'diag:save-audio',
-        'app-config:get', 'app-config:set',
+        'app-config:get', 'app-config:set', 'hotkey:get-status',
       ];
       if (validChannels.includes(channel)) {
         return ipcRenderer.invoke(channel, ...args);

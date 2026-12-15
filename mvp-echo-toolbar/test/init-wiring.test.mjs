@@ -9,7 +9,8 @@ import { createRequire } from 'node:module';
 
 const { initOnEngineState, initOnHotkey, resolveStoreUrls } = await import('../app/renderer/app/init-wiring.ts');
 const { createBoundedInit } = await import('../app/renderer/app/init-gate.ts');
-const { DeadlineError, isTransportFailure } = await import('../app/renderer/app/deadlines.ts');
+const { DeadlineError } = await import('../app/renderer/app/deadlines.ts');
+const { describeFailure } = await import('../app/renderer/app/webgpu/failure-kind.ts');
 const require = createRequire(import.meta.url);
 const main = require('../app/stt/deadlines.js');
 
@@ -113,7 +114,7 @@ describe('model store failure', () => {
     await assert.rejects(resolveStoreUrls(async () => reply), (e) => {
       assert.ok(e instanceof DeadlineError);
       assert.match(e.message, /no data received, download timed out after 5ms/);
-      return isTransportFailure(e);
+      return describeFailure(e).kind === 'transport';
     });
   });
 

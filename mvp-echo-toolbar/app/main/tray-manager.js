@@ -24,17 +24,40 @@ const STATES = {
   // a crash, for a machine that was working perfectly. Reuses the processing
   // icon exactly as `starting` does; setState appends the percentage.
   downloading: { icon: 'tray-processing.png', tooltip: 'MVP-Echo - Downloading GPU model...' },
+  loading:     { icon: 'tray-processing.png', tooltip: 'MVP-Echo - Loading GPU model...' },
+  failed:      { icon: 'tray-error.png',      tooltip: 'MVP-Echo - GPU model failed to load' },
+  unavailable: { icon: 'tray-error.png',      tooltip: 'MVP-Echo - GPU unavailable: choose CPU in Settings' },
+  empty:       { icon: 'tray-processing.png', tooltip: 'MVP-Echo - No speech heard' },
 };
+
+/** Reasons main itself puts on the error state. */
+const DETAILS = {
+  startupFailed: 'Startup failed: quit and start MVP-Echo again',
+  captureLost: 'Recording unavailable: quit and start MVP-Echo again',
+  pressUnconfirmed: 'Hotkey press not confirmed: check the recording icon before pressing again',
+};
+
+/** Windows cuts a tray tooltip off after this many characters. */
+const MAX_TOOLTIP = 127;
 
 class TrayManager {
   constructor() {
     this.tray = null;
     this.state = 'ready';
-    /** Last tooltip actually written, so an identical one is not rewritten. */
+    /** Last tooltip and icon actually written, so neither is rewritten. */
     this.tooltip = null;
+    this.iconName = 'ready';
+    this.detail = undefined;
+    /** What "back to normal" looks like, as the capture window last reported it. */
+    this.baseline = { state: 'ready' };
+    /** The label of a hotkey that could not be registered, or null. */
+    this.hotkeyProblem = null;
     this.doneTimeout = null;
     this.onTogglePopup = null;
     this.onQuit = null;
+    this.onRetryLast = null;
+    /** True while the capture window is holding a failed recording. */
+    this.retryAvailable = false;
     this.iconCache = {};
   }
 
@@ -62,6 +85,7 @@ class TrayManager {
   create(callbacks = {}) {
     this.onTogglePopup = callbacks.onTogglePopup || (() => {});
     this.onQuit = callbacks.onQuit || (() => {});
+    this.onRetryLast = callbacks.onRetryLast || (() => {});
 
     // Update ready tooltip with configured shortcut
     if (callbacks.shortcutLabel) {
@@ -89,6 +113,9 @@ class TrayManager {
         label: 'Show Transcription',
         click: () => this.onTogglePopup(),
       },
+      ...(this.retryAvailable
+        ? [{ label: 'Retry last recording', click: () => this.onRetryLast() }]
+        : []),
       { type: 'separator' },
       {
         label: 'Quit',
@@ -96,6 +123,43 @@ class TrayManager {
       },
     ]);
     this.tray.setContextMenu(contextMenu);
+  }
+
+  /** Offer "Retry last recording" only while there is one to retry. */
+  setRetryAvailable(available) {
+    const next = !!available;
+    if (next === this.retryAvailable) return;
+    this.retryAvailable = next;
+    if (this.tray) this.updateContextMenu();
+  }
+
+  /** The hotkey actually registered, when it is not the configured one. */
+  setShortcutLabel(label) {
+    STATES.ready.tooltip = `MVP-Echo - Ready (${label})`;
+    if (this.tooltip) this._render();
+  }
+
+  /** A hotkey that is not registered must not be advertised (UX-05). */
+  setHotkeyProblem(label) {
+    this.hotkeyProblem = label || null;
+    this._render();
+  }
+
+  /** The capture window's account of "nothing transient is happening". */
+  setBaseline(state, detail) {
+    if (!STATES[state]) return;
+    this.baseline = { state, detail };
+    this.setState(state, detail);
+  }
+
+  /** Main's way back to normal. It must not assume that normal means Ready. */
+  showBaseline() {
+    this.setState(this.baseline.state, this.baseline.detail);
+  }
+
+  /** The capture window is gone, and so is what it last reported. */
+  resetBaseline() {
+    this.baseline = { state: 'ready' };
   }
 
   /**
@@ -110,30 +174,47 @@ class TrayManager {
       this.doneTimeout = null;
     }
 
-    const stateConfig = STATES[state];
+    this.state = state;
+    // Replaced by every call, so a detail cannot outlive the state that carried
+    // it — a percentage still sitting on "Ready" would be a lie.
+    this.detail = detail;
+    this._render();
+
+    // Auto-revert done -> baseline after 3 seconds
+    if (state === 'done') {
+      this.doneTimeout = setTimeout(() => {
+        this.showBaseline();
+      }, 3000);
+    }
+  }
+
+  _render() {
+    if (!this.tray) return;
+    // "Ready" is a claim about the hotkey. With no hotkey it is not true.
+    const dead = this.state === 'ready' && this.hotkeyProblem;
+    const iconName = dead ? 'error' : this.state;
+    const base = STATES[this.state].tooltip;
+    let tooltip = base;
+    if (dead) {
+      tooltip = `MVP-Echo - Hotkey ${this.hotkeyProblem} not working: another app may be using it`;
+    } else if (this.detail) {
+      // A download's detail is its percentage; any other replaces the text.
+      tooltip = this.state === 'downloading' ? `${base} ${this.detail}` : `MVP-Echo - ${this.detail}`;
+    }
+    tooltip = tooltip.slice(0, MAX_TOOLTIP);
+
     // Only touch the OS when something visibly changed. setImage() on every
     // call made the tray icon blink continuously during a download: the
     // renderer repaints on every state broadcast, and there are ~100 of those
     // per download. Rewriting an icon with the same icon is not free on
     // Windows — it is a visible redraw.
-    if (state !== this.state) {
-      this.tray.setImage(this.getIcon(state));
+    if (iconName !== this.iconName) {
+      this.tray.setImage(this.getIcon(iconName));
+      this.iconName = iconName;
     }
-    this.state = state;
-
-    // `detail` is appended, never stored, so it cannot outlive the state that
-    // carried it — a percentage still sitting on "Ready" would be a lie.
-    const tooltip = detail ? `${stateConfig.tooltip} ${detail}` : stateConfig.tooltip;
     if (tooltip !== this.tooltip) {
       this.tray.setToolTip(tooltip);
       this.tooltip = tooltip;
-    }
-
-    // Auto-revert done -> ready after 3 seconds
-    if (state === 'done') {
-      this.doneTimeout = setTimeout(() => {
-        this.setState('ready');
-      }, 3000);
     }
   }
 
@@ -159,3 +240,4 @@ class TrayManager {
 module.exports = TrayManager;
 // Exported for test/tray-manager.test.js — the state table is the contract.
 module.exports.STATES = STATES;
+module.exports.DETAILS = DETAILS;

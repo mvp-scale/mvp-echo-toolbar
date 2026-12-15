@@ -184,7 +184,9 @@ function createHandler({ dir, token }) {
     res.writeHead(range ? 206 : 200, headers);
     if (req.method === 'HEAD' || length === 0) return res.end();
 
-    const stream = fs.createReadStream(target, { start, end });
+    // The 64KiB default doubled model load time: 2.7s against 1.4s for 1.2GB
+    // over loopback, measured on Linux (MP-14).
+    const stream = fs.createReadStream(target, { start, end, highWaterMark: 1 << 20 });
     // A client that navigates away mid-1.2GB leaves a read stream attached to a
     // dead socket. Destroy it on both sides rather than leaking a file handle
     // per abandoned load.

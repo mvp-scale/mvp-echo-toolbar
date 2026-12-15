@@ -20,6 +20,18 @@
  *     unless the negative is definitive.
  */
 
+/** Every value `status` can take. test/c-engine-state.test.js enumerates these. */
+const STATUSES = Object.freeze(['unknown', 'loading', 'downloading', 'ready', 'unusable', 'failed']);
+
+/** What a worker is doing or last did. None of these is true of a new process. */
+const OBSERVED = new Set(['ready', 'loading', 'downloading', 'failed']);
+
+/**
+ * Why a load failed, as classified by the pipeline phase it failed in (see
+ * renderer webgpu/failure-kind.ts). 'cancelled' is not a failure.
+ */
+const FAILURE_KINDS = new Set(['transport', 'capability', 'cancelled', 'unknown']);
+
 /** The model that ships in the box. The only safe universal fallback. */
 const DEFAULT_MODEL = 'local-fast';
 
@@ -71,6 +83,11 @@ function createState(overrides = {}) {
      */
     progress: null,
     /**
+     * Why the load failed: {kind, phase, message, at}. Non-null ONLY while
+     * status === 'failed'. Never persisted.
+     */
+    failure: null,
+    /**
      * Counts explicit user model switches (re-selecting the same model too).
      * The renderer treats a change as "the user asked again" and refills its
      * init retry budget. Incremented only by EngineManager.switchModel.
@@ -91,7 +108,7 @@ function withStatus(state) {
   if (state.engine === 'webgpu' && state.gpu === 'unusable') {
     // A definitive negative outranks a download in flight: there is no point
     // reporting 47% toward a model this machine cannot run.
-    return { ...state, status: 'unusable', reason: 'GPU unavailable on this system', progress: null };
+    return { ...state, status: 'unusable', reason: 'GPU unavailable on this system', progress: null, failure: null };
   }
   // 'downloading' is a fact about the WebGPU worker. Any other engine holding it
   // is stale — and this is the ONE place that can be true, because select() and
@@ -101,9 +118,15 @@ function withStatus(state) {
   // status:'downloading', progress:{pct:47}} to engine-state.json (switchModel
   // persists at engine-manager.js:573), and after a restart the popup read
   // "Downloading CPU model — 47%" forever with nothing downloading.
-  const stale = state.status === 'downloading' && state.engine !== 'webgpu';
+  const stale = (state.status === 'downloading' || state.status === 'failed') && state.engine !== 'webgpu';
   const status = (state.status === 'unusable' || stale) ? 'unknown' : state.status;
-  return { ...state, status, reason: null, progress: status === 'downloading' ? state.progress : null };
+  return {
+    ...state,
+    status,
+    reason: null,
+    progress: status === 'downloading' ? state.progress : null,
+    failure: status === 'failed' ? state.failure : null,
+  };
 }
 
 /**
@@ -121,12 +144,16 @@ function select(state, modelId) {
   // case, but not webgpu -> a different webgpu model, where the engine is
   // unchanged and the percentage would otherwise be attributed to the new pick.
   const movedOn = modelId !== state.modelId;
+  // Readiness, loading and downloads belong to the model that was selected, so
+  // a move discards them. A failure is discarded even when the same model is
+  // picked again: that is the user asking for a retry.
+  const forget = state.status === 'failed' || (movedOn && OBSERVED.has(state.status));
   return withStatus({
     ...state,
     rev: state.rev + 1,
     engine,
     modelId,
-    status: movedOn && state.status === 'downloading' ? 'unknown' : state.status,
+    status: forget ? 'unknown' : state.status,
     progress: movedOn ? null : state.progress,
   });
 }
@@ -175,15 +202,19 @@ function restore(saved, { gpu = 'indeterminate' } = {}) {
       gpu,
     });
 
-  // Nothing is in flight at boot, by definition — so a persisted 'downloading'
-  // is always a lie, even when the engine still matches. (It should never reach
-  // disk: the progress handler deliberately does not persist. This is the belt
-  // to that braces, because the record IS written on select and on restore.)
-  const atBoot = base.status === 'downloading'
-    ? { ...base, status: 'unknown', progress: null }
-    : base;
+  // Nothing is loaded, in flight or failed at boot, by definition. (None of it
+  // should reach disk -- see toPersisted -- but older records carry it.)
+  return withStatus(toPersisted(base));
+}
 
-  return withStatus(atBoot);
+/** The record as it may be written to disk: observations of this process removed. */
+function toPersisted(state) {
+  return {
+    ...state,
+    status: OBSERVED.has(state.status) ? 'unknown' : state.status,
+    progress: null,
+    failure: null,
+  };
 }
 
 /**
@@ -204,7 +235,44 @@ function applyModelReady(state, ready) {
   // Either way the download is over: warm and ready, or back to a plain load
   // with no bytes being reported. A percentage that outlives its download is
   // the "stuck at 47%" complaint waiting to happen.
-  return { ...next, status: ready ? 'ready' : 'loading', reason: null, progress: null };
+  return { ...next, status: ready ? 'ready' : 'loading', reason: null, progress: null, failure: null };
+}
+
+/** Error text can carry the model server's URL, whose path is a session token. */
+const redactUrls = (text) => String(text ?? '').replace(/\b(?:https?|blob):\S+/g, '<url>').slice(0, 300);
+
+/**
+ * A load of `modelId` failed.
+ *
+ * Guarded on what the failure is ABOUT, like download progress. It never moves
+ * `gpu`, the choice, or anything on disk: it only says so, so that the state
+ * has a name and a way out (success, a retry, or another selection).
+ */
+function applyModelFailed(state, { modelId, kind, phase = null, message = '', at = Date.now() } = {}) {
+  if (state.engine !== 'webgpu' || state.modelId !== modelId) return state;
+  if (kind === 'cancelled' || state.status === 'unusable') return state;
+  return {
+    ...state,
+    rev: state.rev + 1,
+    status: 'failed',
+    reason: null,
+    progress: null,
+    failure: {
+      kind: FAILURE_KINDS.has(kind) ? kind : 'unknown',
+      phase,
+      message: redactUrls(message),
+      at,
+    },
+  };
+}
+
+/**
+ * A download ended without succeeding. Only a record still showing that
+ * download changes: a background fetch must not mark a loaded model failed.
+ */
+function applyDownloadFailed(state, { modelId, message } = {}) {
+  if (state.status !== 'downloading') return state;
+  return applyModelFailed(state, { modelId, kind: 'transport', phase: 'fetch', message });
 }
 
 /**
@@ -227,17 +295,23 @@ function applyModelReady(state, ready) {
 function applyDownloadProgress(state, { modelId, loaded, total, pct, at = Date.now() } = {}) {
   const next = { ...state, rev: state.rev + 1 };
   if (next.modelId !== modelId) return next;
-  return { ...next, status: 'downloading', reason: null, progress: { loaded, total, pct, at } };
+  return { ...next, status: 'downloading', reason: null, failure: null, progress: { loaded, total, pct, at } };
 }
 
-/** Do two records differ in anything but `rev`? */
+/** Do two records differ in anything a user could see? */
 function sameVisibleState(a, b) {
-  const strip = ({ rev, ...rest }) => JSON.stringify(rest);
+  const strip = ({ rev, failure, ...rest }) => JSON.stringify(
+    { ...rest, failure: failure ? [failure.kind, failure.phase] : null },
+  );
   return strip(a) === strip(b);
 }
 
 module.exports = {
   DEFAULT_MODEL,
+  STATUSES,
+  toPersisted,
+  applyModelFailed,
+  applyDownloadFailed,
   sameVisibleState,
   applyDownloadProgress,
   applyModelReady,

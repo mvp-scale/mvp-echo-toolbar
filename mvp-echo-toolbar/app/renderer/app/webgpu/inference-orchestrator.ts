@@ -7,10 +7,12 @@
  *   3. dispose() — tear down worker
  */
 
-import { prepareModelCache } from './model-cache';
+import { prepareModelCache, commitModelCache } from './model-cache';
 import { withDeadline, CACHE_PREP_DEADLINE_MS, INIT_MAX_STRIKES, INIT_STRIKE_COOLDOWN_MS } from '../deadlines';
+import { switchOn } from '../switches';
 import { logTiming } from '../timing';
 import { createProgressAggregator, type AggregateProgress } from './download-progress';
+import { LoadError, errorForLog, redactUrls } from './failure-kind';
 
 export interface TranscriptionResult {
   text: string;
@@ -36,7 +38,21 @@ export class AlreadyLoadingError extends Error {
 /** Creates the inference worker. Injectable so tests can supply a fake. */
 export type WorkerFactory = () => Worker;
 
+/**
+ * Timeouts or device-loss failures in a row before a "ready" worker is given up
+ * on. An error reply about one input does not count.
+ */
+export const MAX_TRANSCRIBE_ERRORS = 2;
+
 export class InferenceOrchestrator {
+  /**
+   * A loaded model stopped being usable (device lost, worker died or keeps
+   * failing). Not called for dispose() or abort(), nor for a load that fails:
+   * those callers already know.
+   */
+  onLost?: (reason: string) => void;
+  private transcribeErrors = 0;
+
   /** Consecutive init failures tolerated before refusing further attempts. */
   static readonly MAX_CONSECUTIVE_FAILURES = INIT_MAX_STRIKES;
 
@@ -144,7 +160,8 @@ export class InferenceOrchestrator {
   ): Promise<void> {
     if (this.loading) throw new AlreadyLoadingError();
     if (this.modelReady) return;
-    if (this.consecutiveFailures > 0 && this.now() - this.lastFailureAt >= INIT_STRIKE_COOLDOWN_MS) {
+    if (this.consecutiveFailures > 0 && this.now() - this.lastFailureAt >= INIT_STRIKE_COOLDOWN_MS
+        && switchOn('strikeReset')) {
       this.resetFailures();
     }
     if (this.consecutiveFailures >= InferenceOrchestrator.MAX_CONSECUTIVE_FAILURES) {
@@ -185,7 +202,7 @@ export class InferenceOrchestrator {
       // A dispose()/abort() landing during the cache prep above had nothing to
       // cancel (no worker, no pending request). Honour it here rather than
       // spawning a worker and loading ~2.5GB the caller already gave up on.
-      if (this.teardownEpoch !== myEpoch) throw new Error('Initialization cancelled');
+      if (this.teardownEpoch !== myEpoch) throw new LoadError('Initialization cancelled', 'cancelled');
 
       // Only create a new worker if we don't already have one
       if (!this.worker) {
@@ -202,7 +219,7 @@ export class InferenceOrchestrator {
           // replacement and stomp the newer init's state.
           if (this.worker !== created) return;
           console.error('[InferenceOrchestrator] WebGPU device lost — tearing down for clean re-init');
-          this.disposeSync(new Error('WebGPU device lost'));
+          this.lose(new LoadError('WebGPU device lost', 'device'));
         });
 
         // A worker whose module script never LOADS — blocked by COEP, missing,
@@ -218,8 +235,8 @@ export class InferenceOrchestrator {
           // useful rather than surfacing an empty string.
           const detail = event.message || 'script failed to load (blocked, missing, or failed to parse)';
           const where = event.filename ? ` [${event.filename}:${event.lineno}]` : '';
-          console.error(`[InferenceOrchestrator] worker error: ${detail}${where}`);
-          this.disposeSync(new Error(`Inference worker error: ${detail}`));
+          console.error(`[InferenceOrchestrator] worker error: ${redactUrls(detail)}${where}`);
+          this.lose(new LoadError(`Inference worker error: ${detail}`, 'worker'));
         });
 
         // The other way a worker can go quiet without an 'error': an incoming
@@ -227,7 +244,7 @@ export class InferenceOrchestrator {
         created.addEventListener('messageerror', () => {
           if (this.worker !== created) return;
           console.error('[InferenceOrchestrator] worker sent an undeserializable message');
-          this.disposeSync(new Error('Inference worker sent an undeserializable message'));
+          this.lose(new LoadError('Inference worker sent an undeserializable message', 'worker'));
         });
       }
 
@@ -243,7 +260,11 @@ export class InferenceOrchestrator {
 
       this.modelReady = true;
       this.consecutiveFailures = 0;
+      this.transcribeErrors = 0;
       logLoad(true);
+      // Only now that this variant has loaded may the other one's cached bytes
+      // go. Not for the wasm fallback, which replaces nothing the GPU uses.
+      if (backend.startsWith('webgpu')) void commitModelCache(encoderQuant);
       console.log(`[InferenceOrchestrator] Model loaded and ready${appVersion ? ` (app v${appVersion})` : ''}`);
     } catch (err) {
       // Tear the worker down on failure. A half-initialized worker still holds
@@ -255,7 +276,7 @@ export class InferenceOrchestrator {
       this.consecutiveFailures += 1;
       this.lastFailureAt = this.now();
       logLoad(false);
-      console.error(`[InferenceOrchestrator] Init failed (${this.consecutiveFailures}) — disposing worker for clean retry:`, err);
+      console.error(`[InferenceOrchestrator] Init failed (${this.consecutiveFailures}) — disposing worker for clean retry:`, errorForLog(err));
       this.disposeSync();
       // RETHROW. Swallowing this made the failure invisible to the caller,
       // whose 3-strike backoff counter was then reset on every attempt and
@@ -284,12 +305,27 @@ export class InferenceOrchestrator {
     // 600s cap that is 38.4MB copied per transcription for no reason. Transfer
     // detaches `pcm` in this thread — safe because CaptureApp passes a trimmed
     // copy and retains the original separately for the diagnostics WAV.
-    const result = await this.sendMessage(
-      { type: 'transcribe', audio: pcm, sampleRate },
-      'transcription-result',
-      120000,
-      [pcm.buffer],
-    );
+    let result: Record<string, unknown>;
+    try {
+      result = await this.sendMessage(
+        { type: 'transcribe', audio: pcm, sampleRate },
+        'transcription-result',
+        120000,
+        [pcm.buffer],
+      );
+    } catch (error) {
+      // A dead device or a hung worker can leave this still saying ready. A bad
+      // input must not cost the loaded model. (A teardown has already cleared
+      // modelReady, so it is not counted.)
+      const unhealthy = error instanceof LoadError && (error.timedOut || error.phase === 'device');
+      if (unhealthy && this.isReady() && ++this.transcribeErrors >= MAX_TRANSCRIBE_ERRORS
+          && switchOn('transcribeTeardown')) {
+        console.error('[InferenceOrchestrator] transcription keeps failing — tearing the worker down');
+        this.lose(error as Error);
+      }
+      throw error;
+    }
+    this.transcribeErrors = 0;
 
     return {
       text: result.text as string,
@@ -316,6 +352,13 @@ export class InferenceOrchestrator {
     this.disposeSync();
   }
 
+  /** Tear down for a cause the app did not ask for. */
+  private lose(reason: Error): void {
+    const wasReady = this.modelReady;
+    this.disposeSync(reason);
+    if (wasReady) this.onLost?.(reason.message);
+  }
+
   private disposeSync(reason?: Error): void {
     // Signals any in-flight initialize() that it has been superseded, even if
     // it is currently in a phase with nothing concrete to cancel.
@@ -328,7 +371,7 @@ export class InferenceOrchestrator {
     const pending = this.pending;
     if (pending) {
       this.pending = null;
-      pending.reject(reason ?? new Error('Inference worker torn down'));
+      pending.reject(reason ?? new LoadError('Inference worker torn down', 'cancelled'));
     }
 
     if (this.worker) {
@@ -376,7 +419,7 @@ export class InferenceOrchestrator {
         clearTimeout(timeout);
         timeout = setTimeout(() => {
           cleanup();
-          reject(new Error(`Worker sent nothing for ${timeoutMs}ms`));
+          reject(new LoadError(`Worker sent nothing for ${timeoutMs}ms`, 'worker', { timedOut: true }));
         }, timeoutMs);
       };
       arm();
@@ -384,7 +427,10 @@ export class InferenceOrchestrator {
       const handler = (event: MessageEvent) => {
         const data = event.data;
         if (data.type === responseType) { cleanup(); resolve(data); }
-        else if (data.type === 'error') { cleanup(); reject(new Error(data.message)); }
+        else if (data.type === 'error') {
+          cleanup();
+          reject(new LoadError(data.message, data.phase ?? 'worker', { bytesVerified: data.bytesVerified === true }));
+        }
         else if (data.type === 'download-progress') {
           // arm() fires on every RAW tick, never on the throttled forward below.
           // Throttling the stall timer would let a slow-but-alive download be

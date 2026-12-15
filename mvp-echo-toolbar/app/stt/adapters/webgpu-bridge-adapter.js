@@ -18,6 +18,8 @@ const path = require('path');
 const fs = require('fs');
 const { WebGpuModelManager, MODEL_ID } = require('../webgpu-model-manager');
 const { log } = require('../../main/logger');
+const { writeJsonAtomic } = require('../atomic-json');
+const { loadConfigJson } = require('../config-store');
 const { DEADLINES, withDeadline } = require('../deadlines');
 
 /**
@@ -96,10 +98,8 @@ class WebGpuBridgeAdapter {
 
   _loadConfig() {
     try {
-      if (fs.existsSync(this.configPath)) {
-        const data = JSON.parse(fs.readFileSync(this.configPath, 'utf8'));
-        this.activeModelId = data.activeModelId || null;
-      }
+      const { value } = loadConfigJson(this.configPath, 'WebGpuBridgeAdapter config');
+      if (value) this.activeModelId = value.activeModelId || null;
     } catch (err) {
       log('WebGpuBridgeAdapter: failed to load config:', err.message);
     }
@@ -107,9 +107,7 @@ class WebGpuBridgeAdapter {
 
   _saveConfig() {
     try {
-      fs.writeFileSync(this.configPath, JSON.stringify({
-        activeModelId: this.activeModelId,
-      }, null, 2));
+      writeJsonAtomic(this.configPath, { activeModelId: this.activeModelId });
     } catch (err) {
       log('WebGpuBridgeAdapter: failed to save config:', err.message);
     }

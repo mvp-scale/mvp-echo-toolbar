@@ -106,6 +106,41 @@ describe('IPC contract — the three lists must agree', () => {
   });
 });
 
+describe('IPC contract — no handler without a caller', () => {
+  // ipc-deadlines.ts only tables a deadline per channel; that is not a call.
+  const sources = walk('app/renderer', ['.ts', '.tsx'])
+    .filter((f) => !f.endsWith('ipc-deadlines.ts'))
+    .map(read).join('\n');
+
+  /** electronAPI methods and the channels each one invokes. */
+  const api = preloadSrc.slice(
+    preloadSrc.indexOf("exposeInMainWorld('electronAPI'"), preloadSrc.indexOf("exposeInMainWorld('electron',"));
+  const methods = api.split(/^ {2}(?=[A-Za-z]\w*:)/m).slice(1).map((part) => ({
+    name: part.slice(0, part.indexOf(':')),
+    channels: matchAll(part, /ipcRenderer\.invoke\(\s*['"]([^'"]+)['"]/g),
+  }));
+  const used = (name) => new RegExp(`\\.\\s*${name}\\b`).test(sources);
+
+  test('the methods were parsed', () => {
+    assert.ok(methods.length > 15, `parsed ${methods.length}`);
+    assert.ok(methods.some((m) => m.name === 'copyToClipboard' && m.channels.includes('copy-to-clipboard')));
+  });
+
+  test('every handler is invoked by the renderer, directly or through a preload method it uses', () => {
+    const dead = [...handlers].filter((channel) =>
+      !new RegExp(`['"\`]${channel}['"\`]`).test(sources)
+      && !methods.some((m) => m.channels.includes(channel) && used(m.name)));
+
+    assert.deepStrictEqual(dead, [], `handled but never invoked: ${dead.join(', ')}`);
+  });
+
+  test('every preload method that invokes a channel is used by the renderer', () => {
+    const unused = methods.filter((m) => m.channels.length && !used(m.name)).map((m) => m.name);
+
+    assert.deepStrictEqual(unused, [], `exposed but never used: ${unused.join(', ')}`);
+  });
+});
+
 describe('IPC contract — an unlisted channel must fail loudly', () => {
   test('preload throws rather than returning undefined for an unknown channel', () => {
     // Item 25. The original had no else branch at all, so a typo resolved to

@@ -1,6 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { endpointStatusLabel, type EndpointProbe } from '../engine-status-label';
+import { saveEndpoint, saveAndTestEndpoint, saveAppSetting } from '../endpoint-save';
 import type { EngineStateRecord } from '../capture-plan';
+import { DeadlineError } from '../deadlines';
+import {
+  boundedIpc, ipcDeadlineMs, settleOrLate, gpuInfoAfterCheckError, NO_REPLY_MESSAGE,
+} from '../ipc-deadlines';
 
 // 'error' exists because a model card was previously incapable of expressing
 // failure: a rejected switch logged to a console nobody was reading and then
@@ -129,6 +134,8 @@ function ModelCard(
 
 type MicReadinessMode = 'keep-ready' | 'release-each';
 
+const SOUND_VOLUMES = [25, 50, 75, 100] as const;
+
 /** Long enough to cover normal typing, short enough to feel like autosave. */
 const SAVE_DEBOUNCE_MS = 700;
 
@@ -159,11 +166,17 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
   // What the last Test Connection actually observed. `null` means never tested,
   // which is a different thing from "not working" and is now shown as such.
   const [endpointProbe, setEndpointProbe] = useState<EndpointProbe | null>(null);
+  /** Why the last autosave was refused, shown under the address field. */
+  const [endpointSaveError, setEndpointSaveError] = useState<string | null>(null);
   const [testingEndpoint, setTestingEndpoint] = useState(false);
   const [configLoaded, setConfigLoaded] = useState(false);
   const [gpuInfo, setGpuInfo] = useState<{ available: boolean; indeterminate?: boolean; adapterName?: string; error?: string } | null>(null);
   const [micReadinessMode, setMicReadinessMode] = useState<MicReadinessMode>('keep-ready');
   const [micIdleReleaseMs, setMicIdleReleaseMs] = useState<number>(30000);
+  const [soundVolume, setSoundVolume] = useState<number>(100);
+  /** Why the last sound or microphone setting was not saved. */
+  const [settingSaveError, setSettingSaveError] = useState<string | null>(null);
+  const [soundMuted, setSoundMuted] = useState(false);
   const ipcRef = useRef<any>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   /** Set by the input handlers, so loading config cannot look like an edit. */
@@ -187,6 +200,16 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
       return m.state === 'loaded' ? { ...m, state: 'available' as ModelState } : m;
     });
   }, []);
+
+  // A failed load ends the wait: stop polling, and leave the card clickable --
+  // selecting it again is how the user retries.
+  const failedModelId = engineState?.status === 'failed' ? engineState.modelId : null;
+  useEffect(() => {
+    if (!failedModelId) return;
+    if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
+    setModels(prev => prev.map(m =>
+      (m.id === failedModelId && m.state === 'downloading' ? { ...m, state: 'loaded' as ModelState } : m)));
+  }, [failedModelId]);
 
   const hostedModels = models.filter(m => m.group === 'gpu');
   const localAllModels = models.filter(m => m.group === 'webgpu' || m.group === 'local');
@@ -293,13 +316,14 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
   // Detect WebGPU on mount
   useEffect(() => {
     const detectGpu = async () => {
-      const ipc = (window as any).electron?.ipcRenderer;
-      if (!ipc) return;
+      const bridge = (window as any).electron?.ipcRenderer;
+      if (!bridge) return;
+      const ipc = boundedIpc(bridge);
       try {
         const result = await ipc.invoke('webgpu:check-availability');
         setGpuInfo(result);
-      } catch {
-        setGpuInfo({ available: false, error: 'Detection failed' });
+      } catch (e) {
+        setGpuInfo(gpuInfoAfterCheckError(e));
       }
     };
     detectGpu();
@@ -307,37 +331,45 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
 
   // Load config on mount
   useEffect(() => {
-    const ipc = (window as any).electron?.ipcRenderer;
+    const bridge = (window as any).electron?.ipcRenderer;
+    const ipc = bridge && boundedIpc(bridge);
     ipcRef.current = ipc;
     if (!ipc) { setConfigLoaded(true); return; }
 
     const loadConfig = async () => {
       try {
-        const config = await ipc.invoke('cloud:get-config');
-        if (config) {
-          if (config.endpointUrl) setEndpointUrl(config.endpointUrl);
-          if (config.apiKey) setApiKey(config.apiKey);
-          if (config.selectedModel) setSelectedModelId(config.selectedModel);
-          // Nothing here may set a connection state. Loading a saved URL tells
-          // you a string was saved, not that anything is reachable — treating
-          // those as the same fact is what turned the dot green on a typed URL.
-        }
+        await settleOrLate<any>(
+          bridge.invoke('cloud:get-config'), ipcDeadlineMs('cloud:get-config'), 'cloud:get-config',
+          (config) => {
+            // Per field: a late answer must not overwrite what was typed since,
+            // nor leave an untouched one blank for autosave to write back.
+            if (config?.endpointUrl) setEndpointUrl((typed) => typed || config.endpointUrl);
+            if (config?.apiKey) setApiKey((typed) => typed || config.apiKey);
+            if (config?.selectedModel) setSelectedModelId(config.selectedModel);
+            // Nothing here may set a connection state. Loading a saved URL tells
+            // you a string was saved, not that anything is reachable — treating
+            // those as the same fact is what turned the dot green on a typed URL.
+            // Only once answered: autosave on fields never loaded would blank them.
+            setConfigLoaded(true);
+          },
+        );
       } catch (e) {
         console.error('Failed to load cloud config:', e);
-      } finally {
         setConfigLoaded(true);
       }
     };
     loadConfig().then(() => fetchModels());
   }, [fetchModels]);
 
-  // Load mic readiness mode and idle duration from app-config on mount
+  // Load mic readiness and sound settings from app-config on mount
   useEffect(() => {
-    const ipc = (window as any).electron?.ipcRenderer;
-    if (!ipc) return;
-    ipc.invoke('app-config:get').then((cfg: any) => {
+    const bridge = (window as any).electron?.ipcRenderer;
+    if (!bridge) return;
+    boundedIpc(bridge).invoke('app-config:get').then((cfg: any) => {
       if (cfg?.micReadinessMode) setMicReadinessMode(cfg.micReadinessMode as MicReadinessMode);
       if (typeof cfg?.micIdleReleaseMs === 'number') setMicIdleReleaseMs(cfg.micIdleReleaseMs);
+      if (typeof cfg?.soundVolume === 'number') setSoundVolume(cfg.soundVolume);
+      if (typeof cfg?.soundMuted === 'boolean') setSoundMuted(cfg.soundMuted);
     }).catch(() => {});
   }, []);
 
@@ -369,8 +401,8 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
     if (!ipc) return;
 
     const timer = setTimeout(() => {
-      ipc.invoke('cloud:configure', { endpointUrl, apiKey })
-        .catch((err: Error) => console.warn('Failed to save cloud config:', err));
+      saveEndpoint((channel, ...args) => ipc.invoke(channel, ...args), { endpointUrl, apiKey })
+        .then(setEndpointSaveError);
     }, SAVE_DEBOUNCE_MS);
 
     return () => clearTimeout(timer);
@@ -386,16 +418,11 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
 
       // Save first — testing a URL the adapter has not been given tests the
       // previous one. The debounced autosave may not have fired yet.
-      await ipc.invoke('cloud:configure', { endpointUrl, apiKey });
-      const result = await ipc.invoke('cloud:test-connection');
-
-      setEndpointProbe({
-        ok: !!result?.success,
-        status: result?.status ?? null,
-        error: result?.error ?? null,
-        modelCount: result?.modelCount ?? null,
-      });
-      if (result?.success) await fetchModels();
+      const probe = await saveAndTestEndpoint(
+        (channel, ...args) => ipc.invoke(channel, ...args), { endpointUrl, apiKey },
+      );
+      setEndpointProbe(probe);
+      if (probe.ok) await fetchModels();
     } catch (error) {
       setEndpointProbe({ ok: false, error: error instanceof Error ? error.message : 'Test failed' });
     } finally {
@@ -405,7 +432,7 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
 
   // Editing the endpoint or key invalidates what the last test proved. Leaving
   // a stale green dot above a changed URL is the same lie in slower motion.
-  useEffect(() => { setEndpointProbe(null); }, [endpointUrl, apiKey]);
+  useEffect(() => { setEndpointProbe(null); setEndpointSaveError(null); }, [endpointUrl, apiKey]);
 
   const endpointStatus = endpointStatusLabel({
     url: endpointUrl,
@@ -413,22 +440,29 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
     probe: endpointProbe,
   });
 
-  const handleMicReadinessMode = useCallback(async (mode: MicReadinessMode) => {
-    setMicReadinessMode(mode);
+  const saveSetting = useCallback(async (updates: Record<string, unknown>) => {
     const ipc = ipcRef.current;
     if (!ipc) return;
-    ipc.invoke('app-config:set', { micReadinessMode: mode }).catch((err: Error) =>
-      console.warn('Failed to save micReadinessMode:', err)
-    );
+    const refused = await saveAppSetting(ipc.invoke, updates);
+    if (refused) console.warn(`Failed to save ${Object.keys(updates).join(', ')}: ${refused}`);
+    setSettingSaveError(refused);
+  }, []);
+
+  const handleMicReadinessMode = useCallback((mode: MicReadinessMode) => {
+    setMicReadinessMode(mode);
+    void saveSetting({ micReadinessMode: mode });
   }, []);
 
   const handleMicIdleReleaseMs = useCallback((ms: number) => {
     setMicIdleReleaseMs(ms);
-    const ipc = ipcRef.current;
-    if (!ipc) return;
-    ipc.invoke('app-config:set', { micIdleReleaseMs: ms }).catch((err: Error) =>
-      console.warn('Failed to save micIdleReleaseMs:', err)
-    );
+    void saveSetting({ micIdleReleaseMs: ms });
+  }, []);
+
+  /** `volume` null means mute, which keeps the level: the unmuted cues use it. */
+  const handleSound = useCallback((volume: number | null) => {
+    setSoundMuted(volume === null);
+    if (volume !== null) setSoundVolume(volume);
+    void saveSetting(volume === null ? { soundMuted: true } : { soundVolume: volume, soundMuted: false });
   }, []);
 
   const handleSelectModel = useCallback(async (model: ModelOption) => {
@@ -551,7 +585,9 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
       }
     } catch (e) {
       console.error('Model switch error:', e);
-      showSwitchError(model.id, e instanceof Error ? e.message : 'Switch failed');
+      const reason = e instanceof DeadlineError ? NO_REPLY_MESSAGE
+        : e instanceof Error ? e.message : 'Switch failed';
+      showSwitchError(model.id, reason);
     }
   }, [selectedModelId, fetchModels, showSwitchError]);
 
@@ -571,6 +607,9 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
               placeholder="http://192.168.1.10:20300/v1/audio/transcriptions"
               className="w-full px-2 py-1 text-[10px] bg-background border border-border rounded font-mono"
             />
+            {endpointSaveError && (
+              <p className="text-[9px] text-red-500 mt-0.5">Not saved. {endpointSaveError}</p>
+            )}
           </div>
         )}
 
@@ -670,8 +709,45 @@ export default function SettingsPanel({ engineState = null }: { engineState?: En
             </div>
           )}
           {localAllModels.map(model => (
-            <ModelCard key={model.id} model={model} onSelect={handleSelectModel} downloadPct={downloadPctFor(model.id)} />
+            <ModelCard
+              key={model.id}
+              model={model.id === failedModelId && model.state !== 'downloading'
+                ? { ...model, state: 'error' as ModelState, error: 'Failed: click to retry' }
+                : model}
+              onSelect={handleSelectModel}
+              downloadPct={downloadPctFor(model.id)}
+            />
           ))}
+        </div>
+
+        {settingSaveError && (
+          <p className="text-[9px] text-red-500">Not saved. {settingSaveError}</p>
+        )}
+
+        {/* Sounds */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[9px] font-medium text-muted-foreground shrink-0">Sound volume</span>
+          {[null, ...SOUND_VOLUMES].map((volume) => {
+            const selected = volume === null ? soundMuted : !soundMuted && soundVolume === volume;
+            return (
+              <button
+                key={volume ?? 'mute'}
+                aria-pressed={selected}
+                onClick={() => handleSound(volume)}
+                className={`px-1.5 py-0.5 rounded text-[9px] transition-colors ${
+                  selected ? 'bg-primary/10 text-foreground' : 'hover:bg-muted/50 text-muted-foreground'
+                }`}
+              >
+                {selected && (
+                  <span className="inline-block w-1 h-1 rounded-full bg-green-400 mr-0.5 align-middle" />
+                )}
+                {volume === null ? 'Mute done & countdown' : `${volume}%`}
+              </button>
+            );
+          })}
+          <p className="w-full text-[8px] text-muted-foreground">
+            Volume applies to every sound. Mute silences only the done sound and the countdown warning (the popup still counts down). The start chirp and problem sounds still play at your last volume.
+          </p>
         </div>
 
         {/* Microphone readiness */}

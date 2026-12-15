@@ -66,9 +66,13 @@ describe('statusLabel', () => {
   });
 
   test('an unknown status is reported as unknown rather than assumed good', () => {
-    const s = statusLabel(rec({ status: 'unknown' }));
+    const s = statusLabel(rec({ engine: 'webgpu', modelId: 'webgpu-parakeet-0.6b', status: 'unknown' }));
 
     assert.notStrictEqual(s.tone, 'ok');
+  });
+
+  test('a CPU record, which never reports a status, does not read "Starting up" for good', () => {
+    assert.strictEqual(statusLabel(rec({ engine: 'local', status: 'unknown' })).label, 'Ready');
   });
 });
 

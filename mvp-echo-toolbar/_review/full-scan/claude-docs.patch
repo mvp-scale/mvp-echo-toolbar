@@ -1,0 +1,277 @@
+diff --git a/.claude/rules/electron.md b/.claude/rules/electron.md
+index c5fd95c..f7af898 100644
+--- a/.claude/rules/electron.md
++++ b/.claude/rules/electron.md
+@@ -1,16 +1,16 @@
+ # Electron Main Process Rules
+ 
+-**Applies to**: `app/main/`
++**Applies to**: `mvp-echo-toolbar/app/main/`, `app/preload/` (paths below are relative to `mvp-echo-toolbar/`)
+ 
+ ## Patterns
+ 
+ - Use CommonJS (`require`) in main process files
+-- Entry point is `main-simple.js` for production
+-- `main.ts` is for development/TypeScript reference
++- Entry point is `app/main/main-simple.js` (`package.json` `main`), in development and packaged
++- Packaged windows load `dist/renderer/*.html`; the Vite dev server (port 5175) is used only when unpackaged with `NODE_ENV=development`
+ 
+ ## IPC Guidelines
+ 
+-- All IPC handlers in `main-simple.js`
++- Handlers live in `main-simple.js` and, for engine/audio channels, `app/stt/engine-manager.js`; `test/ipc-contract.test.js` checks both
+ - Use `ipcMain.handle()` for async operations
+ - Always return structured responses: `{ success, data, error }`
+ 
+@@ -22,12 +22,13 @@
+ 
+ ## Engine Management
+ 
+-- `engine-manager.js` coordinates STT engines
++- `app/stt/engine-manager.js` coordinates STT engines
+ - Always implement fallback logic
+-- Save user preferences to `engine-config.json`
++- The model selection is persisted to `engine-state.json` in Electron `userData`
++- Write JSON state with `app/stt/atomic-json.js`; read config with `app/stt/config-store.js`
+ 
+ ## Process Lifecycle
+ 
+ - Handle `app.on('window-all-closed')` for cleanup
+-- Clean temp files before exit
+-- Gracefully shutdown Python subprocesses
++- Clean temp files
++- Register spawned processes with `app/main/child-registry.js` (`trackChild`) so they are killed on quit
+diff --git a/.claude/rules/python.md b/.claude/rules/python.md
+index d172c5a..86f1154 100644
+--- a/.claude/rules/python.md
++++ b/.claude/rules/python.md
+@@ -1,47 +1,6 @@
+-# Python/Whisper Rules
++# Python/Whisper Rules (legacy)
+ 
+-**Applies to**: `python/`, `standalone-whisper/`
++**Applies to**: root `python/`, `standalone-whisper/`
+ 
+-## whisper_service.py
+-
+-- Subprocess spawned by `whisper-engine.js`
+-- Reads audio file path from stdin
+-- Outputs JSON to stdout
+-- Must handle errors gracefully
+-
+-## Output Format
+-
+-```json
+-{
+-  "success": true,
+-  "text": "transcribed text",
+-  "language": "en",
+-  "duration": 3.5
+-}
+-```
+-
+-## Error Handling
+-
+-- Always return valid JSON even on error
+-- Include error message in response
+-- Exit with code 0 (errors in JSON, not exit code)
+-
+-## Model Loading
+-
+-- Use faster-whisper library
+-- Models auto-download from Hugging Face
+-- Support: tiny, base, small
+-- Use INT8 quantization by default
+-
+-## GPU Support
+-
+-- Check CUDA availability at startup
+-- Fallback to CPU if CUDA unavailable
+-- Log compute device to stderr
+-
+-## PyInstaller Build
+-
+-- `standalone-whisper/whisper-cli.py` is the entry point
+-- Bundle all dependencies
+-- Output: `whisper-standalone.exe`
+-- Test with `--version` flag after build
++These folders are legacy root-level code. The toolbar app (`mvp-echo-toolbar/`) does not use them,
++and `.dev-only` keeps them off `main`. For current STT work see `stt.md`.
+diff --git a/.claude/rules/react.md b/.claude/rules/react.md
+index 1d498db..71222b4 100644
+--- a/.claude/rules/react.md
++++ b/.claude/rules/react.md
+@@ -1,6 +1,6 @@
+ # React/Renderer Rules
+ 
+-**Applies to**: `app/renderer/`
++**Applies to**: `mvp-echo-toolbar/app/renderer/`
+ 
+ ## Component Patterns
+ 
+@@ -12,7 +12,7 @@
+ 
+ - Use Tailwind CSS classes
+ - MVP Scale design system colors:
+-  - Primary: `oklch(0.55 0.25 264)` (electric blue)
++  - Primary: electric blue, `--primary` in `app/styles/globals.css`
+   - Background: Dark theme default
+ - No inline styles unless dynamic
+ 
+@@ -24,18 +24,17 @@
+ 
+ ## IPC Communication
+ 
+-- Access via `window.electron` (from preload)
++- Access via `window.electron` / `window.electronAPI` (from preload)
+ - Use async/await for IPC calls
+ - Handle loading and error states
+ 
+ ## Audio Handling
+ 
+-- MediaRecorder API for capture
+-- WebM format for recording
+-- Send ArrayBuffer to main process via IPC
++- GPU engine: raw 16 kHz PCM via AudioWorklet, transcribed in the renderer worker (no codecs or filters)
++- CPU and remote engines: MediaRecorder (WebM), ArrayBuffer sent to main via IPC; main converts to WAV for the CPU engine
+ 
+ ## Accessibility
+ 
+-- Keyboard shortcuts: Ctrl+Alt+Z for record
++- Keyboard shortcut: Ctrl+Alt+Z for record (default)
+ - Visual feedback for all actions
+-- Status messages in StatusBar
++- Status messages in the popup (`StatusIndicator`)
+diff --git a/.claude/rules/stt.md b/.claude/rules/stt.md
+index 03556ae..8a07a69 100644
+--- a/.claude/rules/stt.md
++++ b/.claude/rules/stt.md
+@@ -1,29 +1,26 @@
+ # STT Engine Rules
+ 
+-**Applies to**: `app/stt/`
++**Applies to**: `mvp-echo-toolbar/app/stt/` and `app/renderer/app/webgpu/`
+ 
+ ## Engine Interface
+ 
+-All engines must implement:
++Adapters in `app/stt/adapters/` implement the contract documented in `app/stt/engine-port.js`:
++`transcribe`, `isAvailable`, `getHealth`, `switchModel`, `listModels`, `getConfig`, `configure`.
+ 
+-```javascript
+-async transcribe(audioPath) → { success, text, error }
+-async isAvailable() → boolean
+-async getHealth() → { gpu, model, status }
+-```
++## Engines
+ 
+-## Engine Manager
++| Engine | Adapter | Runs in |
++|---|---|---|
++| `webgpu` (Parakeet TDT 0.6b, parakeet.js) | `webgpu-bridge-adapter.js` | renderer worker; the adapter is the IPC bridge |
++| `local` (sherpa-onnx, Parakeet 110m, bundled) | `local-sidecar-adapter.js` | sidecar process |
++| `remote` (OpenAI-compatible server, user-configured) | `remote-adapter.js` | HTTP |
+ 
+-- `engine-manager.js` is the coordinator
+-- Selects engine based on availability and preference
+-- Implements automatic fallback
++## Selection
+ 
+-## Engine Priority
+-
+-1. User preference (from `engine-config.json`)
+-2. Native engine (whisper-standalone.exe)
+-3. Python engine (whisper_service.py)
+-4. Error state
++- `engine-manager.js` is the coordinator; the selection record is `engine-state.json` (`engine-state.js`)
++- Default and fallback model is the bundled CPU model (`local-fast`)
++- A restart never changes the selected engine
++- Routing is decided once, at record start (`app/renderer/app/capture-plan.ts`)
+ 
+ ## Temp File Handling
+ 
+@@ -32,21 +29,15 @@ async getHealth() → { gpu, model, status }
+ - **Always delete after transcription**
+ - Handle cleanup on errors too
+ 
+-## Health Reporting
+-
+-- Detect GPU via `wmic` on Windows
+-- Report: GPU name, CUDA availability, model loaded
+-- Update StatusBar with health info
+-
+ ## Error Handling
+ 
+ - Never throw unhandled exceptions
+-- Return structured error responses
++- Return structured error responses to the renderer
+ - Log errors for debugging
+ - Show user-friendly messages in UI
++- Bound every wait (`app/stt/deadlines.js`, `app/renderer/app/deadlines.ts`)
+ 
+ ## Performance
+ 
+ - Keep models loaded between transcriptions
+ - Avoid reloading model on each request
+-- Use INT8 quantization for speed
+diff --git a/CLAUDE.md b/CLAUDE.md
+index a8d4a20..8401caf 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -56,7 +56,7 @@ See `.aoa/USAGE.md` for details.
+ 
+ ## Project Purpose
+ 
+-MVP-Echo is a Windows 11 desktop voice-to-text toolbar using local Whisper models. Privacy-first transcription with no cloud dependencies.
++MVP-Echo is a Windows 11 desktop voice-to-text toolbar. The shipping app is `mvp-echo-toolbar/`. It transcribes on-device with Parakeet models (GPU or CPU); a user-configured remote server is optional, and audio is sent to it only when that engine is selected.
+ 
+ ## Core Goals
+ 
+@@ -67,10 +67,10 @@ MVP-Echo is a Windows 11 desktop voice-to-text toolbar using local Whisper model
+ 
+ ## Tech Stack
+ 
+-- **Desktop**: Electron 28 + React 18 + TypeScript + Vite
+-- **STT Engine**: Faster-Whisper (Python) with dual-engine architecture
++- **Desktop**: Electron 43 + React 18 + TypeScript + Vite
++- **STT Engines** (adapters in `app/stt/adapters/`): WebGPU Parakeet TDT 0.6b (parakeet.js / onnxruntime-web; model downloaded on first use, ONNX Runtime wasm currently fetched from a CDN), CPU sherpa-onnx Parakeet 110m (bundled), remote OpenAI-compatible server
+ - **Styling**: Tailwind CSS with MVP Scale design system
+-- **Packaging**: electron-builder (NSIS installer + portable exe)
++- **Packaging**: electron-builder (portable exe)
+ 
+ ## Essential Commands
+ 
+@@ -115,7 +115,8 @@ Windows exe as a workflow **artifact** — CI-built from committed code, never a
+ 
+ **STEP 4 — publish the public Release:**
+ ```bash
+-gh run download <build-run-id> -n MVP-Echo-Toolbar-Windows-Portable --dir /tmp/rel
++SHA=$(gh run view <build-run-id> --json headSha -q .headSha)   # artifact name ends in -<commit sha>
++gh run download <build-run-id> -n "MVP-Echo-Toolbar-Windows-Portable-$SHA" --dir /tmp/rel
+ gh release create v{version} "/tmp/rel/MVP-Echo Toolbar {version}.exe" \
+   --title "MVP-Echo Toolbar {version}" --notes "..."
+ ```
+@@ -139,15 +140,16 @@ byte-reproducible: commit a lockfile + switch the build workflow to `npm ci` (de
+ ## Architecture Map
+ 
+ ```
+-app/
+-  main/       → Electron main process
+-  renderer/   → React UI (Vite)
+-  stt/        → Speech-to-text engines
+-  audio/      → Audio capture utilities
+-python/       → Whisper service (subprocess)
+-standalone-whisper/  → PyInstaller build
++mvp-echo-toolbar/
++  app/main/      → Electron main process (entry: main-simple.js)
++  app/preload/   → IPC bridge
++  app/renderer/  → React UI (Vite); app/audio/ capture and cues, app/webgpu/ GPU inference worker
++  app/stt/       → Engine manager and adapters (CommonJS, main process)
++  test/, testkit/ → Tests (`npm run gate`)
+ ```
+ 
++Root-level `app/`, `python/` and `standalone-whisper/` are legacy and not part of the toolbar.
++
+ ## Reference Documentation
+ 
+ For detailed information, see `.claude/docs/`:

@@ -38,7 +38,9 @@ export interface EngineStateRecord {
   rev: number;
   engine: 'webgpu' | 'local' | 'remote';
   modelId: string;
-  status: 'ready' | 'loading' | 'downloading' | 'unusable' | 'unknown';
+  status: 'ready' | 'loading' | 'downloading' | 'unusable' | 'unknown' | 'failed';
+  /** Non-null only while status is 'failed'. */
+  failure?: { kind: 'transport' | 'capability' | 'unknown'; phase?: string | null } | null;
   reason: string | null;
   gpu: 'usable' | 'unusable' | 'indeterminate';
   endpoint?: { url: string | null; verifiedAt: number | null };
@@ -103,6 +105,9 @@ export function planCapture(
     let reason: string;
     if (unusable) {
       reason = 'GPU unavailable — select the CPU engine in Settings to record';
+    } else if (state.status === 'failed') {
+      const what = state.failure?.kind === 'transport' ? 'Could not get the GPU model' : 'GPU model failed to load';
+      reason = `${what}. Press again in a few seconds to retry, or choose CPU in Settings.`;
     } else if (state.status === 'downloading') {
       reason = Number.isFinite(pct)
         ? `Downloading GPU model — ${pct}%. Press again when it is ready, or switch to CPU in Settings.`
@@ -118,7 +123,7 @@ export function planCapture(
       selectedModelId,
       blocked: true,
       reason,
-      blockedKind: (unusable ? 'error' : 'wait') as 'error' | 'wait',
+      blockedKind: (unusable || state.status === 'failed' ? 'error' : 'wait') as 'error' | 'wait',
     });
   }
 

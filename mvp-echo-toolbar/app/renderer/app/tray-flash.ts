@@ -21,7 +21,9 @@
 export type TrayState = string;
 
 export interface TrayFlasherOptions {
-  setState: (state: TrayState) => void;
+  setState: (state: TrayState, detail?: string, isBaseline?: boolean) => void;
+  /** What to go back to, read when the revert FIRES, not when it is scheduled. */
+  baseline?: () => { tray: TrayState; detail?: string };
   /** Monotonic counter identifying the current unit of work. */
   generation?: () => number;
   // Deliberately loose: the handle type differs between Node, the DOM and the
@@ -31,13 +33,16 @@ export interface TrayFlasherOptions {
 }
 
 export interface TrayFlasher {
-  (state: TrayState, opts?: { revertTo?: TrayState; afterMs?: number }): void;
+  (state: TrayState, opts?: { revertTo?: TrayState; afterMs?: number; detail?: string }): void;
   cancel: () => void;
+  /** Is a flash on screen, with its revert still to come? */
+  pending: () => boolean;
 }
 
 export function createTrayFlasher(options: TrayFlasherOptions): TrayFlasher {
   const {
     setState,
+    baseline,
     generation = () => 0,
     setTimeout: schedule = globalThis.setTimeout,
     clearTimeout: unschedule = globalThis.clearTimeout,
@@ -52,9 +57,9 @@ export function createTrayFlasher(options: TrayFlasherOptions): TrayFlasher {
     }
   };
 
-  const flash: TrayFlasher = (state, { revertTo = 'ready', afterMs = 3000 } = {}) => {
+  const flash = ((state, { revertTo, afterMs = 3000, detail } = {}) => {
     cancel();
-    setState(state);
+    setState(state, detail, false);
 
     const scheduledAt = generation();
     pending = schedule(() => {
@@ -62,10 +67,16 @@ export function createTrayFlasher(options: TrayFlasherOptions): TrayFlasher {
       // The work that scheduled this revert has been superseded; whatever is on
       // the tray now belongs to something newer.
       if (generation() !== scheduledAt) return;
-      setState(revertTo);
+      if (revertTo === undefined && baseline) {
+        const to = baseline();
+        setState(to.tray, to.detail, true);
+      } else {
+        setState(revertTo ?? 'ready', undefined, false);
+      }
     }, afterMs);
-  };
+  }) as TrayFlasher;
 
   flash.cancel = cancel;
+  flash.pending = () => pending !== null;
   return flash;
 }

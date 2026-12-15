@@ -1,43 +1,42 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { planCapture, type CapturePlan, type EngineStateRecord } from './capture-plan';
+import {
+  trimSilence, collectRecording, runRecordingJob, createKeptRecording, createDeferredDispose,
+  canRetry, shouldSalvage, emptyReason, type RecordingJob,
+} from './recording-job';
 import { createTrayFlasher } from './tray-flash';
 import { createBoundedInit } from './init-gate';
-import { initOnEngineState, initOnHotkey, resolveStoreUrls } from './init-wiring';
 import {
-  withDeadline, createActivitySignal, isTransportFailure,
+  initOnEngineState, initOnHotkey, resolveStoreUrls, releaseIfUnwanted, handleModelLost,
+} from './init-wiring';
+import {
+  baselineSignal, refusalSignal, retryRefusal, micErrorSignal, EVENT_SIGNALS, type Signal,
+} from './state-signal';
+import { describeFailure, errorForLog, type Failure } from './webgpu/failure-kind';
+import { createFp16Verdict } from './webgpu/fp16-verdict';
+import {
+  withDeadline, createActivitySignal,
   INIT_MAX_STRIKES, APP_VERSION_DEADLINE_MS, MODEL_ENSURE_SILENCE_MS,
+  START_WATCHDOG_MS, CAPTURE_STOP_DEADLINE_MS, CONFIG_READ_AT_STOP_DEADLINE_MS, DeadlineError,
 } from './deadlines';
+import { ipcDeadlineMs, settleOrLate, CLIPBOARD_DEADLINE_MS } from './ipc-deadlines';
 import { probeBackend, type BackendChoice } from './webgpu/backend-probe';
 import { logTiming } from './timing';
-import { AudioCapture } from './audio/AudioCapture';
+import { AudioCapture, captureRecoveryOptedIn } from './audio/AudioCapture';
+import { switchOn } from './switches';
 import { playCompletionSound } from './audio/completion-sound';
 import { playWarningSound } from './audio/warning-sound';
+import { optionalCuesOff } from './audio/sound-volume';
 import { playStartSound } from './audio/start-sound';
+import { playRefusedSound, playNothingHeardSound } from './audio/notice-sounds';
+import { createCuePlayer } from './audio/cue-player';
 import { InferenceOrchestrator, AlreadyLoadingError } from './webgpu/inference-orchestrator';
-import { setDiagEnabled, isDiagEnabled, sendDiag, saveDiagAudio, ilog, decodeWav } from './diag';
-
-// ── Silence trimming (Parakeet is VAD-sensitive) ──
-// threshold kept BELOW the silent-capture gate (0.005) so a quiet-but-real
-// recording is never fully trimmed to nothing; generous pad preserves onsets.
-function trimSilence(audio: Float32Array, threshold = 0.004): Float32Array {
-  let start = 0, end = audio.length - 1;
-  while (start < end && Math.abs(audio[start]) < threshold) start++;
-  while (end > start && Math.abs(audio[end]) < threshold) end--;
-  const pad = 3200; // 200ms at 16kHz
-  const trimmed = audio.slice(Math.max(0, start - pad), Math.min(audio.length, end + pad + 1));
-  // Never hand the model a near-empty buffer (a too-aggressive trim yields empty
-  // transcriptions): if trimming nuked almost everything, use the original audio.
-  if (trimmed.length < 4800 && audio.length >= 4800) return audio; // <0.3s → original
-  return trimmed;
-}
+import { setDiagEnabled, isDiagEnabled, sendDiag, saveDiagAudio, ilog, decodeWav, shortHash } from './diag';
 
 // ── Countdown timing constants ──
 const MAX_RECORDING_S = 600;    // Server limit (10 min)
 const COUNTDOWN_START_S = 540;  // Show countdown at 9 min (1 min warning)
 const AUTO_STOP_S = 590;        // Auto-stop at 9:50 (10s buffer)
-
-/** Set only when a machine that ADVERTISED shader-f16 then failed to compile it. */
-const FP16_FAILED_KEY = 'mvp-echo:fp16-unusable';
 
 /**
  * CaptureApp - Hidden window component for audio capture
@@ -49,16 +48,9 @@ export default function CaptureApp() {
   const isRecordingRef = useRef(false);
   const isProcessingRef = useRef(false);
   const isStartingRef = useRef(false); // guards the async start window (re-entrancy)
+  const startGenRef = useRef(0);       // which start may still change this window's state
   const engineStateRef = useRef<EngineStateRecord | null>(null);
-  /**
-   * What the tray should show when nothing transient is happening.
-   *
-   * tray-flash defaults revertTo:'ready', so any 3s flash during a 90s download
-   * ended with the tray asserting Ready while the hotkey was still refusing to
-   * record. Derived from the record, so it is true by construction.
-   */
-  const trayBaselineRef = useRef<'ready' | 'downloading'>('ready');
-  /** Last state+detail actually sent to the tray, so identical paints are dropped. */
+  /** Last state+detail sent to the tray, so an identical paint is dropped. */
   const trayPaintedRef = useRef<string>('');
   /** Routing frozen at record start; used verbatim at stop. */
   const capturePlanRef = useRef<CapturePlan | null>(null);
@@ -73,21 +65,56 @@ export default function CaptureApp() {
   const hotkeyAtRef = useRef(0);         // t_first_frame start mark
   const recCountRef = useRef(0);         // recording counter for diagnostics line numbering
 
+  /** The one way to the tray: nothing is pushed unless it would look different. */
+  const pushTrayRef = useRef((tray: string, detail?: string, isBaseline = false) => {
+    const painted = `${tray}|${detail ?? ''}|${isBaseline}`;
+    if (painted === trayPaintedRef.current) return;
+    trayPaintedRef.current = painted;
+    (window as any).electronAPI?.updateTrayState(tray, detail, isBaseline);
+  });
+
   /**
    * Tray changes with a guarded revert. Six unguarded copies of
    * setTimeout(() => updateTrayState("ready"), 3000) used to race each other,
    * so a revert from one recording cleared a newer recording's state. Keyed on
    * the same generation counter that already guards transcription results.
+   *
+   * It reverts to what the record says AT THAT MOMENT: loading, downloading and
+   * failed are not 'ready'.
    */
   const trayFlashRef = useRef(createTrayFlasher({
-    setState: (s: string) => (window as any).electronAPI?.updateTrayState(
-      s,
-      // The percentage rides along ONLY on the state it describes, so it can
-      // never be left decorating 'ready'.
-      s === 'downloading' ? `${engineStateRef.current?.progress?.pct ?? 0}%` : undefined,
-    ),
+    setState: (tray, detail, isBaseline) => pushTrayRef.current(tray, detail, isBaseline),
+    baseline: () => baselineSignal(engineStateRef.current, initGate.pressCanRetry()),
     generation: () => requestGenRef.current,
   }));
+
+  /** Back to normal, whatever normal currently is. */
+  const paintBaselineRef = useRef(() => {
+    trayFlashRef.current.cancel();
+    const base = baselineSignal(engineStateRef.current, initGate.pressCanRetry());
+    pushTrayRef.current(base.tray, base.detail, true);
+  });
+
+  const [playCue] = useState(() => createCuePlayer({
+    live: { ms: 300, play: playStartSound },
+    done: { ms: 500, play: playCompletionSound },
+    countdown: { ms: 1200, play: () => playWarningSound(true) },
+    warn: { ms: 1200, play: () => playWarningSound() },
+    refused: { ms: 150, play: playRefusedSound },
+    nothing: { ms: 360, play: playNothingHeardSound },
+  }));
+
+  /** Show and sound one entry of the state-signal mapping. */
+  const signalRef = useRef((s: Signal) => {
+    playCue(s.cue);
+    if (s.flashMs) {
+      trayFlashRef.current(s.tray, { detail: s.detail, afterMs: s.flashMs });
+      return;
+    }
+    // A pending revert must not paint over what replaces the flash.
+    trayFlashRef.current.cancel();
+    pushTrayRef.current(s.tray, s.detail);
+  });
 
   /**
    * Tell main what the orchestrator's readiness ACTUALLY is, right now.
@@ -119,6 +146,14 @@ export default function CaptureApp() {
     ipc?.invoke('webgpu:download-progress', { modelId, ...progress });
   }, []);
 
+  /** Tell main a load failed, and why. Main owns what the record then says. */
+  const reportFailed = useCallback((modelId: string | undefined, failure: Failure) => {
+    const ipc = (window as any).electron?.ipcRenderer;
+    ipc?.invoke('webgpu:model-failed', { modelId, ...failure })?.catch?.(() => {});
+  }, []);
+
+  const [fp16Verdict] = useState(() => createFp16Verdict());
+
   /**
    * One real init attempt. It is only ever run through initGate below, which
    * single-flights it and holds the retry bound. Every await in here must
@@ -128,6 +163,10 @@ export default function CaptureApp() {
     const api = (window as any).electronAPI;
     // Declared out here so the catch can record which variant failed.
     let encoderQuant: 'fp32' | 'fp16' = 'fp32';
+    // What this attempt is ABOUT; the selection may move while it runs.
+    const modelId = engineStateRef.current?.modelId;
+    // A retry is under way, so the record must stop saying 'failed'.
+    if (engineStateRef.current?.status === 'failed') reportReadiness();
     try {
       // Which encoder this machine downloads is a CAPABILITY question, answered
       // here, on this machine, every launch — never a build-time constant.
@@ -140,10 +179,13 @@ export default function CaptureApp() {
       // WebGPU without shader-f16, and Electron 28 reported false on hardware
       // where Chrome reported true.
       const probed: BackendChoice = await probeBackend((navigator as any).gpu, {
-        fp16Broken: localStorage.getItem(FP16_FAILED_KEY) === '1',
+        fp16Broken: fp16Verdict.isBroken(),
       });
       const backend = probed.backend;
       encoderQuant = probed.encoderQuant;
+      // Main prefetches only what this probe says the machine can run.
+      (window as any).electron?.ipcRenderer
+        ?.invoke('webgpu:backend', { backend, encoderQuant })?.catch?.(() => {});
       let appVersion: string | undefined;
       try {
         appVersion = await withDeadline<string | undefined>(api?.getAppVersion?.(), APP_VERSION_DEADLINE_MS, 'getAppVersion');
@@ -179,12 +221,19 @@ export default function CaptureApp() {
 
       console.log(`CaptureApp: Initializing parakeet.js orchestrator (${backend}, encoder=${encoderQuant}, source=${urls ? 'disk' : 'hub'}, v=${appVersion ?? 'unknown'})...`);
       await orchestratorRef.current.initialize(backend, appVersion, encoderQuant, urls, reportDownloadProgress);
-      // fp16 proved itself on this machine — clear any old failure marker so a
-      // one-off failure (a driver since updated) is not remembered forever.
-      if (encoderQuant === 'fp16') localStorage.removeItem(FP16_FAILED_KEY);
+      // fp16 proved itself on this machine.
+      fp16Verdict.noteSuccess(encoderQuant);
       console.log('CaptureApp: WebGPU orchestrator ready');
 
       reportReadiness();
+      // This variant now provably loads, so main may delete the others. Only
+      // for a load from its store: a hub load replaces nothing on disk.
+      if (backend === 'webgpu-hybrid') {
+        (window as any).electron?.ipcRenderer
+          ?.invoke('webgpu:model-loaded', { variant: encoderQuant, source: urls ? 'disk' : 'hub' })
+          ?.catch?.(() => {});
+      }
+      releaseIfUnwanted(engineStateRef.current, () => deferredDispose.request());
     } catch (e) {
       // A duplicate/concurrent init request is not a model-load failure —
       // the gate does not count it as a strike.
@@ -192,33 +241,18 @@ export default function CaptureApp() {
         console.log('CaptureApp: orchestrator init already in flight — ignoring duplicate request');
         throw e;
       }
-      console.warn('CaptureApp: WebGPU orchestrator init failed:', e);
-      // A capability check said fp16 was supported and the session still would
-      // not compile. Record it so the next attempt uses fp32 instead of
-      // repeating a failure this machine has already demonstrated. The check is
-      // reliable enough that this should be rare; remembering costs one flag and
-      // is the difference between recovering and looping.
-      // ONLY a genuine compile/session failure condemns fp16. A fetch or
-      // network error says nothing about whether this GPU can run fp16, and
-      // treating it as a verdict cost a real user their 1.2GB encoder: a
-      // blocked model:// fetch marked fp16 unusable, which changed the cache
-      // key, pruned encoder-model.fp16.onnx, and moved the machine to a 2.4GB
-      // fp32 download that then failed in exactly the same way.
-      const msg = e instanceof Error ? e.message : String(e);
-      const isTransport = isTransportFailure(e);
-      if (encoderQuant === 'fp16' && !isTransport) {
-        localStorage.setItem(FP16_FAILED_KEY, '1');
-        console.warn('CaptureApp: marking fp16 unusable on this machine — next attempt will use fp32');
-      } else if (encoderQuant === 'fp16') {
-        console.warn(`CaptureApp: fp16 kept — that failure was transport, not capability (${msg})`);
+      console.warn('CaptureApp: WebGPU orchestrator init failed:', errorForLog(e));
+      const failure = describeFailure(e);
+      console.warn(`CaptureApp: load failure kind=${failure.kind} phase=${failure.phase}`);
+      // Only capability evidence, twice in a row, can condemn fp16. Nothing on
+      // this path deletes or downloads anything.
+      if (fp16Verdict.noteFailure(encoderQuant, failure.kind)) {
+        console.warn('CaptureApp: marking fp16 unusable for this session — next attempt will use fp32');
       }
-      // RETRACT the readiness claim. Without this the record kept `status:
-      // 'ready'` from a PREVIOUS successful load after the worker had been torn
-      // down, so Settings showed a green "loaded" GPU card and the popup said
-      // Ready while nothing was resident on the GPU at all. Readiness was
-      // reported in exactly one direction — true on success, never false on
-      // failure — so it could only ever become more optimistic.
-      reportReadiness();
+      // RETRACT the readiness claim, on every path: a claim that can only be
+      // raised is not a status. A cancelled load is not a failed one.
+      if (failure.kind === 'cancelled') reportReadiness();
+      else reportFailed(modelId, failure);
       throw e; // the gate counts the strike and schedules any retry
     }
   }, []);
@@ -239,6 +273,24 @@ export default function CaptureApp() {
     ),
   }));
   const initWebGpuOrchestrator = initGate.init;
+
+  /** The one failed recording held in memory for "Retry last recording". */
+  const [keptRecording] = useState(() => createKeptRecording({
+    onChange: (available) => {
+      Promise.resolve((window as any).electronAPI?.setRetryAvailable?.(available)).catch(() => {});
+    },
+  }));
+
+  /** webgpu:dispose-orchestrator, held back until no recording is in flight. */
+  const [deferredDispose] = useState(() => createDeferredDispose({
+    isBusy: () => isRecordingRef.current || isStartingRef.current || isProcessingRef.current,
+    isLoading: () => orchestratorRef.current.isLoading(),
+    stillWantsGpu: () => engineStateRef.current?.engine === 'webgpu',
+    dispose: () => {
+      orchestratorRef.current.dispose();
+      reportReadiness();
+    },
+  }));
 
   // Load saved config on mount.
   // If a WebGPU model was previously selected, auto-init the orchestrator —
@@ -261,25 +313,16 @@ export default function CaptureApp() {
         downloadActivityRef.current.ping();
       }
       downloadedBytesRef.current = loadedBytes;
-      // The tray follows the record for the DOWNLOAD state only. Recording and
-      // processing stay owned by the renderer's own lifecycle — main must not
-      // become a second writer, or a progress tick lands on top of 'recording'.
-      const baseline = state.status === 'downloading' ? 'downloading' : 'ready';
-      const changed = baseline !== trayBaselineRef.current;
-      trayBaselineRef.current = baseline;
-      if (!isRecordingRef.current && !isProcessingRef.current && !isStartingRef.current) {
-        // Push ONLY when what a user can SEE is different. Sending on every
-        // broadcast is what made the tray blink: the record changes far more
-        // often than its visible rendering does.
-        const detail = baseline === 'downloading' ? `${state.progress?.pct ?? 0}%` : undefined;
-        const painted = `${baseline}|${detail ?? ''}`;
-        if (painted !== trayPaintedRef.current) {
-          trayPaintedRef.current = painted;
-          if (changed) trayFlashRef.current.cancel();
-          (window as any).electronAPI?.updateTrayState(baseline, detail);
-        }
+      // Recording and processing stay owned by this window's own lifecycle, and
+      // a flash is left to finish: its revert reads the record when it fires.
+      // Main must not become a second writer, or a progress tick lands on top
+      // of 'recording'.
+      if (!isRecordingRef.current && !isProcessingRef.current && !isStartingRef.current
+          && !trayFlashRef.current.pending()) {
+        const base = baselineSignal(state, initGate.pressCanRetry());
+        pushTrayRef.current(base.tray, base.detail, true);
       }
-      initOnEngineState(initGate, state, orchestratorRef.current.isReady());
+      initOnEngineState(initGate, state, orchestratorRef.current.isReady(), reportReadiness);
     };
 
     // preload's on() returns nothing, so the handler is held for removeListener
@@ -289,32 +332,54 @@ export default function CaptureApp() {
 
     const loadConfig = async () => {
       try {
-        applyEngineState(await ipc.invoke('engine:get-state'));
+        await settleOrLate<EngineStateRecord | null>(
+          ipc.invoke('engine:get-state'), ipcDeadlineMs('engine:get-state'), 'engine:get-state',
+          (state) => {
+            // A late answer is older than anything broadcast since.
+            const seen = engineStateRef.current;
+            if (state && !(seen && state.rev < seen.rev)) applyEngineState(state);
+          },
+        );
         console.log(`CaptureApp: engine state, model=${engineStateRef.current?.modelId}`);
       } catch (e) {
         console.warn('CaptureApp: Failed to load engine state:', e);
       }
       try {
-        const config = await ipc.invoke('cloud:get-config');
-        if (config?.language) selectedLanguageRef.current = config.language;
+        await settleOrLate<any>(
+          ipc.invoke('cloud:get-config'), ipcDeadlineMs('cloud:get-config'), 'cloud:get-config',
+          (config) => { if (config?.language) selectedLanguageRef.current = config.language; },
+        );
       } catch (e) {
         console.warn('CaptureApp: Failed to load config:', e);
       }
 
       // Apply mic readiness mode and idle duration from app-config (separate from cloud config).
       try {
-        const appConfig = await ipc.invoke('app-config:get');
-        if (appConfig?.micReadinessMode) {
-          audioCapture.current.setMicReleaseMode(appConfig.micReadinessMode);
-          console.log(`CaptureApp: micReadinessMode=${appConfig.micReadinessMode}`);
-        }
-        if (typeof appConfig?.micIdleReleaseMs === 'number') {
-          audioCapture.current.setIdleReleaseMs(appConfig.micIdleReleaseMs);
-          console.log(`CaptureApp: micIdleReleaseMs=${appConfig.micIdleReleaseMs}`);
-        }
+        await settleOrLate<any>(
+          ipc.invoke('app-config:get'), ipcDeadlineMs('app-config:get'), 'app-config:get',
+          (appConfig) => {
+            if (appConfig?.micReadinessMode) {
+              audioCapture.current.setMicReleaseMode(appConfig.micReadinessMode);
+              console.log(`CaptureApp: micReadinessMode=${appConfig.micReadinessMode}`);
+            }
+            if (typeof appConfig?.micIdleReleaseMs === 'number') {
+              audioCapture.current.setIdleReleaseMs(appConfig.micIdleReleaseMs);
+              console.log(`CaptureApp: micIdleReleaseMs=${appConfig.micIdleReleaseMs}`);
+            }
+          },
+        );
       } catch (e) {
         console.warn('CaptureApp: Failed to load app-config:', e);
       }
+    };
+
+    // A loaded model that stops working must not leave the record saying ready.
+    orchestratorRef.current.onLost = (reason: string) => {
+      console.warn(`CaptureApp: GPU model lost (${reason})`);
+      handleModelLost(initGate, {
+        reportReadiness,
+        reportFailed: (failure) => reportFailed(engineStateRef.current?.modelId, failure),
+      }, engineStateRef.current);
     };
 
     loadConfig();
@@ -322,6 +387,7 @@ export default function CaptureApp() {
     return () => {
       ipc.removeListener?.('engine:state', onEngineState);
       initGate.cancelRetry();
+      orchestratorRef.current.onLost = undefined;
       orchestratorRef.current.dispose();
     };
   }, [initWebGpuOrchestrator]);
@@ -362,9 +428,16 @@ export default function CaptureApp() {
           }
           const t0 = Date.now();
           const result = await orchestratorRef.current.transcribe(trimSilence(pcm), sampleRate);
-          console.log(`CaptureApp: REPLAY RESULT (${Date.now() - t0}ms): "${result.text}"`);
-          ilog(`replay: ${result.text?.length ?? 0} chars in ${Date.now() - t0}ms`);
-          sendDiag(`replay result=${result.text?.length ?? 0}ch: ${result.text}`);
+          // No transcript in any log: the text goes to the popup, and a hash is
+          // enough to tell whether two runs said the same thing.
+          const text: string = result.text ?? '';
+          const summary = `${text.length}ch hash=${shortHash(text)}`;
+          ilog(`replay: ${text.length} chars in ${Date.now() - t0}ms`);
+          sendDiag(`replay result=${summary}`);
+          Promise.resolve(api.webgpuStoreTranscription?.({
+            text, processingTime: result.processingTime, engine: 'webgpu (replay)',
+            model: engineStateRef.current?.modelId, language: 'en',
+          })).catch(() => {});
         } catch (e) {
           console.error('CaptureApp: REPLAY failed:', e);
         }
@@ -374,23 +447,11 @@ export default function CaptureApp() {
     // Release the worker when the user switches to a non-GPU engine. Without
     // this the fully-loaded model (~2.5GB of sessions, GPU buffers and the
     // un-revoked model blob) stayed resident and idle for the whole session.
+    // Never under a recording in flight, and never over a download in progress
+    // (see createDeferredDispose).
     const unsubDispose = api.onWebgpuDisposeOrchestrator?.(() => {
       console.log('CaptureApp: Received webgpu:dispose-orchestrator from main');
-      // Never tear down a download in progress.
-      //
-      // Main sends this whenever the selection moves off WebGPU, to free the
-      // ~2.5GB a LOADED model holds. But an init still running is not holding a
-      // loaded model — it is holding a partial download that nothing resumes,
-      // so disposing it discards every byte fetched so far. Switching to the
-      // hosted model at 58% therefore threw away 1.3GB, and switching back
-      // started again from zero. Let it finish; it is then cached and the next
-      // GPU selection is instant.
-      if (orchestratorRef.current.isLoading()) {
-        console.warn('CaptureApp: ignoring dispose — model download in flight, letting it finish');
-        return;
-      }
-      orchestratorRef.current.dispose();
-      reportReadiness();
+      deferredDispose.request();
     });
 
     return () => {
@@ -408,6 +469,9 @@ export default function CaptureApp() {
     // console.log only fires when diagnostics are enabled (--diag). Errors and
     // warnings always go through. Per-recording detail goes to the dedicated
     // diagnostics file via sendDiag(), not the console.
+    // Proves main's off switches reached this window: compare with main's line.
+    const off: string[] | undefined = api.switchesOff;
+    ilog(`CaptureApp: switches off in this window: ${off ? off.join(', ') || 'none' : 'unknown (preload sent no list)'}`);
     const ipc = (window as any).electron?.ipcRenderer;
     const origLog = console.log;
     const origError = console.error;
@@ -436,8 +500,7 @@ export default function CaptureApp() {
     // so early speech no longer lands in the device's unmute/warm-up dead window.
     audioCapture.current.onCaptureReady = (latencyMs: number) => {
       if (!isRecordingRef.current) return; // ignore a late fire after stop/reset
-      playStartSound();
-      api.updateTrayState('recording'); // (re)assert the live color now that capture is real
+      signalRef.current(EVENT_SIGNALS.micLive); // the cue, and the live colour re-asserted
       ilog(`● live in ${latencyMs}ms`);
       sendDiag(`ready: keypress→live ${latencyMs}ms`);
     };
@@ -445,6 +508,14 @@ export default function CaptureApp() {
       if (!isRecordingRef.current) return;
       logTiming('t_first_frame', performance.now() - hotkeyAtRef.current, { via });
     };
+    audioCapture.current.recoveryEnabled = captureRecoveryOptedIn(localStorage);
+    // A reloaded capture window holds nothing, whatever main last heard.
+    Promise.resolve(api.setRetryAvailable?.(false)).catch(() => {});
+    // After sleep the persistent audio graph may be dead. Rebuild it
+    // at the NEXT start — never under a live recording.
+    const unsubResume = api.onSystemResume?.((data: { reason?: string } | undefined) => {
+      audioCapture.current.markEngineStale(`system ${data?.reason ?? 'resume'}`);
+    });
     const onDeviceChange = () => sendDiag('devicechange — system device list changed');
     navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange);
 
@@ -475,18 +546,26 @@ export default function CaptureApp() {
 
         // At COUNTDOWN_START_S: play warning sound and begin sending countdown updates
         if (elapsed === COUNTDOWN_START_S) {
-          playWarningSound();
+          signalRef.current(EVENT_SIGNALS.countdownWarning);
           console.log(`CaptureApp: Countdown started at ${elapsed}s`);
         }
 
         // Send countdown updates from COUNTDOWN_START_S onward
         if (elapsed >= COUNTDOWN_START_S) {
           const remaining = MAX_RECORDING_S - elapsed;
-          api.sendCountdownUpdate({
+          const shown = Promise.resolve(api.sendCountdownUpdate({
             active: true,
             remaining,
             total: MAX_RECORDING_S,
-          });
+          })).then((r: any) => r?.success !== false, () => false);
+          // Mute may silence the warning only because the popup shows it. The
+          // first update is the one that waits for the popup to open.
+          if (elapsed === COUNTDOWN_START_S) {
+            const thisRecording = countdownIntervalRef.current;
+            void shown.then((ok) => {
+              if (!ok && countdownIntervalRef.current === thisRecording && optionalCuesOff()) playCue('warn');
+            });
+          }
         }
 
         // At AUTO_STOP_S: auto-stop recording
@@ -498,22 +577,149 @@ export default function CaptureApp() {
     };
 
     /** Reset all state to known good — safety valve */
-    const resetState = (electronAPI: any) => {
+    const resetState = () => {
       console.log('CaptureApp: RESET — clearing all state');
       isRecordingRef.current = false;
       isProcessingRef.current = false;
       isStartingRef.current = false;
+      startGenRef.current++; // an in-flight start is no longer ours
       rawPcmActiveRef.current = false;
       clearCountdown();
       audioCapture.current.cleanup();
-      electronAPI.updateTrayState('ready');
+      paintBaselineRef.current();
+      deferredDispose.flush();
+    };
+
+    /** Say that the audio survived, and how to get it back. */
+    const announceKept = (why: string) => {
+      ilog(`⚠ ${why} — recording kept; use "Retry last recording" in the tray menu`);
+    };
+
+    /**
+     * Transcribe one recording and deliver it, or keep it. Shared by the stop
+     * path and the tray's retry.
+     */
+    const deliver = async (
+      electronAPI: any,
+      job: RecordingJob & { capture?: any },
+      isStale: () => boolean,
+      startedAt: number,
+    ) => {
+      const path = job.pcm ? 'webgpu' : 'engine';
+      const outcome = await runRecordingJob(job, {
+        kept: keptRecording,
+        isStale,
+        isOrchestratorReady: () => orchestratorRef.current.isReady(),
+        transcribePcm: (pcm, sampleRate) => orchestratorRef.current.transcribe(pcm, sampleRate),
+        processAudio: (audio, options) => electronAPI.processAudio(audio, options),
+        // No answer is "not verified": no bell, and the audio stays held.
+        copyToClipboard: (text) => withDeadline<{ success?: boolean } | undefined>(
+          electronAPI.copyToClipboard(text), CLIPBOARD_DEADLINE_MS, 'copyToClipboard',
+        ).catch((e) => {
+          if (!(e instanceof DeadlineError)) throw e;
+          return { success: false };
+        }),
+        // Safety timeout: the renderer is the authority. Invalidate this run and
+        // HARD-CANCEL the in-flight worker (terminate) so it can't corrupt the
+        // next transcription. The audio is already kept by now.
+        onTimeout: (ms) => {
+          console.error(`CaptureApp: SAFETY TIMEOUT — processing exceeded ${Math.round(ms / 1000)}s, aborting + resetting`);
+          requestGenRef.current++; // supersede this run
+          if (job.pcm) {
+            orchestratorRef.current.abort();
+            reportReadiness(); // the model went with the worker
+          }
+          resetState();
+          signalRef.current(EVENT_SIGNALS.timedOut);
+          announceKept('processing timed out');
+        },
+      });
+
+      if (outcome.status === 'stale') {
+        console.warn('CaptureApp: stale transcription result ignored (run superseded)');
+        return;
+      }
+      if (outcome.status === 'not-ready') {
+        // The GPU worker went away during the recording.
+        console.warn('CaptureApp: GPU model not loaded at stop — keeping the recording and reloading');
+        signalRef.current(EVENT_SIGNALS.gpuGoneAtStop);
+        announceKept('GPU model not loaded');
+        // Not a real press, so with loss reload off this must not stand in for one.
+        if (switchOn('gpuLossReload')) initOnHotkey(initGate, engineStateRef.current, orchestratorRef.current);
+        return;
+      }
+      if (outcome.status === 'failed') {
+        console.error('CaptureApp: Transcription failed:', outcome.reason);
+        signalRef.current(EVENT_SIGNALS.transcriptionFailed);
+        announceKept('transcription failed');
+        return;
+      }
+
+      const result = outcome.result;
+      const recordedSec = job.durationSec;
+      const text: string = outcome.status === 'empty' ? '' : outcome.text;
+
+      if (job.pcm) {
+        console.log(`CaptureApp: Result: ${text.length} chars (${result.processingTime.toFixed(0)}ms)`);
+        // ── Diagnostics fingerprint: one line per recording → diag file (--diag) ──
+        const sampleRate = job.sampleRate ?? 16000;
+        const { diag = {}, peak = 0, rms = 0 } = job.capture ?? {};
+        sendDiag(
+          `#${++recCountRef.current} dev=${diag.dev}·${diag.hash}${diag.chg ? ' CHG' : ''}` +
+          ` gap=${diag.gapS}s age=${diag.ageS}s rate=${diag.rate} agc=${diag.agc} ns=${diag.ns} ec=${diag.ec}` +
+          ` ready=${diag.ready} muted=${diag.muted} mutedMs=${job.mutedMs} ctx=${diag.ctx}/${diag.ctxRate} refs=${diag.refs ? 'ok' : 'LOST'} msgs=${diag.msgs}` +
+          ` samples=${job.pcm.length}(${recordedSec.toFixed(1)}s) peak=${peak.toFixed(3)} rms=${rms.toFixed(4)}` +
+          ` result=${text.trim() ? text.trim().length + 'ch' : 'EMPTY'} proc=${result.processingTime.toFixed(0)}ms`
+        );
+        // Persist the exact captured audio (full, pre-trim) for playback —
+        // the filename flags the EMPTY ones so they're easy to find & listen to.
+        saveDiagAudio(`rec-${String(recCountRef.current).padStart(3, '0')}-rms${rms.toFixed(4)}-${text.trim() ? 'ok' : 'EMPTY'}.wav`, job.pcm, sampleRate);
+      }
+
+      if (outcome.status === 'empty') {
+        if (emptyReason(job.mutedMs, recordedSec) === 'muted') {
+          // Not "you said nothing": the device was muted.
+          signalRef.current(EVENT_SIGNALS.micMuted);
+          ilog(`∅ mic was muted for ${(job.mutedMs / 1000).toFixed(1)}s of ${recordedSec.toFixed(1)}s — nothing transcribed`);
+        } else {
+          ilog(`∅ no speech · rec ${recordedSec.toFixed(1)}s`);
+          // Its own cue: silence looked like success, and the next paste gave
+          // the PREVIOUS clipboard. Nothing is written to it here.
+          signalRef.current(EVENT_SIGNALS.nothingHeard);
+        }
+        return;
+      }
+
+      // Ring the completion bell ONLY when the clipboard write is verified — the
+      // bell means "it's on your clipboard", not "done".
+      const copied = outcome.status === 'delivered';
+      logTiming('t_text', performance.now() - startedAt, { path, copied });
+      if (copied) {
+        signalRef.current(EVENT_SIGNALS.delivered);
+        if (job.pcm) ilog(`✓ ${text.trim().length} chars · rec ${recordedSec.toFixed(1)}s · proc ${(result.processingTime / 1000).toFixed(1)}s · copied`);
+      } else {
+        console.error('CaptureApp: clipboard write NOT verified — no bell');
+        signalRef.current(EVENT_SIGNALS.copyFailed); // transcribed but not copied
+        ilog(`⚠ ${text.trim().length} chars · rec ${recordedSec.toFixed(1)}s · clipboard write FAILED`);
+      }
+      if (job.pcm) {
+        // Store regardless so the popup has the text for manual copy. (The
+        // engine path is stored by main.)
+        electronAPI.webgpuStoreTranscription({
+          text,
+          processingTime: result.processingTime,
+          engine: `webgpu (${job.plan.modelId})`,
+          model: job.plan.modelId,
+          language: 'en',
+        });
+      }
     };
 
     /** Shared stop logic — used by both manual stop and auto-stop */
-    const performStop = async (electronAPI: any) => {
+    const performStop = async (electronAPI: any, { holdOnly = false } = {}) => {
       if (!isRecordingRef.current) {
         console.log('CaptureApp: performStop called but not recording, resetting');
-        resetState(electronAPI);
+        resetState();
         return;
       }
 
@@ -523,7 +729,7 @@ export default function CaptureApp() {
       isRecordingRef.current = false;
       isProcessingRef.current = true;
       clearCountdown();
-      electronAPI.updateTrayState('processing');
+      signalRef.current(EVENT_SIGNALS.processing);
       electronAPI.stopRecording('global-shortcut');
 
       // Claim this run. The 60s safety timeout below bumps the generation so any
@@ -533,176 +739,176 @@ export default function CaptureApp() {
       const myGen = ++requestGenRef.current;
       const isStale = () => myGen !== requestGenRef.current;
 
-      // Safety timeout: the renderer is the authority. If processing exceeds 60s,
-      // invalidate this run and HARD-CANCEL the in-flight worker (terminate) so it
-      // can't corrupt the next transcription. The next WebGPU recording re-inits
-      // the model from the local cache (load+warmup, no re-download).
+      // Bounds the STOP itself. Once the audio is in hand, runRecordingJob takes
+      // over with a limit scaled to its length.
       const safetyTimeout = setTimeout(() => {
-        console.error('CaptureApp: SAFETY TIMEOUT — processing exceeded 60s, aborting + resetting');
+        console.error(`CaptureApp: SAFETY TIMEOUT — stopping the capture exceeded ${CAPTURE_STOP_DEADLINE_MS / 1000}s, resetting`);
         requestGenRef.current++; // supersede this run
-        if (wasRawPcm) orchestratorRef.current.abort();
-        resetState(electronAPI);
-      }, 60000);
+        resetState();
+        signalRef.current(EVENT_SIGNALS.stopTimedOut);
+      }, CAPTURE_STOP_DEADLINE_MS);
 
       try {
-        if (wasRawPcm && orchestratorRef.current.isReady()) {
-          // ── WebGPU LOCAL PATH ──
+        if (wasRawPcm) {
           console.log('CaptureApp: Stopping raw PCM capture...');
           // Re-read mic-readiness at stop time so a Settings change applies
           // without an app restart (the warm/release decision is made here).
           try {
             const cfgIpc = (window as any).electron?.ipcRenderer;
-            const ac = cfgIpc ? await cfgIpc.invoke('app-config:get') : null;
+            // Bounded tightly: the mic is still recording, and the stop valve
+            // would discard the audio if this never answered.
+            const ac = cfgIpc ? await withDeadline<any>(
+              cfgIpc.invoke('app-config:get'), CONFIG_READ_AT_STOP_DEADLINE_MS, 'app-config:get',
+            ) : null;
             if (ac?.micReadinessMode) audioCapture.current.setMicReleaseMode(ac.micReadinessMode);
             if (typeof ac?.micIdleReleaseMs === 'number') audioCapture.current.setIdleReleaseMs(ac.micIdleReleaseMs);
           } catch { /* ok */ }
-          const { pcm, sampleRate, peak, rms, diag } = await audioCapture.current.stopRawRecording();
-          const recordedSec = pcm.length / sampleRate;
-          console.log(`CaptureApp: Got ${pcm.length} samples (${recordedSec.toFixed(1)}s), peak=${peak.toFixed(4)}, rms=${rms.toFixed(4)}`);
-
-          // NOTE: no pre-transcribe RMS/peak discard. AutoGain (on) keeps the
-          // captured level in range, so we transcribe every recording rather than
-          // throwing away quiet-but-valid audio (that gate caused false-positive
-          // drops and a cold-rebuild loop). rms is logged above for diagnostics.
-
-          if (pcm.length > 0) {
-            const trimmed = trimSilence(pcm);
-            console.log(`CaptureApp: Trimmed to ${trimmed.length} samples, sending to parakeet.js`);
-            let result = await orchestratorRef.current.transcribe(trimmed, sampleRate);
-            if (isStale()) { console.warn('CaptureApp: stale WebGPU result ignored (run superseded)'); return; }
-            // Retry ONCE on an empty result for clearly-real audio (we already
-            // passed the silent-capture gate). Targets the intermittent warm-worker
-            // blank; the worker also resets its scratch cache before each call.
-            if (!result.text?.trim()) {
-              console.warn('CaptureApp: empty result for real audio — retrying once');
-              result = await orchestratorRef.current.transcribe(trimSilence(pcm), sampleRate);
-              if (isStale()) { console.warn('CaptureApp: stale retry result ignored'); return; }
-            }
-            console.log(`CaptureApp: Result: "${result.text}" (${result.processingTime.toFixed(0)}ms)`);
-
-            // ── Diagnostics fingerprint: one line per recording → diag file (--diag) ──
-            sendDiag(
-              `#${++recCountRef.current} dev=${diag.dev}·${diag.hash}${diag.chg ? ' CHG' : ''}` +
-              ` gap=${diag.gapS}s age=${diag.ageS}s rate=${diag.rate} agc=${diag.agc} ns=${diag.ns} ec=${diag.ec}` +
-              ` ready=${diag.ready} muted=${diag.muted} ctx=${diag.ctx}/${diag.ctxRate} refs=${diag.refs ? 'ok' : 'LOST'} msgs=${diag.msgs}` +
-              ` samples=${pcm.length}(${recordedSec.toFixed(1)}s) peak=${peak.toFixed(3)} rms=${rms.toFixed(4)}` +
-              ` result=${result.text?.trim() ? result.text.trim().length + 'ch' : 'EMPTY'} proc=${result.processingTime.toFixed(0)}ms`
-            );
-            // Persist the exact captured audio (full, pre-trim) for playback —
-            // the filename flags the EMPTY ones so they're easy to find & listen to.
-            saveDiagAudio(`rec-${String(recCountRef.current).padStart(3, '0')}-rms${rms.toFixed(4)}-${result.text?.trim() ? 'ok' : 'EMPTY'}.wav`, pcm, sampleRate);
-
-            if (result.text?.trim()) {
-              // Ring the completion bell ONLY when the clipboard write is
-              // verified — the bell means "it's on your clipboard", not "done".
-              const copied = await electronAPI.copyToClipboard(result.text);
-              logTiming('t_text', performance.now() - stoppedAt, { path: 'webgpu', copied: !!copied?.success });
-              if (copied?.success) {
-                playCompletionSound();
-                trayFlashRef.current('done');
-                ilog(`✓ ${result.text.trim().length} chars · rec ${recordedSec.toFixed(1)}s · proc ${(result.processingTime / 1000).toFixed(1)}s · copied`);
-              } else {
-                console.error('CaptureApp: clipboard write NOT verified — no bell');
-                playWarningSound(); // distinct cue: transcribed but not copied
-                trayFlashRef.current('error');
-                ilog(`⚠ ${result.text.trim().length} chars · rec ${recordedSec.toFixed(1)}s · clipboard write FAILED`);
-              }
-              // Store regardless so the popup has the text for manual copy.
-              electronAPI.webgpuStoreTranscription({
-                text: result.text,
-                processingTime: result.processingTime,
-                engine: `webgpu (${capturePlanRef.current?.modelId ?? 'unknown'})`,
-                model: capturePlanRef.current?.modelId ?? 'unknown',
-                language: 'en',
-              });
-            } else {
-              ilog(`∅ no speech · rec ${recordedSec.toFixed(1)}s`);
-              electronAPI.updateTrayState('ready');
-            }
-          } else {
-            console.warn('CaptureApp: Empty audio');
-            ilog('∅ no audio captured');
-            electronAPI.updateTrayState('ready');
-          }
-        } else {
-          // ── STANDARD PATH ──
-          console.log('CaptureApp: Stopping MediaRecorder...');
-          const audioBuffer: ArrayBuffer = await audioCapture.current.stopRecording();
-          console.log(`CaptureApp: Got ${audioBuffer.byteLength} bytes`);
-
-          if (audioBuffer.byteLength > 0) {
-            // Dispatch under the plan this recording STARTED with. The previous
-            // version re-read config here, so a model switch during the
-            // recording sent audio captured for one engine to another, where it
-            // threw "transcribe() called on main-process adapter" and was lost.
-            // Observed with a 42-second gap between the two reads.
-            const plan = capturePlanRef.current;
-            const dispatchModel = plan?.modelId ?? 'local-fast';
-
-            console.log(`CaptureApp: Sending to engine (model=${dispatchModel}, planned at record start)`);
-            const audioArray = Array.from(new Uint8Array(audioBuffer));
-            const result = await electronAPI.processAudio(audioArray, {
-              model: dispatchModel,
-              language: selectedLanguageRef.current,
-            });
-            if (isStale()) { console.warn('CaptureApp: stale transcription result ignored (run superseded)'); return; }
-
-            if (result.success === false) {
-              console.error('CaptureApp: Transcription failed:', result.error);
-              trayFlashRef.current('error');
-            } else if (result.text?.trim()) {
-              // Bell only on a verified clipboard write (see WebGPU path above).
-              const copied = await electronAPI.copyToClipboard(result.text);
-              logTiming('t_text', performance.now() - stoppedAt, { path: 'engine', copied: !!copied?.success });
-              if (copied?.success) {
-                playCompletionSound();
-                trayFlashRef.current('done');
-              } else {
-                console.error('CaptureApp: clipboard write NOT verified — no bell');
-                playWarningSound();
-                trayFlashRef.current('error');
-              }
-            } else {
-              electronAPI.updateTrayState('ready');
-            }
-          } else {
-            electronAPI.updateTrayState('ready');
-          }
         }
+
+        // Dispatch under the plan this recording STARTED with — both which stop
+        // to call and where the audio goes. Re-deciding either one here is what
+        // lost recordings when the engine changed (or the GPU dropped) mid-way.
+        // NOTE: no pre-transcribe RMS/peak discard. AutoGain (on) keeps the
+        // captured level in range, so we transcribe every recording rather than
+        // throwing away quiet-but-valid audio.
+        const job = await collectRecording({
+          wasRawPcm,
+          plan: capturePlanRef.current ?? { modelId: 'local-fast' },
+          language: selectedLanguageRef.current,
+          elapsedSec: (stoppedAt - hotkeyAtRef.current) / 1000,
+          stopRaw: () => audioCapture.current.stopRawRecording(),
+          stopWebm: () => audioCapture.current.stopRecording(),
+          webmMutedMs: () => audioCapture.current.lastMutedMs,
+        });
+        clearTimeout(safetyTimeout);
+
+        if (isStale()) {
+          if (job) {
+            keptRecording.keep(job);
+            signalRef.current(EVENT_SIGNALS.timedOut);
+            announceKept('stop took too long');
+          }
+          return;
+        }
+        if (!job) {
+          console.warn('CaptureApp: Empty audio');
+          ilog('∅ no audio captured');
+          signalRef.current(EVENT_SIGNALS.noAudio);
+          return;
+        }
+        if (holdOnly) {
+          keptRecording.keep(job);
+          signalRef.current(EVENT_SIGNALS.micHeld);
+          announceKept('microphone disconnected');
+          return;
+        }
+        console.log(`CaptureApp: Sending to engine (model=${job.plan.modelId}, planned at record start)`);
+        await deliver(electronAPI, job, isStale, stoppedAt);
       } catch (error: any) {
         console.error('CaptureApp: performStop error:', error);
-        // A worker aborted by the 60s timeout rejects later at its own 120s
+        // A worker aborted by the safety timeout rejects later at its own 120s
         // timeout — by then this run is stale and may have been replaced by a
         // newer recording, so don't stomp its tray state.
+        // Anything past collecting the audio reports its own outcome, so this
+        // is the stop itself failing.
         if (!isStale()) {
-          trayFlashRef.current('error');
+          signalRef.current(EVENT_SIGNALS.stopTimedOut);
         }
       } finally {
         clearTimeout(safetyTimeout);
-        // Only clear the flags if THIS run is still the current one. If a 60s
+        // Only clear the flags if THIS run is still the current one. If a
         // timeout already superseded us (and possibly a new recording started),
         // leave the newer run's flags alone.
         if (!isStale()) {
           isProcessingRef.current = false;
           rawPcmActiveRef.current = false;
+          deferredDispose.flush();
         }
         console.log('CaptureApp: performStop complete, state=ready');
       }
     };
 
-    // The mic we are recording FROM died (unplugged/disabled). The audio is
-    // unrecoverable, so abort loudly rather than let it surface as a silently
-    // truncated or empty transcription — historically the most confusing
-    // failure this app had, because it looks identical to "you said nothing".
+    /** The tray's "Retry last recording": only ever on the user's request. */
+    const retryLast = async () => {
+      const job = keptRecording.get();
+      if (!job) {
+        console.warn('CaptureApp: retry requested but no recording is held');
+        Promise.resolve(api.setRetryAvailable?.(false)).catch(() => {});
+        return;
+      }
+      if (!canRetry({ recording: isRecordingRef.current, starting: isStartingRef.current, processing: isProcessingRef.current })) {
+        console.warn('CaptureApp: retry ignored — a recording is in progress');
+        return;
+      }
+      // A GPU recording needs the GPU model. Load it only if the GPU is still
+      // the selection (initOnHotkey checks); the audio stays held meanwhile.
+      if (job.pcm && !orchestratorRef.current.isReady()) {
+        console.warn('CaptureApp: retry needs the GPU model, which is not loaded');
+        initOnHotkey(initGate, engineStateRef.current, orchestratorRef.current);
+        signalRef.current(retryRefusal(
+          engineStateRef.current, initGate.isAttempting() || orchestratorRef.current.isLoading(),
+          initGate.pressCanRetry(),
+        ));
+        return;
+      }
+      const myGen = ++requestGenRef.current;
+      const isStale = () => myGen !== requestGenRef.current;
+      isProcessingRef.current = true;
+      signalRef.current(EVENT_SIGNALS.processing);
+      ilog('↻ retrying the last recording');
+      try {
+        await deliver(api, job, isStale, performance.now());
+      } catch (error: any) {
+        console.error('CaptureApp: retry failed:', error);
+        if (!isStale()) signalRef.current(EVENT_SIGNALS.transcriptionFailed);
+      } finally {
+        if (!isStale()) {
+          isProcessingRef.current = false;
+          deferredDispose.flush();
+        }
+      }
+    };
+    const unsubRetry = api.onRetryLastRecording?.(() => { retryLast(); });
+
+    // The mic we are recording FROM died (unplugged/disabled). Say so loudly —
+    // a silently truncated transcription looks identical to "you said nothing".
+    // With enough audio already captured, transcribe it; otherwise abort.
     audioCapture.current.onCaptureLost = (reason: string) => {
       if (!isRecordingRef.current) return;
-      console.error(`CaptureApp: capture lost mid-recording (${reason}) — aborting`);
-      sendDiag(`capture-lost: ${reason}`);
+      const seconds = audioCapture.current.capturedSeconds();
+      console.error(`CaptureApp: capture lost mid-recording (${reason}) after ${seconds.toFixed(1)}s`);
+      sendDiag(`capture-lost: ${reason} after ${seconds.toFixed(1)}s`);
+      if (!isStartingRef.current && shouldSalvage(seconds)) {
+        if (!switchOn('micSalvage')) {
+          // Stopped and held: no transcription, no clipboard write, nothing lost.
+          performStop(api, { holdOnly: true });
+          return;
+        }
+        ilog(`⚠ recording ended early (mic disconnected) — transcribing the ${seconds.toFixed(0)}s captured`);
+        performStop(api);
+        // After the stop has painted 'processing', so the reason stays visible.
+        signalRef.current(EVENT_SIGNALS.micSalvaged);
+        return;
+      }
       requestGenRef.current++; // supersede this run so a late result can't land
-      playWarningSound();      // distinct from the completion bell
       ilog('✗ microphone disconnected — recording lost');
-      resetState(api);
-      trayFlashRef.current('error');
+      resetState();
+      signalRef.current(EVENT_SIGNALS.micLost);
+    };
+
+    // Only with stall recovery opted in. The start produced no audio frames at all: there is nothing to keep and
+    // "talk now" was never cued. The engine is rebuilt (bounded) at the next
+    // press; this press is not retried.
+    audioCapture.current.onCaptureStalled = () => {
+      if (!isRecordingRef.current) return;
+      isRecordingRef.current = false;
+      rawPcmActiveRef.current = false;
+      clearCountdown();
+      audioCapture.current.abortRawRecording();
+      api.stopRecording('capture-stalled');
+      ilog('✗ microphone delivered no audio — press the hotkey again');
+      signalRef.current(EVENT_SIGNALS.micSilent);
+      deferredDispose.flush();
     };
 
     const unsubscribe = api.onGlobalShortcutToggle(() => {
@@ -717,6 +923,8 @@ export default function CaptureApp() {
       // transcription and orphaning a live mic stream + AudioContext.
       if (isProcessingRef.current || isStartingRef.current) {
         console.log('CaptureApp: Ignoring shortcut — busy (processing or start in flight)');
+        // A dropped press must not be silent: the user would talk into nothing.
+        signalRef.current(isProcessingRef.current ? EVENT_SIGNALS.busyProcessing : EVENT_SIGNALS.busyStarting);
         return;
       }
 
@@ -743,7 +951,7 @@ export default function CaptureApp() {
         console.log('CaptureApp: Starting recording');
         isStartingRef.current = true; // in-flight guard ON (cleared in .finally below)
         isRecordingRef.current = true;
-        api.updateTrayState('recording');
+        signalRef.current(EVENT_SIGNALS.recording);
         api.startRecording('global-shortcut');
 
         // Start countdown interval
@@ -763,16 +971,9 @@ export default function CaptureApp() {
           isRecordingRef.current = false;
           isStartingRef.current = false;
           clearCountdown();
-          // A WAIT IS NOT AN ERROR. This flashed red for both, so pressing the
-          // hotkey during a perfectly healthy download looked exactly like a
-          // crash. Only an unusable GPU gets the error treatment now; a wait
-          // shows the busy state and reverts to whatever is genuinely true —
-          // which during a download is 'downloading', not 'ready'.
-          if (plan.blockedKind === 'error') {
-            trayFlashRef.current('error', { revertTo: trayBaselineRef.current });
-          } else {
-            trayFlashRef.current('starting', { revertTo: trayBaselineRef.current });
-          }
+          // Says why, in the tooltip and with a cue. A wait is not an error and
+          // keeps the busy icon; a failure or an unusable GPU gets the red one.
+          signalRef.current(refusalSignal(engineStateRef.current, initGate.pressCanRetry()));
           return;
         }
 
@@ -780,6 +981,9 @@ export default function CaptureApp() {
         const useRawPcm = plan.mode === 'raw-pcm';
         rawPcmActiveRef.current = useRawPcm;
         console.log(`CaptureApp: Recording mode=${plan.mode}, engine=${plan.engine}, model=${plan.modelId}`);
+        const startGen = ++startGenRef.current;
+        // After a reset, this start's outcome must not touch a newer recording.
+        const superseded = () => startGen !== startGenRef.current;
         const startFn = useRawPcm
           ? audioCapture.current.startRawRecording()
           : audioCapture.current.startRecording();
@@ -789,29 +993,38 @@ export default function CaptureApp() {
         // guard can't permanently wedge the toggle. 25s tolerates a slow cold
         // start (permission prompt / device wake) without stomping a real one.
         const startWatchdog = setTimeout(() => {
-          if (isStartingRef.current) {
-            console.error('CaptureApp: START WATCHDOG — start did not complete in 25s, forcing reset');
-            resetState(api);
+          if (isStartingRef.current && !superseded()) {
+            console.error(`CaptureApp: START WATCHDOG — start did not complete in ${START_WATCHDOG_MS / 1000}s, forcing reset`);
+            resetState();
+            signalRef.current(EVENT_SIGNALS.startTimedOut);
           }
-        }, 25000);
+        }, START_WATCHDOG_MS);
 
         startFn
           .catch((error: Error) => {
             console.error('CaptureApp: Start recording failed:', error);
+            if (superseded()) return;
             isRecordingRef.current = false;
             rawPcmActiveRef.current = false;
             clearCountdown();
             audioCapture.current.cleanup(); // tear down any half-opened stream/context
-            trayFlashRef.current('error');
+            signalRef.current(micErrorSignal(error));
           })
           .finally(() => {
             // Clear the guard + watchdog whether start succeeded or failed — no lockout.
             clearTimeout(startWatchdog);
+            if (superseded()) return; // the reset already released everything
             isStartingRef.current = false;
+            // Takes down "still starting: press ignored". The CPU path has no
+            // ready cue that would repaint. Silent, and a no-op if unchanged.
+            if (isRecordingRef.current) signalRef.current(EVENT_SIGNALS.recording);
             // If a watchdog/reset fired while the mic was still opening, the
             // just-acquired stream is now orphaned (isRecording was cleared) —
             // tear it down so it can't leak a live mic.
-            if (!isRecordingRef.current) audioCapture.current.cleanup();
+            if (!isRecordingRef.current) {
+              audioCapture.current.cleanup();
+              deferredDispose.flush();
+            }
           });
       }
     });
@@ -827,13 +1040,17 @@ export default function CaptureApp() {
       audioCapture.current.onTrackEvent = undefined;
       audioCapture.current.onFirstFrame = undefined;
       audioCapture.current.onCaptureLost = undefined;
+      audioCapture.current.onCaptureStalled = undefined;
+      if (typeof unsubResume === 'function') unsubResume();
+      if (typeof unsubRetry === 'function') unsubRetry();
+      keptRecording.clear();
       if (typeof unsubscribe === 'function') {
         unsubscribe();
       }
       if (countdownIntervalRef.current) {
         clearInterval(countdownIntervalRef.current);
       }
-      audioCapture.current.cleanup();
+      audioCapture.current.dispose();
     };
   }, []);
 
@@ -843,7 +1060,8 @@ export default function CaptureApp() {
       if (countdownIntervalRef.current) {
         clearInterval(countdownIntervalRef.current);
       }
-      audioCapture.current.cleanup();
+      keptRecording.clear();
+      audioCapture.current.dispose();
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);

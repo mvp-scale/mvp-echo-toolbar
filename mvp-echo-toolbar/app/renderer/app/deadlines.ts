@@ -29,6 +29,10 @@ export const INIT_STRIKE_COOLDOWN_MS = 5 * 60_000;
 /** Gap after a failure before a hotkey press forces an attempt (unchanged 15s). */
 export const INIT_USER_RETRY_COOLDOWN_MS = 15_000;
 
+/** Reloads after losing a loaded model, per window, before waiting for the user. */
+export const MAX_LOSS_RELOADS = 3;
+export const LOSS_WINDOW_MS = 10 * 60_000;
+
 /**
  * navigator.gpu.requestAdapter(). Normally milliseconds; waking a sleeping dGPU
  * or sitting through a driver reset takes seconds. 60s is far past both.
@@ -38,12 +42,18 @@ export const GPU_ADAPTER_DEADLINE_MS = 60_000;
 /** One trivial IPC round trip. The answer is only used in a log line. */
 export const APP_VERSION_DEADLINE_MS = 10_000;
 
+/**
+ * Checking, after a failed fp16 session, that the runtime and files were there.
+ * Expiry means "not proven". Must stay well under the worker's 180s stall window.
+ */
+export const SESSION_PROOF_DEADLINE_MS = 60_000;
+
 /** storage.persist() is best-effort; on expiry the load proceeds without it. */
 export const PERSIST_DEADLINE_MS = 10_000;
 
 /**
- * Whole of prepareModelCache(). Its slow case is an IndexedDB clear of up to
- * ~2.4GB of blobs on a slow disk. Includes the persist() window above.
+ * Whole of prepareModelCache(). Its slow case is waiting out a prune of
+ * superseded blobs on a slow disk. Includes the persist() window above.
  */
 export const CACHE_PREP_DEADLINE_MS = 120_000;
 
@@ -55,6 +65,39 @@ export const CACHE_PREP_DEADLINE_MS = 120_000;
  * and the post-download steps report nothing.
  */
 export const MODEL_ENSURE_SILENCE_MS = 10 * 60_000;
+
+// ── Audio capture ──
+// All are reached only when something hangs: a healthy start or stop takes
+// milliseconds to a few seconds, so none of them moves the readiness cue.
+
+/** CaptureApp's valve on a start. 25s tolerates a permission prompt or device wake. */
+export const START_WATCHDOG_MS = 25_000;
+/**
+ * getUserMedia. Deliberately past the start watchdog, so how long a slow mic is
+ * waited for is unchanged; this only makes the await itself settle.
+ */
+export const MIC_OPEN_DEADLINE_MS = 30_000;
+/** AudioContext.resume() and audioWorklet.addModule(). Normally milliseconds. */
+export const AUDIO_GRAPH_DEADLINE_MS = 15_000;
+/**
+ * resume() on a context that reads 'interrupted'. It resumes at once or not
+ * until the system gives the audio back, so waiting longer only delays the reason.
+ */
+export const AUDIO_INTERRUPTED_RESUME_DEADLINE_MS = 3_000;
+/** CaptureApp's valve on a stop. */
+export const CAPTURE_STOP_DEADLINE_MS = 60_000;
+/**
+ * MediaRecorder's stop event. On expiry, data already delivered is used; with
+ * none, the wait goes on, because giving up would discard what may still come.
+ */
+export const RECORDER_STOP_DEADLINE_MS = 20_000;
+/**
+ * OfflineAudioContext resampling, only when 16kHz was refused. Must stay under
+ * the stop valve. Expiry falls back to plain interpolation.
+ */
+export const RESAMPLE_DEADLINE_MS = 30_000;
+/** Re-reading app-config while the mic is still recording. Expiry keeps the current mode. */
+export const CONFIG_READ_AT_STOP_DEADLINE_MS = 5_000;
 
 export interface Clock {
   now(): number;
@@ -119,14 +162,4 @@ export function withDeadline<T>(
       (error) => { done(); reject(error); },
     );
   });
-}
-
-/**
- * Did an init failure say nothing about what this GPU can do? Used to keep fp16
- * from being condemned. A deadline is always in this class.
- */
-export function isTransportFailure(error: unknown): boolean {
-  if (error instanceof DeadlineError) return true;
-  const msg = error instanceof Error ? error.message : String(error);
-  return /fetch|network|CORS|ERR_|timed out|sent nothing/i.test(msg);
 }

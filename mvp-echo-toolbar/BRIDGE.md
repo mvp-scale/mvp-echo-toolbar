@@ -69,8 +69,8 @@ does not create customer delight because it's silent."*
   block — and a misclassification marks a WORKING GPU unusable on a network blip, which is exactly
   what once deleted a user's 1.2 GB encoder. Its own task, its own risk budget.
 
-- **Minor:** `_review/` (37 files) and `PLAN.md` ship to `main`. Pre-existing — v3.0.28 had 28 of
-  them — but if they should stay internal like `BRIDGE.md` does, it is two lines in `.dev-only`.
+- **Minor (fixed for the next release):** `_review/`, `PLAN.md` and `FULL_SCAN*.md` are now listed in
+  `.dev-only`, so they stay off `main`.
 
 ### Tooling worth reusing (found the hard way this session)
 
@@ -206,4 +206,5 @@ which is why a 15-major jump was lower risk than it sounds.
 - `_review/gpu-report.js` — paste into DevTools for isolation, adapter, features, limits, cache state.
 - `_review/seam-test-script.md` — 48 numbered sentences to read aloud; any drop or duplicate at a
   window boundary shows up as a missing or repeated number.
-- `npm test` (34 tests, `node:test`, zero new deps) and `npm run typecheck`.
+- `npm test` (739 tests as of 2026-11-27, `node:test`, zero new deps); `npm run gate` runs typecheck, tests
+  and build.

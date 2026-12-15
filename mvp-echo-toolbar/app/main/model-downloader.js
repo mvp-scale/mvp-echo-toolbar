@@ -24,6 +24,51 @@
 const fs = require('fs');
 const path = require('path');
 const { DEADLINES, DeadlineError, withDeadline } = require('../stt/deadlines');
+const { switchOn } = require('./switches');
+
+/** How Chromium's stack (net.fetch) words its own timeouts. */
+const NET_TIMEOUT = /\bnet::ERR_(?:\w+_)?TIMED_OUT\b/;
+
+/**
+ * A Chromium timeout is a timeout like ours, and must reach the caller as one:
+ * otherwise model:ensure reads it as "no model store" and the renderer fetches
+ * the same model again from the hub.
+ */
+function asTimeout(error) {
+  if (error instanceof DeadlineError || !NET_TIMEOUT.test(error?.message)) return error;
+  const timeout = new DeadlineError('download', 0);
+  timeout.message = error.message;
+  return timeout;
+}
+
+/**
+ * Timeouts in a row, with no answer and no bytes, before they stop counting as
+ * "retry the model store". A host that is blocked times out this way for ever,
+ * and the caller only tries the hub for a failure that is not transient. Under
+ * the three load attempts the app makes by itself.
+ */
+const MAX_CONNECT_TIMEOUTS = 2;
+/** Destination path -> such timeouts in a row. Memory only. */
+const connectTimeouts = new Map();
+
+/**
+ * What a failed download throws. `reached`: a GET was answered, so the host is
+ * there and a timeout is worth retrying however often it happens.
+ *
+ * Giving up on a timeout changes only where the renderer fetches next. It says
+ * nothing about this GPU.
+ */
+function downloadFailure(error, destPath, reached) {
+  const failure = asTimeout(error);
+  if (reached || !(failure instanceof DeadlineError)) {
+    connectTimeouts.delete(destPath);
+    return failure;
+  }
+  const count = (connectTimeouts.get(destPath) || 0) + 1;
+  connectTimeouts.set(destPath, count);
+  if (count < MAX_CONNECT_TIMEOUTS) return failure;
+  return new Error(`model host unreachable: ${count} connection timeouts in a row with no data (${failure.message})`);
+}
 
 /** Bytes per chunk below which splitting costs more in round-trips than it saves. */
 const MIN_CHUNK_BYTES = 1024 * 1024;
@@ -86,18 +131,51 @@ function createStallGuard(label, ms = DEADLINES.DOWNLOAD_STALL_MS) {
   });
   const alive = () => {
     clearTimeout(timer);
-    if (!controller.signal.aborted) {
+    if (!controller.signal.aborted && switchOn('downloadStallAbort')) {
       timer = setTimeout(() => fail(new DeadlineError(`${label}: no data received, download`, ms)), ms);
     }
   };
   alive();
   return {
+    /** Set once any GET for this file has been answered. */
+    reached: false,
     signal,
     alive,
     fail,
     wait,
     done: () => clearTimeout(timer),
   };
+}
+
+/**
+ * Aborted by abortAllDownloads(). Each download captures the current signal when
+ * it starts, so one that starts afterwards is unaffected.
+ */
+let shutdownSignal = new AbortController();
+
+/**
+ * Stop every download in flight, for quit (MP-11).
+ *
+ * The .part files are removed synchronously because the process may be gone
+ * before any catch block runs. Completed files are never touched, and an abort
+ * says nothing about what this machine can run.
+ */
+function abortAllDownloads(reason = 'shutdown') {
+  const dying = shutdownSignal;
+  shutdownSignal = new AbortController();
+  const error = new Error(`download aborted: ${reason}`);
+  error.name = 'DownloadAbortedError';
+  dying.abort(error);
+}
+
+/** Tie one .part and its guard to the shutdown signal. @returns {Function} untie */
+function tieToShutdown(signal, partPath, guard) {
+  const onAbort = () => {
+    guard.fail(signal.reason);
+    try { fs.rmSync(partPath, { force: true }); } catch (_e) { /* the catch path retries */ }
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  return () => signal.removeEventListener('abort', onAbort);
 }
 
 /**
@@ -111,14 +189,27 @@ function createStallGuard(label, ms = DEADLINES.DOWNLOAD_STALL_MS) {
  * identical to a single stream, while the same eight ranges fetched without the
  * writes ran at 33 MB/s. It also held `connections × chunkSize` in memory:
  * 1.2 GB for this model.
+ *
+ * `expected` is how many bytes THIS request must deliver (null when unknown).
+ * The finished file's size cannot show a short range in the middle: later
+ * ranges write past it and leave a hole of zeros in a full-sized file.
  */
-async function drainTo(handle, res, offset, bump, guard) {
+async function drainTo(handle, res, offset, bump, guard, expected) {
+  let delivered = 0;
+  const wrongCount = (got) =>
+    new Error(`size mismatch at byte ${offset}: expected ${expected} bytes, got ${got}`);
   const write = async (chunk, position) => {
     guard.alive();
     const buf = Buffer.from(chunk);
+    delivered += buf.length;
+    // Before writing: the excess belongs to another request's part of the file.
+    if (expected && delivered > expected) throw wrongCount(`at least ${delivered}`);
     await handle.write(buf, 0, buf.length, position);
     bump(buf.length);
     return buf.length;
+  };
+  const complete = () => {
+    if (expected && delivered !== expected) throw wrongCount(delivered);
   };
   if (res.body && typeof res.body[Symbol.asyncIterator] === 'function') {
     const chunks = res.body[Symbol.asyncIterator]();
@@ -126,7 +217,7 @@ async function drainTo(handle, res, offset, bump, guard) {
     try {
       for (;;) {
         const { value, done } = await guard.wait(chunks.next());
-        if (done) return;
+        if (done) break;
         guard.signal.throwIfAborted();
         position += await write(value, position);
       }
@@ -135,17 +226,21 @@ async function drainTo(handle, res, offset, bump, guard) {
       Promise.resolve(chunks.return?.()).catch(() => {});
       throw error;
     }
+    complete();
+    return;
   }
   // No streamable body (older impls, and the test double) — one write.
   const whole = await guard.wait(res.arrayBuffer());
   guard.signal.throwIfAborted();
   await write(whole, offset);
+  complete();
 }
 
 /** Fetch under the guard and fail on a non-2xx status. */
 async function guardedGet(url, init, fetchImpl, guard, describeFailure) {
   guard.signal.throwIfAborted();
   const res = await guard.wait(fetchImpl(url, { ...init, signal: guard.signal }));
+  guard.reached = true;
   guard.alive();
   if (!res.ok) throw new Error(describeFailure(res.status));
   return res;
@@ -178,6 +273,8 @@ async function probe(url, fetchImpl) {
       DEADLINES.DOWNLOAD_HEAD_MS,
       'HEAD',
     );
+    // A refusal's headers describe the error page, not the file.
+    if (!res.ok) return { bytes: null, ranges: false };
     const get = (k) => (typeof res.headers?.get === 'function' ? res.headers.get(k) : undefined);
     const len = Number(get('content-length'));
     return {
@@ -187,7 +284,7 @@ async function probe(url, fetchImpl) {
   } catch (error) {
     controller.abort();
     // A host that refuses HEAD is not a host that cannot serve the file.
-    return { bytes: null, ranges: false, timedOut: error instanceof DeadlineError };
+    return { bytes: null, ranges: false, timedOut: asTimeout(error) instanceof DeadlineError };
   }
 }
 
@@ -209,6 +306,7 @@ async function probe(url, fetchImpl) {
 async function downloadFile(url, destPath, opts = {}) {
   const { connections = 8, expectedBytes, fetchImpl, onProgress, minChunkBytes = MIN_CHUNK_BYTES } = opts;
   if (typeof fetchImpl !== 'function') throw new Error('downloadFile requires fetchImpl');
+  const quit = shutdownSignal.signal;
 
   // Already here and the right size? Nothing to do. This is the entire point of
   // the exercise — a second launch must not touch the network.
@@ -224,6 +322,7 @@ async function downloadFile(url, destPath, opts = {}) {
   if (fs.existsSync(partPath)) fs.rmSync(partPath, { force: true });
 
   const info = await probe(url, fetchImpl);
+  quit.throwIfAborted();
   const total = expectedBytes || info.bytes;
   const useRanges = info.ranges && total && connections > 1;
 
@@ -232,13 +331,15 @@ async function downloadFile(url, destPath, opts = {}) {
 
   const handle = await fs.promises.open(partPath, 'w');
   const guard = createStallGuard(path.basename(destPath));
+  const untie = tieToShutdown(quit, partPath, guard);
   try {
+    quit.throwIfAborted();
     if (!useRanges) {
       // One stream. Correct everywhere, just slower — and the only option when
       // the server will not do ranges.
       const res = await guardedGet(url, {}, fetchImpl, guard,
         (status) => `HTTP ${status} fetching ${url}`);
-      await drainTo(handle, res, 0, bump, guard);
+      await drainTo(handle, res, 0, bump, guard, total);
     } else {
       const ranges = planRanges(total, connections, minChunkBytes);
       await runAll(ranges.map(({ start, end }) => async () => {
@@ -246,16 +347,17 @@ async function downloadFile(url, destPath, opts = {}) {
           (status) => `HTTP ${status} on range ${start}-${end}`);
         // Positional writes: a chunk lands at its offset regardless of the order
         // it completes in, which is the whole reason these can run concurrently.
-        await drainTo(handle, res, start, bump, guard);
+        await drainTo(handle, res, start, bump, guard, end - start + 1);
       }), guard);
     }
   } catch (err) {
     guard.fail(err);
     await handle.close();
     fs.rmSync(partPath, { force: true });
-    throw err;
+    throw downloadFailure(err, destPath, guard.reached);
   } finally {
     guard.done();
+    untie();
   }
   await handle.close();
 
@@ -267,6 +369,7 @@ async function downloadFile(url, destPath, opts = {}) {
 
   // Atomic: the destination either does not exist or is complete. Never partial.
   fs.renameSync(partPath, destPath);
+  connectTimeouts.delete(destPath);
   return { path: destPath, bytes: written, fromCache: false };
 }
 
@@ -296,6 +399,7 @@ async function downloadParts(urls, destPath, opts = {}) {
   } = opts;
   if (typeof fetchImpl !== 'function') throw new Error('downloadParts requires fetchImpl');
   if (!Array.isArray(urls) || urls.length === 0) throw new Error('downloadParts requires at least one url');
+  const quit = shutdownSignal.signal;
 
   if (expectedBytes && fs.existsSync(destPath) && fs.statSync(destPath).size === expectedBytes) {
     onProgress?.({ loaded: expectedBytes, total: expectedBytes });
@@ -311,14 +415,17 @@ async function downloadParts(urls, destPath, opts = {}) {
   // assuming that yields a file of exactly the right size and entirely the wrong
   // contents, which only surfaces when the model fails to load.
   const probes = await Promise.all(urls.map((u) => probe(u, fetchImpl)));
+  quit.throwIfAborted();
   // Without the size of an earlier part, the later parts have no offset. Say so
   // now rather than after gigabytes have been fetched into the wrong places.
   const unsized = probes.slice(0, -1).filter((p) => !p.bytes);
   if (unsized.length) {
     const message = `could not determine the size of every part of ${path.basename(destPath)}`;
     // A timed-out HEAD must stay a timeout, so the caller retries this download.
-    if (unsized.some((p) => p.timedOut)) throw new DeadlineError(`${message}: HEAD`, DEADLINES.DOWNLOAD_HEAD_MS);
-    throw new Error(message);
+    const error = unsized.some((p) => p.timedOut)
+      ? new DeadlineError(`${message}: HEAD`, DEADLINES.DOWNLOAD_HEAD_MS)
+      : new Error(message);
+    throw downloadFailure(error, destPath, false);
   }
   const offsets = [];
   let base = 0;
@@ -330,7 +437,9 @@ async function downloadParts(urls, destPath, opts = {}) {
 
   const handle = await fs.promises.open(partPath, 'w');
   const guard = createStallGuard(path.basename(destPath));
+  const untie = tieToShutdown(quit, partPath, guard);
   try {
+    quit.throwIfAborted();
     // Build ONE flat list of requests across every part, then run it all
     // concurrently. How many parts a file was split into is a packaging detail
     // — GitHub caps an asset at 2 GB — and must not decide how many connections
@@ -343,7 +452,9 @@ async function downloadParts(urls, destPath, opts = {}) {
         jobs.push(async () => {
           const res = await guardedGet(url, {}, fetchImpl, guard,
             (status) => `HTTP ${status} fetching ${url}`);
-          await drainTo(handle, res, offsets[i], bump, guard);
+          // The last part may be unsized: then it is whatever the file still needs.
+          const whole = bytes || (expectedBytes ? expectedBytes - offsets[i] : null);
+          await drainTo(handle, res, offsets[i], bump, guard, whole);
         });
         return;
       }
@@ -351,7 +462,7 @@ async function downloadParts(urls, destPath, opts = {}) {
         jobs.push(async () => {
           const res = await guardedGet(url, { headers: { Range: `bytes=${r.start}-${r.end}` } }, fetchImpl, guard,
             (status) => `HTTP ${status} on ${url} range ${r.start}-${r.end}`);
-          await drainTo(handle, res, offsets[i] + r.start, bump, guard);
+          await drainTo(handle, res, offsets[i] + r.start, bump, guard, r.end - r.start + 1);
         });
       }
     });
@@ -361,9 +472,10 @@ async function downloadParts(urls, destPath, opts = {}) {
     guard.fail(err);
     await handle.close();
     fs.rmSync(partPath, { force: true });
-    throw err;
+    throw downloadFailure(err, destPath, guard.reached);
   } finally {
     guard.done();
+    untie();
   }
   await handle.close();
 
@@ -374,7 +486,10 @@ async function downloadParts(urls, destPath, opts = {}) {
   }
 
   fs.renameSync(partPath, destPath);
+  connectTimeouts.delete(destPath);
   return { path: destPath, bytes: written, fromCache: false };
 }
 
-module.exports = { planRanges, downloadFile, downloadParts, MIN_CHUNK_BYTES };
+module.exports = {
+  planRanges, downloadFile, downloadParts, abortAllDownloads, MIN_CHUNK_BYTES, MAX_CONNECT_TIMEOUTS,
+};
