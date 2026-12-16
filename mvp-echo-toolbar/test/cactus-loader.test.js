@@ -107,13 +107,19 @@ describe('cactus loader: runner lookup', () => {
     assert.strictEqual(cactus.binaryName('linux'), 'cactus');
   });
 
-  test('the repo really ships cactus-bin/cactus.exe with its licence and notice', () => {
+  test('the repo ships the cactus licence and notice; the exe is pinned in engines.lock.json (and verified when fetched)', () => {
     const dir = path.join(__dirname, '..', 'cactus-bin');
-    for (const f of ['cactus.exe', 'LICENSE.txt', 'NOTICE.txt']) assert.ok(fs.existsSync(path.join(dir, f)), f);
-    assert.strictEqual(
-      require('crypto').createHash('sha256').update(fs.readFileSync(path.join(dir, 'cactus.exe'))).digest('hex'),
-      '3727bc70f4ad4f5dcf3719b90ec01a3a5cbf7a79da9db8424b8ea64c7c4db1b2',
-    );
+    for (const f of ['LICENSE.txt', 'NOTICE.txt']) assert.ok(fs.existsSync(path.join(dir, f)), f);
+    // cactus.exe is gitignored and fetched by scripts/fetch-engines.mjs, so a fresh checkout (CI gate) has no exe:
+    // the pin is the always-checked contract, the bytes are checked wherever the exe has been fetched.
+    const lock = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'engines.lock.json'), 'utf8'));
+    const eng = lock.engines.find((e) => e.name === 'cactus');
+    const pin = eng.extract.find((x) => /cactus\.exe$/.test(x.to));
+    assert.strictEqual(pin.sha256 || eng.sha256, '3727bc70f4ad4f5dcf3719b90ec01a3a5cbf7a79da9db8424b8ea64c7c4db1b2');
+    const exe = path.join(dir, 'cactus.exe');
+    if (fs.existsSync(exe)) {
+      assert.strictEqual(require('crypto').createHash('sha256').update(fs.readFileSync(exe)).digest('hex'), eng.sha256);
+    }
   });
 });
 
@@ -260,11 +266,16 @@ describe('local-whistle registry row', () => {
 describe('scripts/lib/wine-cactus.mjs', () => {
   test('points MVP_CACTUS_BIN at the bundled exe, keeps an explicit override, reports a missing exe', async () => {
     const lib = await import('../scripts/lib/wine-cactus.mjs');
-    const repo = path.join(__dirname, '..');
-    const env = {};
-    assert.deepStrictEqual(lib.useBundledCactusExe(repo, env), { ok: true, path: path.join(repo, 'cactus-bin', 'cactus.exe') });
-    assert.strictEqual(env.MVP_CACTUS_BIN, path.join(repo, 'cactus-bin', 'cactus.exe'));
-    assert.strictEqual(lib.useBundledCactusExe(repo, { MVP_CACTUS_BIN: __filename }).path, __filename);
+    // A throwaway repo root with a stand-in exe: the real one is fetched, not committed, so it may be absent.
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'wine-cactus-'));
+    try {
+      fs.mkdirSync(path.join(repo, 'cactus-bin'));
+      fs.writeFileSync(path.join(repo, 'cactus-bin', 'cactus.exe'), 'x');
+      const env = {};
+      assert.deepStrictEqual(lib.useBundledCactusExe(repo, env), { ok: true, path: path.join(repo, 'cactus-bin', 'cactus.exe') });
+      assert.strictEqual(env.MVP_CACTUS_BIN, path.join(repo, 'cactus-bin', 'cactus.exe'));
+      assert.strictEqual(lib.useBundledCactusExe(repo, { MVP_CACTUS_BIN: __filename }).path, __filename);
+    } finally { fs.rmSync(repo, { recursive: true, force: true }); }
     const miss = lib.useBundledCactusExe('/nonexistent-repo', {});
     assert.strictEqual(miss.ok, false);
     assert.match(miss.reason, /missing/);

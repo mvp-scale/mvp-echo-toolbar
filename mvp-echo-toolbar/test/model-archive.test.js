@@ -102,7 +102,8 @@ function setup(archiveBytes, { row = archiveRow(archiveBytes), host = fakeHost(a
   return { root, installs, installer, host, row, events };
 }
 
-const rootEntries = (root) => fs.readdirSync(root, { recursive: true }).map(String).sort();
+// Windows lists nested entries with backslashes; compare in one OS-neutral form.
+const rootEntries = (root) => fs.readdirSync(root, { recursive: true }).map((e) => String(e).split(path.sep).join('/')).sort();
 const read = (root, rel) => fs.readFileSync(path.join(root, ...rel.split('/')));
 
 /** A fake extractor: writes `entries` ({name: Buffer|fn(destPath)}) into dest and records its call. */
