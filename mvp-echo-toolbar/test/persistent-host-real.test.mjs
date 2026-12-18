@@ -10,6 +10,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ph = require('../app/stt/persistent-host');
+const { nodeUtilityFork } = require('../testkit/node-utility-fork');
 
 const MODEL = path.join(ROOT, 'sherpa_onnx_models/sherpa-onnx-nemo-parakeet-tdt_ctc-110m-en-int8');
 const WAV = path.join(ROOT, 'test/fixtures/wine-ref/ref.wav');
@@ -24,7 +25,8 @@ test('the real addon decodes the reference clip through createWorkerHost; warm i
   assert.ok(fs.existsSync(path.join(ROOT, 'node_modules/sherpa-onnx-node')), 'sherpa-onnx-node is not installed: run npm install');
   assert.ok(fs.existsSync(path.join(MODEL, 'model.int8.onnx')), 'the bundled 110M model is missing from the repo');
   const logs = [];
-  const pool = new ph.PersistentHostPool({ log: (m) => logs.push(m) }); // default backend = addon, real createAddonHost
+  // default backend = addon, real createAddonHost; Node stands in for Electron's utilityProcess
+  const pool = new ph.PersistentHostPool({ log: (m) => logs.push(m), fork: nodeUtilityFork });
   try {
     const t0 = Date.now();
     const cold = await pool.transcribe(WAV, ctx());

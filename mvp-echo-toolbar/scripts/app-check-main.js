@@ -97,6 +97,10 @@ globalThis.__appCheck = {
   /** Every non-loopback request attempted since launch (must stay empty). */
   violations: () => violations.slice(),
   clipboard: () => require('electron').clipboard.readText(),
+  /** PIDs of the CPU engine's utility process (its serviceName). */
+  engineProcesses: () => require('electron').app.getAppMetrics().filter((m) => m.name === 'mvp-echo-stt').map((m) => m.pid),
+  /** Crash it the way a native fault would, from outside. */
+  crashEngineProcess: () => { const pids = globalThis.__appCheck.engineProcesses(); for (const pid of pids) process.kill(pid, 'SIGSEGV'); return pids; },
   gpuInfo: () => require('electron').app.getGPUFeatureStatus(),
 };
 

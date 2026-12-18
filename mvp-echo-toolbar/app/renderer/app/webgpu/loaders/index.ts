@@ -21,6 +21,7 @@ function gated(loader: WebGpuLoader): WebGpuLoader {
   return {
     name: loader.name,
     runtime: loader.runtime,
+    loadProof: loader.loadProof,
     async load(spec, env) {
       const r = await loader.load(spec, env);
       if (r.ok && spec.speechGate) {
@@ -29,6 +30,7 @@ function gated(loader: WebGpuLoader): WebGpuLoader {
         model.transcribe = async (audio, sampleRate, options) => (gateSpeech(audio, sampleRate).speech
           ? run(audio, sampleRate, options)
           : { text: '', metrics: { noSpeech: 1 }, processingTimeMs: 0 });
+        delete model.transcribeBatch; // a gated model goes window by window, through the gate above
       }
       return r;
     },

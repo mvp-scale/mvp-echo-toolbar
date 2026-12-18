@@ -8,6 +8,7 @@
  *       registry row; the loader named in it does the loading (loaders/index.ts).
  *       A legacy `urls` map is read as a parakeet-js spec.
  *   { type: 'transcribe', audio: Float32Array, sampleRate: number, words?: boolean }
+ *   { type: 'transcribe-batch', audios: Float32Array[], sampleRate: number, words?: boolean }
  *   { type: 'stream', audio: Float32Array, start: boolean, end: boolean }   native streaming models: new audio only
  *   { type: 'dispose' }
  *
@@ -19,12 +20,12 @@
  */
 
 import { LoadError, createDeviceLossWatch, errorForLog } from './failure-kind';
-import { loadWithSpec, specFromMessage } from './loaders';
+import { getLoader, loadWithSpec, specFromMessage } from './loaders';
 import type { LoadSpec, LoadedModel, LoaderEnv } from './loaders';
 import type { ModelStream } from './loaders/types';
 import { requireLocalOrtWasmPaths } from './ort-wasm';
 import { loadCanaryClip, type CanaryClip } from './canary-clip';
-import { finishProof, proofKind, runPreProbes, skipLoadProof, skippedProof, type PreRun, type Proof } from './load-proof';
+import { finishProof, proofFor, runPreProbes, skipLoadProof, skippedProof, type PreRun, type Proof } from './load-proof';
 import { acquireOrtDevice, setAllowSoftwareGpu, type OrtDevice } from './ort-device';
 
 let model: LoadedModel | null = null;
@@ -47,6 +48,9 @@ self.onmessage = async (event: MessageEvent) => {
       case 'transcribe':
         await transcribe(msg.audio, msg.sampleRate, msg.words === true);
         break;
+      case 'transcribe-batch':
+        await transcribeBatch(msg.audios, msg.sampleRate, msg.words === true);
+        break;
       case 'stream':
         await stream(msg.audio, msg.start === true, msg.end === true);
         break;
@@ -55,7 +59,7 @@ self.onmessage = async (event: MessageEvent) => {
         break;
     }
   } catch (err) {
-    const lostDevice = (msg.type === 'transcribe' || msg.type === 'stream') && await lossWatch.wasLost();
+    const lostDevice = (msg.type === 'transcribe' || msg.type === 'transcribe-batch' || msg.type === 'stream') && await lossWatch.wasLost();
     self.postMessage({
       type: 'error',
       message: err instanceof Error ? err.message : String(err),
@@ -118,16 +122,16 @@ async function init(
 
   // GPU load proof (load-proof.ts): the canary clip, then (device loaders) the default-limits and reference decodes BEFORE the
   // production load, so the production model is the one left loaded and only one GPU engine is alive at a time.
-  const kind = proofKind(spec.loader, backend);
-  const skipProof = kind !== 'none' && skipLoadProof();
-  const canary: CanaryClip | null = kind !== 'none' && !skipProof ? (injectedCanary ?? await loadCanaryClip()) : null;
+  const plan = proofFor(getLoader(spec.loader)?.loadProof, backend);
+  const skipProof = !!plan && skipLoadProof();
+  const canary: CanaryClip | null = plan && !skipProof ? (injectedCanary ?? await loadCanaryClip()) : null;
   let pre: PreRun[] = [];
-  if (canary && kind === 'device') {
+  if (canary && plan?.kind === 'differential') {
     pre = await runPreProbes(loadWithSpec, spec, env, canary, async () => {
       model = null;
       try { lossWatchDevice?.destroy(); } catch { /* ok */ }
       lossWatchDevice = null; gateGpu = null;
-    });
+    }, plan.wasmReference);
   }
 
   const result = await loadWithSpec(spec, env);
@@ -140,9 +144,9 @@ async function init(
   }
   model = result.model;
   let proof: Proof | undefined;
-  if (kind !== 'none') {
+  if (plan) {
     try {
-      proof = canary ? await finishProof(kind, result.model, canary, pre, Number((spec.loaderOptions as any)?.canaryMaxWer) || undefined, spec.loader) : skippedProof('test flag __mvpSkipLoadProof');
+      proof = canary ? await finishProof(plan, result.model, canary, pre, Number((spec.loaderOptions as any)?.canaryMaxWer) || undefined) : skippedProof('test flag __mvpSkipLoadProof');
     } catch (e) {
       try { await result.model.release?.(); } catch { /* ok */ }
       model = null;
@@ -203,6 +207,23 @@ async function transcribe(audio: Float32Array, sampleRate: number, words = false
     confidence: result.confidence,
     metrics: result.metrics ?? {},
   });
+}
+
+/** Recorded windows together, where the model can; otherwise one after the other. */
+async function transcribeBatch(audios: Float32Array[], sampleRate: number, words = false): Promise<void> {
+  if (!model) {
+    self.postMessage({ type: 'error', message: 'Model not loaded', phase: 'device' });
+    return;
+  }
+  model.reset?.();
+  const options = words ? { words: true } : undefined;
+  let results;
+  if (model.transcribeBatch) results = await model.transcribeBatch(audios, sampleRate, options);
+  else {
+    results = [];
+    for (const audio of audios) { model.reset?.(); results.push(await model.transcribe(audio, sampleRate, options)); }
+  }
+  self.postMessage({ type: 'transcription-batch-result', results: results.map((r) => ({ text: r.text, ...(r.words ? { words: r.words } : {}) })) });
 }
 
 async function stream(audio: Float32Array, start: boolean, end: boolean): Promise<void> {

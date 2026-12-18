@@ -216,4 +216,4 @@ function wrap(b: Built): WhistleLoaded {
 }
 
 /** Registered under 'whistle-js' in loaders/index.ts (the captain's file). */
-export const whistleJs: WebGpuLoader = { name: 'whistle-js', runtime: true, load };
+export const whistleJs: WebGpuLoader = { name: 'whistle-js', runtime: true, loadProof: { kind: 'differential', wasmReference: true }, load };

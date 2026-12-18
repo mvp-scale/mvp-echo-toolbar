@@ -19,6 +19,8 @@ import type { LoadResult, LoadSpec, LoadedModel, LoaderEnv, ModelStream, WebGpuL
 const REQUIRED = ['encoderUrl', 'encoderDataUrl', 'decoderUrl', 'joinerUrl', 'tokenizerUrl'] as const;
 const RATE = 16000;
 const MAX_SYMBOLS = 10;
+/** Silence in front of a stream's first audio, so the first word has something before it. */
+const LEAD_S = 0.08;
 /** Silence fed after the last audio so the last words come out. */
 const TAIL_S = 0.6;
 /** Encoder cache shapes of the 560 ms export; a row's loaderOptions may override them. */
@@ -89,6 +91,7 @@ const dataOf = async (t: any): Promise<any> => (typeof t.getData === 'function' 
 function openStream(ort: any, s: Sessions, tokens: string[], options: Record<string, any>): ModelStream {
   const blank = tokens.length - 1;
   const frames = createFrameStream();
+  frames.push(new Float32Array(Math.round(LEAD_S * RATE)));
   const zeros = (dims: number[]) => new ort.Tensor('float32', new Float32Array(dims.reduce((a, b) => a * b, 1)), dims);
   const [signal, length, inChannel, inTime, inLen] = s.encoder.inputNames;
   const [encOut] = s.encoder.outputNames;
@@ -220,4 +223,9 @@ async function load(spec: LoadSpec, env: LoaderEnv): Promise<LoadResult> {
   }
 }
 
-export const nemotronStream: WebGpuLoader = { name: 'nemotron-stream', runtime: true, load };
+export const nemotronStream: WebGpuLoader = {
+  name: 'nemotron-stream',
+  runtime: true,
+  loadProof: { kind: 'canary', why: 'the streaming model is loaded once: default limits were never measured for it' },
+  load,
+};

@@ -13,9 +13,10 @@ const bad = (terminal = false) => ({ ok: false, code: 'run-failed', error: 'it f
  * A recording described as spans of sound: `[[from, to], ...]` seconds are loud,
  * the rest silent. `reply(call)` answers each decode.
  */
-function rig({ sound = [[0, 600]], reply = () => ok('words'), cfg = liveConfigFor('local'), to16k } = {}) {
+function rig({ sound = [[0, 600]], soft = [], reply = () => ok('words'), cfg = liveConfigFor('local'), to16k, vad } = {}) {
   const calls = []; const views = []; const logs = []; const terminals = [];
-  const sample = (i) => (sound.some(([a, b]) => i >= a * SR && i < b * SR) ? 0.1 : 0);
+  const within = (spans, i) => spans.some(([a, b]) => i >= a * SR && i < b * SR);
+  const sample = (i) => (within(sound, i) ? 0.1 : within(soft, i) ? 0.04 : 0);
   const span = (from, to) => {
     const out = new Float32Array(Math.max(0, Math.round(to * SR) - Math.round(from * SR)));
     for (let i = 0; i < out.length; i++) out[i] = sample(Math.round(from * SR) + i);
@@ -25,7 +26,7 @@ function rig({ sound = [[0, 600]], reply = () => ok('words'), cfg = liveConfigFo
     cfg,
     readRaw: (a, b) => ({ pcm: span(a, b), rate: SR }),
     to16k: to16k ?? (async (p) => p),
-    vad: energyVad(),
+    vad: vad ?? energyVad(),
     transcribe: async (pcm, c) => { calls.push({ seconds: pcm.length / SR, ...c }); return reply(calls.length, pcm); },
     publish: (v) => views.push(v),
     onTerminal: (r) => terminals.push(r),
@@ -228,5 +229,31 @@ describe('native streaming', () => {
     assert.strictEqual(r.committed(), '');
     await r.to(4);
     assert.strictEqual(r.committed(), 'ls minus la');
+  });
+});
+
+describe('speech threshold hysteresis', () => {
+  // loud = 0.6 (above the 0.5 entry), soft = 0.4 (between exit and entry), silence = 0
+  const graded = { async probability(f) { const m = Math.max(...f); return m > 0.08 ? 0.6 : m > 0 ? 0.4 : 0; } };
+
+  test('the exit threshold sits 0.15 below the entry threshold', () => {
+    const c = liveConfigFor('local');
+    assert.strictEqual(c.speechProb, 0.5);
+    assert.strictEqual(c.speechExitProb, 0.35);
+    assert.strictEqual(liveConfigFor('webgpu', { streaming: true }).speechExitProb, 0.35);
+  });
+
+  test('speech that fades below the entry threshold is still speech: no commit', async () => {
+    const r = rig({ sound: [[0, 1]], soft: [[1, 3]], vad: graded, reply: () => ok('git status'), cfg: liveConfigFor('local', { emit: 'sentence' }) });
+    await r.to(2.8);
+    assert.strictEqual(r.committed(), '');
+    await r.to(4);
+    assert.strictEqual(r.committed(), 'git status');
+  });
+
+  test('a soft sound alone never starts speech', async () => {
+    const r = rig({ sound: [], soft: [[0, 3]], vad: graded });
+    await r.to(3);
+    assert.strictEqual(r.calls.length, 0);
   });
 });

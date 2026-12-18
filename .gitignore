@@ -117,3 +117,4 @@ mvp-echo-toolbar/vite.config.d.ts
 # project root. Nothing loads it; getPreloadPath() resolves ../preload/preload.js
 # relative to app/main. Ignored so it can't be mistaken for the real file.
 mvp-echo-toolbar/preload.js
+mvp-echo-toolbar/_review/full-scan/research/asr_results/final_handoff.zip

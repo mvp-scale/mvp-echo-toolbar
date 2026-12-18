@@ -61,6 +61,10 @@ class TrayManager {
     this.liveTyping = false;
     /** The live key's label, for the menu. */
     this.liveShortcutLabel = null;
+    /** The latest notice to the user: in the menu until the next recording (see notices.js). */
+    this.notice = null;
+    /** True until the next state change: the tooltip carries the notice. */
+    this.noticeFresh = false;
     this.doneTimeout = null;
     this.onTogglePopup = null;
     this.onQuit = null;
@@ -120,6 +124,7 @@ class TrayManager {
 
   updateContextMenu() {
     const contextMenu = Menu.buildFromTemplate([
+      ...(this.notice ? [{ label: this.notice.slice(0, MAX_TOOLTIP), enabled: false }, { type: 'separator' }] : []),
       {
         label: 'Show Transcription',
         click: () => this.onTogglePopup(),
@@ -185,6 +190,21 @@ class TrayManager {
     this._render();
   }
 
+  /** A notice the OS cannot suppress: in the tooltip until the state moves on, and in the menu. */
+  setNotice(text) {
+    this.notice = text || null;
+    this.noticeFresh = !!this.notice;
+    if (!this.tray) return;
+    this.updateContextMenu();
+    this._render();
+  }
+
+  /** Windows' own tray balloon, for when a toast does not work. Absent elsewhere. */
+  balloon({ title, content }) {
+    if (typeof this.tray?.displayBalloon !== 'function') return;
+    this.tray.displayBalloon({ title, content, iconType: 'warning' });
+  }
+
   /** The capture window's account of "nothing transient is happening". */
   setBaseline(state, detail) {
     if (!STATES[state]) return;
@@ -214,6 +234,12 @@ class TrayManager {
       this.doneTimeout = null;
     }
 
+    // A new recording is a new action: the old notice has had its turn.
+    if (state === 'recording' && this.state !== 'recording' && this.notice) {
+      this.notice = null;
+      this.updateContextMenu();
+    }
+    this.noticeFresh = false;
     this.state = state;
     // Replaced by every call, so a detail cannot outlive the state that carried
     // it — a percentage still sitting on "Ready" would be a lie.
@@ -241,6 +267,7 @@ class TrayManager {
       // A download's detail is its percentage; any other replaces the text.
       tooltip = this.state === 'downloading' ? `${base} ${this.detail}` : `MVP-Echo - ${this.detail}`;
     }
+    if (this.noticeFresh && !dead) tooltip = `MVP-Echo - ${this.notice}`;
     if (this.liveHotkeyProblem) {
       // Keep the suffix whole: cut the front, not the claim about the live key.
       const suffix = ` · live hotkey ${this.liveHotkeyProblem} not working`;

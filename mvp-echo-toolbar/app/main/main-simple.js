@@ -5,6 +5,7 @@ const fs = require('fs');
 
 const { EngineManager } = require('../stt/engine-manager');
 const TrayManager = require('./tray-manager');
+const { createNotices } = require('./notices');
 const { log, clearLog, getLogPath, flushSync } = require('./logger');
 const { modelDir } = require('./model-store');
 const { createModelIpc } = require('./model-ipc');
@@ -199,6 +200,8 @@ if (!gotTheLock) {
 // second (MP-09).
 const engineManager = new EngineManager();
 const trayManager = new TrayManager();
+// Windows toasts are filed under this id (the build's appId). The method exists on Windows only.
+if (typeof app.setAppUserModelId === 'function') app.setAppUserModelId('com.mvpecho.toolbar');
 
 // ── Startup Cleanup (Boy Scout: leave no trace) ──
 
@@ -567,13 +570,14 @@ function discardCaptureWindow() {
   if (isAlive(old)) old.destroy();
 }
 
-/** A system notification; the log line is the fallback. Only after app ready. */
-function notifyUser(title, body) {
-  try {
-    const { Notification } = require('electron');
-    if (Notification && Notification.isSupported()) new Notification({ title, body }).show();
-  } catch (e) { log(`Notification failed: ${e && e.message}`); }
-}
+/** Tray state first, then a toast, then a tray balloon (notices.js). Only after app ready. */
+const notices = createNotices({
+  getNotification: () => require('electron').Notification,
+  showState: (text) => trayManager.setNotice(text),
+  balloon: (b) => trayManager.balloon(b),
+  log,
+});
+const notifyUser = (title, body) => notices.notify(title, body);
 
 /** Is there audio in the capture window that goes with it: recording, transcribing or kept for retry? */
 function captureHoldsAudio() {
@@ -1070,10 +1074,7 @@ app.whenReady().then(async () => {
     onState: (s) => { try { trayManager.setLiveTyping(s === 'listening'); } catch (_e) { /* tray not built yet */ } },
     notify: (message) => {
       log(`Live typing notice: ${message}`);
-      try {
-        const { Notification } = require('electron');
-        if (Notification && Notification.isSupported()) new Notification({ title: 'MVP-Echo live typing', body: message }).show();
-      } catch (_e) { /* the log line above is the fallback */ }
+      notifyUser('MVP-Echo live typing', message);
     },
     log,
   });

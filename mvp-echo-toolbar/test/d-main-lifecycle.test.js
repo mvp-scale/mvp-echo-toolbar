@@ -114,8 +114,13 @@ async function loadMain({ t, argv = [], gotLock = true, files = {}, register, tm
     unregisterAll: () => h.shortcuts.clear(),
   };
   h.notifications = [];
-  class Notification {
-    constructor(o) { this.o = o; }
+  h.toasts = [];
+  h.balloons = [];
+  h.appUserModelId = null;
+  app.setAppUserModelId = (id) => { h.appUserModelId = id; };
+  Tray.prototype.displayBalloon = (o) => h.balloons.push(o);
+  class Notification extends EventEmitter {
+    constructor(o) { super(); this.o = o; h.toasts.push(this); }
     static isSupported() { return true; }
     show() { h.notifications.push(this.o); }
   }
@@ -240,6 +245,19 @@ describe('a lost capture window says what was lost', () => {
       assert.strictEqual(lost(h).length, 1, JSON.stringify(h.notifications));
     });
   }
+
+  test('the tray says it first, and a toast that fails becomes a tray balloon', async (t) => {
+    const h = await loadMain({ t });
+    assert.strictEqual(h.appUserModelId, 'com.mvpecho.toolbar');
+    await h.press();
+    await h.invoke('tray:update-state', 'recording');
+    await h.crash();
+    assert.ok(h.tray.menu.some((i) => /lost/i.test(i.label || '')), 'the tray menu carries the notice');
+    assert.deepStrictEqual(h.balloons, []);
+    h.toasts.at(-1).emit('failed', {}, 'no start menu shortcut');
+    assert.strictEqual(h.balloons.length, 1);
+    assert.match(h.balloons[0].content, /lost/i);
+  });
 
   test('while idle: no notification', async (t) => {
     const h = await loadMain({ t });

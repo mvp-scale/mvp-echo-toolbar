@@ -2,7 +2,7 @@
  * Persistent CPU host: keeps ONE sherpa model resident between dictations
  * instead of spawning sherpa-onnx-offline (which reloads the model on every call).
  *
- * Default backend 'addon': the sherpa-onnx-node addon in a worker thread (no
+ * Default backend 'addon': the sherpa-onnx-node addon in a utility process (no
  * server, no socket). Legacy backend 'websocket' (opt-in only) drives
  * sherpa-onnx-offline-websocket-server over loopback.
  *
@@ -10,6 +10,8 @@
  * that is not a clean answer resolves `{success:false, fallback:true, ...}` and
  * the caller runs the ordinary spawn-per-call path. After a failure the host is
  * left alone for `cooldownMs` so a broken server is not respawned on every call.
+ * A host process that dies (native crash, deadline) is restarted sooner, with a
+ * doubling backoff capped at `cooldownMs`, at most MAX_RESTARTS times in a row.
  *
  * Creates no files (the server's log goes to the null device) and logs sizes
  * and timings only, never text. Cactus is declined: its runner has no audio
@@ -30,6 +32,8 @@ const { trackChild } = require('../../main/child-registry');
 const START_TIMEOUT_MS = 90000;
 const CALL_TIMEOUT_MS = 120000;
 const COOLDOWN_MS = 5 * 60 * 1000;
+const RESTART_BACKOFF_MS = 2000;
+const MAX_RESTARTS = 5;
 const DECLINED_LOADERS = new Set(['cactus']);
 
 const decline = (error) => ({ success: false, text: '', fallback: true, error });
@@ -66,7 +70,7 @@ class PersistentHostPool {
    */
   constructor(o = {}) {
     this.backend = o.backend || 'addon';
-    this.createAddonHost = o.createAddonHost || ((a) => addonBackend.createWorkerHost({ ...a, timeoutMs: o.startTimeoutMs || START_TIMEOUT_MS, decodeTimeoutMs: this.callTimeoutMs }));
+    this.createAddonHost = o.createAddonHost || ((a) => addonBackend.createWorkerHost({ ...a, timeoutMs: o.startTimeoutMs || START_TIMEOUT_MS, decodeTimeoutMs: this.callTimeoutMs, fork: o.fork }));
     this.enabled = o.enabled !== undefined ? !!o.enabled : process.env.MVP_PERSISTENT_HOST !== '0';
     this.spawnImpl = o.spawnImpl || spawn;
     this.WebSocketImpl = o.WebSocketImpl || globalThis.WebSocket;
@@ -82,6 +86,9 @@ class PersistentHostPool {
     this._starting = null;     // {key, promise}
     this._chain = Promise.resolve();
     this._failedUntil = new Map();
+    this._crashes = new Map(); // modelId -> host deaths in a row
+    this.restartBackoffMs = o.restartBackoffMs !== undefined ? o.restartBackoffMs : RESTART_BACKOFF_MS;
+    this.now = o.now || Date.now;
     this._lastFallback = new Map(); // modelId -> reason of the latest spawn-per-call fallback
   }
 
@@ -105,7 +112,7 @@ class PersistentHostPool {
    */
   stateFor(modelId) {
     const until = this._failedUntil.get(modelId) || 0;
-    const backoffSeconds = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    const backoffSeconds = Number.isFinite(until) ? Math.max(0, Math.ceil((until - this.now()) / 1000)) : 0;
     const resident = !!(this.host && this.host.key === modelId && !this.host.dead);
     let fallbackReason = this._lastFallback.get(modelId) || null;
     if (!fallbackReason && !resident && !this.enabled) fallbackReason = 'persistent host is off';
@@ -122,8 +129,8 @@ class PersistentHostPool {
       const serverPath = this._fixedServer ? this._serverPath : wire.serverPathFor(ctx.binaryPath);
       if (!serverPath) return decline('the websocket server is not installed beside the sherpa executable');
       const key = ctx.modelId;
-      const until = this._failedUntil.get(key) || 0;
-      if (Date.now() < until) return decline('persistent host backing off after a failure');
+      const held = this._heldBack(key);
+      if (held) return decline(held);
 
       let wav;
       try { wav = wire.decodeWav16(fs.readFileSync(audioPath)); } catch (err) { return decline(`audio not readable by the host: ${err.message}`); }
@@ -148,21 +155,23 @@ class PersistentHostPool {
 
   async _transcribeAddon(audioPath, ctx, t0) {
     const key = ctx.modelId;
-    if (Date.now() < (this._failedUntil.get(key) || 0)) return decline('persistent host backing off after a failure');
+    const held = this._heldBack(key);
+    if (held) return decline(held);
     const cfg = addonBackend.configFromArgs(ctx.args);
     if (!cfg.ok) return decline(cfg.error);
     let wav;
     try { wav = wire.decodeWav16(fs.readFileSync(audioPath)); } catch (err) { return decline(`audio not readable by the host: ${err.message}`); }
     let host;
     try { host = await this._ensureAddon(key, cfg.config); } catch (err) {
-      this._fail(key, `start failed: ${err.message}`);
+      this._fail(key, `start failed: ${err.message}`, err);
       return decline(`persistent host start failed: ${err.message}`);
     }
     let text;
     try { text = await host.impl.decode(wav.samples, wav.sampleRate); } catch (err) {
-      this._fail(key, `call failed: ${err.message}`);
+      this._fail(key, `call failed: ${err.message}`, err);
       return decline(`persistent host call failed: ${err.message}`);
     }
+    this._crashes.delete(key);
     const ms = Date.now() - t0;
     this.log(`PersistentHost: ok model=${key} time=${ms}ms chars=${text.length}`);
     return { success: true, text, processingTime: ms, persistent: true };
@@ -175,8 +184,11 @@ class PersistentHostPool {
     const promise = (async () => {
       const t0 = Date.now();
       this.log(`PersistentHost: loading ${key} (addon)`);
-      const impl = await this.createAddonHost({ config });
-      const host = { key, impl, addon: true, dead: false };
+      let host = null;
+      // Only a death with nothing pending comes here; a pending decode reports its own.
+      const onExit = (err) => { if (host && this.host === host) this._fail(key, err.message, err); };
+      const impl = await this.createAddonHost({ config, onExit });
+      host = { key, impl, addon: true, dead: false };
       this.host = host;
       this.log(`PersistentHost: ready model=${key} load=${Date.now() - t0}ms`);
       return host;
@@ -243,9 +255,23 @@ class PersistentHostPool {
     });
   }
 
-  _fail(key, why) {
-    this.log(`PersistentHost: ${why} (model=${key}); persistent=false, using spawn-per-call for ${Math.round(this.cooldownMs / 1000)}s`);
-    this._failedUntil.set(key, Date.now() + this.cooldownMs);
+  /** Why `key` may not use the host right now, or null. */
+  _heldBack(key) {
+    const until = this._failedUntil.get(key) || 0;
+    if (until === Infinity) return `persistent host gave up after ${MAX_RESTARTS} restarts`;
+    return this.now() < until ? 'persistent host backing off after a failure' : null;
+  }
+
+  _fail(key, why, err) {
+    let wait = this.cooldownMs;
+    if (err && err.hostDied) {
+      const n = (this._crashes.get(key) || 0) + 1;
+      this._crashes.set(key, n);
+      wait = n > MAX_RESTARTS ? Infinity : Math.min(this.cooldownMs, this.restartBackoffMs * 2 ** (n - 1));
+    }
+    const until = wait === Infinity ? 'for the rest of this run' : `for ${Math.round(wait / 1000)}s`;
+    this.log(`PersistentHost: ${why} (model=${key}); persistent=false, using spawn-per-call ${until}`);
+    this._failedUntil.set(key, this.now() + wait);
     this._lastFallback.set(key, why);
     this._stopHost();
   }
@@ -268,16 +294,16 @@ class PersistentHostPool {
       if (!this.enabled || DECLINED_LOADERS.has(ctx.loaderName)) return false;
       if (this.backend === 'addon') {
         const cfg = addonBackend.configFromArgs(ctx.args);
-        if (!cfg.ok || Date.now() < (this._failedUntil.get(ctx.modelId) || 0)) return false;
+        if (!cfg.ok || this._heldBack(ctx.modelId)) return false;
         await this._ensureAddon(ctx.modelId, cfg.config);
         return true;
       }
       const serverPath = this._fixedServer ? this._serverPath : wire.serverPathFor(ctx.binaryPath);
-      if (!serverPath || Date.now() < (this._failedUntil.get(ctx.modelId) || 0)) return false;
+      if (!serverPath || this._heldBack(ctx.modelId)) return false;
       await this._ensure(ctx.modelId, serverPath, ctx);
       return true;
     } catch (err) {
-      this._fail(ctx.modelId, `prewarm failed: ${err.message}`);
+      this._fail(ctx.modelId, `prewarm failed: ${err.message}`, err);
       return false;
     }
   }

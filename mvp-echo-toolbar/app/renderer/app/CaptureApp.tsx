@@ -3,7 +3,7 @@ import {
   planCapture, routeRetry, choiceFor, engineOf, FALLBACK_MODEL,
   type CaptureMode, type CapturePlan, type EngineStateRecord,
 } from './capture-plan';
-import { transcribeLong, type DecodeWindow, type RecordedLimits } from './recorded/long-transcribe';
+import { transcribeLong, type DecodeBatch, type DecodeWindow, type RecordedLimits } from './recorded/long-transcribe';
 import {
   trimSilence, collectRecording, runRecordingJob, createKeptRecording, createDeferredDispose,
   canRetry, shouldSalvage, emptyReason, type RecordingJob,
@@ -790,15 +790,20 @@ export default function CaptureApp() {
         if (!reply?.success) throw new Error(String(reply?.error || 'The model could not transcribe this audio'));
         return { text: typeof reply.text === 'string' ? reply.text : '' };
       };
-      const onGpu: DecodeWindow = async (samples, { words }) => {
-        const r: any = await orchestratorRef.current.transcribe(samples.slice(), 16000, words ? { words: true } : undefined);
-        const timed = Array.isArray(r.words)
+      const heard = (r: any) => ({
+        text: r.text ?? '',
+        words: Array.isArray(r.words)
           ? r.words.map((w: any) => ({ text: w.text ?? w.word, start_time: w.start_time ?? w.start, end_time: w.end_time ?? w.end }))
-          : null;
-        return { text: r.text ?? '', words: timed };
-      };
+          : null,
+      });
+      const onGpu: DecodeWindow = async (samples, { words }) =>
+        heard(await orchestratorRef.current.transcribe(samples.slice(), 16000, words ? { words: true } : undefined));
+      // Used only where the model's limits say `batch`.
+      const onGpuBatch: DecodeBatch = async (windows, { words }) =>
+        (await orchestratorRef.current.transcribeBatch(windows, 16000, words ? { words: true } : undefined)).map(heard);
+      const cpu = engineOf(modelId) === 'local';
       const { text } = await transcribeLong(
-        pcm16k, await recordedLimits(modelId), engineOf(modelId) === 'local' ? onCpu : onGpu,
+        pcm16k, await recordedLimits(modelId), cpu ? onCpu : onGpu, cpu ? undefined : onGpuBatch,
       );
       return { success: true, text, processingTime: performance.now() - started };
     };

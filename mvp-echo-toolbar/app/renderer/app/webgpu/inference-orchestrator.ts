@@ -363,6 +363,21 @@ export class InferenceOrchestrator {
     };
   }
 
+  /** Recorded windows in one request (rows with `recorded.batch`). Same health rule as transcribe(). */
+  async transcribeBatch(
+    pcms: Float32Array[],
+    sampleRate: number = 16000,
+    options?: { words?: boolean },
+  ): Promise<Array<{ text: string; words?: Array<Record<string, unknown>> }>> {
+    if (!this.worker || !this.modelReady) throw new Error('Model not loaded');
+    const result = await this.run(
+      { type: 'transcribe-batch', audios: pcms, sampleRate, ...(options?.words ? { words: true } : {}) },
+      'transcription-batch-result',
+      pcms.map((p) => p.buffer),
+    );
+    return result.results as Array<{ text: string; words?: Array<Record<string, unknown>> }>;
+  }
+
   /**
    * A native streaming model: feed it new 16 kHz audio and get everything it has
    * said since the last `start`. Same health rule as transcribe().

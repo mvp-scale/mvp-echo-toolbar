@@ -63,6 +63,7 @@ export function createLiveSession(d: LiveSessionDeps): LiveSession {
   const speech: boolean[] = []; // one entry per VAD frame, from the start of the session
   let vadFed = 0; // samples handed to the VAD (including the partial frame held back)
   let held = new Float32Array(0);
+  let talking = false; // the last frame's verdict, for the two thresholds
 
   let capturedS = 0;
   let startS = 0; // the open buffer (buffered) / the open sentence (stream)
@@ -106,7 +107,8 @@ export function createLiveSession(d: LiveSessionDeps): LiveSession {
     for (; i + VAD_FRAME <= all.length; i += VAD_FRAME) {
       let p = 1; // a VAD that fails must not silence the session
       try { p = await d.vad.probability(all.slice(i, i + VAD_FRAME)); } catch { /* treat as speech */ }
-      speech.push(p >= cfg.speechProb);
+      talking = p >= (talking ? cfg.speechExitProb : cfg.speechProb);
+      speech.push(talking);
     }
     held = all.slice(i);
   }

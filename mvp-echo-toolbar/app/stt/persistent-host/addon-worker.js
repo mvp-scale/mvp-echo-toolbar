@@ -1,18 +1,18 @@
 /**
- * Worker thread that owns one sherpa-onnx-node OfflineRecognizer, so the model
- * load and every decode run off the Electron main thread. Messages in:
- *   {type:'init', config}                      -> {type:'ready'} | {type:'error', error}
+ * Utility process that owns one sherpa-onnx-node OfflineRecognizer, so the model
+ * load and every decode run outside the Electron main process. Messages in:
+ *   {type:'init', config, addonPath?}          -> {type:'ready'} | {type:'error', error}
  *   {type:'decode', id, samples, sampleRate}   -> {type:'result', id, text} | {type:'error', id, error}
  * Never logs or echoes audio or text.
  */
-const { parentPort, workerData } = require('worker_threads');
+const { parentPort } = process;
 
 let recognizer = null;
 
-parentPort.on('message', (m) => {
+parentPort.on('message', ({ data: m }) => {
   try {
     if (m.type === 'init') {
-      const sherpa = require(workerData.addonPath || 'sherpa-onnx-node');
+      const sherpa = require(m.addonPath || 'sherpa-onnx-node');
       recognizer = new sherpa.OfflineRecognizer(m.config);
       parentPort.postMessage({ type: 'ready' });
     } else if (m.type === 'decode') {

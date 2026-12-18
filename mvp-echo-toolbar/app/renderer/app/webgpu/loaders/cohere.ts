@@ -118,4 +118,4 @@ function wrap(m: CohereModel, dev: OrtDevice | null = null): LoadedModel {
 }
 
 /** Not in the loader table yet: the registry row and `index.ts` entry are the captain's. */
-export const cohere: WebGpuLoader = { name: 'cohere', runtime: true, load };
+export const cohere: WebGpuLoader = { name: 'cohere', runtime: true, loadProof: { kind: 'differential' }, load };

@@ -79,8 +79,10 @@ function storeRelative(row, file) {
   return row.storeKey ? `${row.storeKey}__${flat}` : flat;
 }
 
+// `batch` (a row only): windows decoded in one call, for a model whose batched decode was shown identical.
 const isLimits = (v, whole) => isObj(v)
-  && Object.entries(v).every(([k, n]) => k in RECORDED_DEFAULTS && Number.isFinite(n) && n >= 0 && (k === 'contextS' || n > 0))
+  && Object.entries(v).every(([k, n]) => (k === 'batch' ? !whole && Number.isInteger(n) && n > 0
+    : k in RECORDED_DEFAULTS && Number.isFinite(n) && n >= 0 && (k === 'contextS' || n > 0)))
   && (!whole || Object.keys(RECORDED_DEFAULTS).every((k) => k in v));
 /** One picker cell: 1 to 3 stars, or null where the model was not run, and the measured figure. */
 const isCell = (v) => isObj(v) && (v.stars === null || [1, 2, 3].includes(v.stars)) && isStr(v.text);
@@ -123,7 +125,7 @@ function validate(doc) {
     if (row.modes !== undefined && !(Array.isArray(row.modes) && row.modes.length && row.modes.every((m) => MODES.includes(m)))) {
       err(`${at}: modes must list recorded and/or live`);
     }
-    if (row.recorded !== undefined && !isLimits(row.recorded, false)) err(`${at}: recorded limits are singlePassMaxS, chunkS, contextS`);
+    if (row.recorded !== undefined && !isLimits(row.recorded, false)) err(`${at}: recorded limits are singlePassMaxS, chunkS, contextS, batch`);
     if (row.ratings !== undefined && !isRatings(row.ratings)) err(`${at}: ratings need recorded and live accuracy and speed, each {stars, text}`);
     if (row.hiddenByDefault !== undefined && typeof row.hiddenByDefault !== 'boolean') err(`${at}: hiddenByDefault must be true or false`);
 

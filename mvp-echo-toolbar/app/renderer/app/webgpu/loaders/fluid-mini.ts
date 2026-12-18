@@ -130,4 +130,4 @@ function wrap(m: FluidMiniModel, executionProviders: FluidMiniEps, dev: OrtDevic
 }
 
 /** Not in the loader table yet: the registry row and `index.ts` entry are the captain's. */
-export const fluidMini: WebGpuLoader = { name: 'fluid-mini', runtime: true, load };
+export const fluidMini: WebGpuLoader = { name: 'fluid-mini', runtime: true, loadProof: { kind: 'differential' }, load };

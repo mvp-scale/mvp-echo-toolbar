@@ -47,6 +47,12 @@ export interface LoadedModel {
     metrics?: Record<string, number>;
     processingTimeMs?: number;
   }>;
+  /** Several windows in one call (recorded mode, rows with `recorded.batch`). Same answers, same order. */
+  transcribeBatch?(
+    audios: Float32Array[],
+    sampleRate: number,
+    options?: { words?: boolean },
+  ): Promise<Array<Awaited<ReturnType<LoadedModel['transcribe']>>>>;
   /** The execution providers the sessions really use, read after the load (not the ones asked for). */
   eps?: { encoder: 'webgpu' | 'wasm'; decoder: 'wasm' };
   /** Only models that stream natively. */
@@ -75,8 +81,16 @@ export type LoadResult =
   | { ok: true; model: LoadedModel }
   | { ok: false; code: UnavailableCode; error: string };
 
+/** How the load proof (load-proof.ts) treats a loader's GPU load. A loader that declares none has no proof. */
+export type LoadProofPlan =
+  /** Also loads with default device limits (and, with `wasmReference`, on WASM) and compares the texts. */
+  | { kind: 'differential'; wasmReference?: boolean }
+  /** One production load only: canary and silence. `why` there is no comparison is recorded. */
+  | { kind: 'canary'; why: string };
+
 export interface WebGpuLoader {
   readonly name: string;
+  readonly loadProof?: LoadProofPlan;
   /** False for a stub: nothing in this build can run it. */
   readonly runtime: boolean;
   load(spec: LoadSpec, env: LoaderEnv): Promise<LoadResult>;

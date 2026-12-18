@@ -246,6 +246,26 @@ launchSuite('app check (CPU start): real Electron app, real popup DOM', { remote
     assert.ok(overlap >= 0.8, `transcript matches the reference (word overlap ${(overlap * 100).toFixed(0)}%)`);
   });
 
+  test('a native crash of the CPU engine process does not take the app down; dictation goes on and it restarts', async (t) => {
+    if (!ctx.res) return t.skip('no Linux sherpa-onnx / ffmpeg');
+    const { app } = ctx;
+    const engines = async () => JSON.parse(await app.mainEval('JSON.stringify(globalThis.__appCheck.engineProcesses())'));
+    const [pid, ...more] = await engines();
+    assert.ok(pid && more.length === 0, 'one CPU engine utility process is resident');
+    await app.mainEval('globalThis.__appCheck.crashEngineProcess()');
+    await L.waitFor(async () => (await engines()).length === 0, { what: 'the engine process to be gone' });
+    await L.waitFor(() => /PersistentHost: addon process exited/.test(app.log()), { what: 'the crash in the log' });
+    assert.equal(app.exited(), null, 'the app is still running');
+    const during = await transcribeSample(app);
+    assert.strictEqual(during.success, true, `dictation right after the crash failed: ${during.error}`);
+    assert.ok(wordOverlap(during.text) >= 0.8);
+    await L.sleep(2500); // past the first restart backoff
+    const after = await transcribeSample(app);
+    assert.strictEqual(after.success, true, `dictation after the backoff failed: ${after.error}`);
+    const next = await engines();
+    assert.ok(next.length === 1 && next[0] !== pid, 'a new engine process serves the model');
+  });
+
   test('click each listed row: ready rows install and load, others fail with one line and change nothing', async () => {
     const { app, fh } = ctx;
     for (const id of SELECTABLE) {

@@ -115,9 +115,11 @@ test('worker: the explicit test flag skips the proof and says so', async () => {
   } finally { loader.load = orig; restore(); }
 });
 
-test('load-proof: a wasm backend (CPU row) has no proof; kinds are decided by loader name', () => {
-  assert.equal(P.proofKind('whistle-js', 'wasm'), 'none');
-  assert.equal(P.proofKind('whistle-js', 'webgpu-hybrid'), 'device');
-  assert.equal(P.proofKind('parakeet-js', 'webgpu-hybrid'), 'parakeet');
-  assert.equal(P.proofKind('earshot', 'webgpu-hybrid'), 'none');
+test('load-proof: a wasm backend (CPU row) has no proof; the plan is what each loader declares', () => {
+  const of = (name, backend = 'webgpu-hybrid') => P.proofFor(WEBGPU_LOADERS[name].loadProof, backend);
+  assert.equal(of('whistle-js', 'wasm'), null);
+  assert.deepEqual(of('whistle-js'), { kind: 'differential', wasmReference: true });
+  assert.deepEqual([of('fluid-mini').kind, of('cohere').kind], ['differential', 'differential']);
+  assert.match(of('parakeet-js').why, /parakeet\.js takes no device/);
+  assert.equal(of('earshot'), null);
 });

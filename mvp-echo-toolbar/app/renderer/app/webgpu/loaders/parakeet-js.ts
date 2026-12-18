@@ -13,6 +13,7 @@ import { encoderQuantFor } from './quant';
 import type { LoadResult, LoadSpec, LoadedModel, LoaderEnv, WebGpuLoader } from './types';
 import { acquireOrtDevice, releaseOrtDevice, type OrtDevice } from '../ort-device';
 import { limitsModeOf } from './limits-mode';
+import { batchedTranscriber } from './batched-tdt';
 
 /**
  * `--no-model-store` only. A parakeet.js hub id for the debug path; a normal
@@ -29,8 +30,8 @@ type RawModel = {
 };
 
 /** Wrap a parakeet.js model in the worker's model interface. */
-export function wrapParakeet(raw: RawModel, eps?: LoadedEps): LoadedModel {
-  return {
+export function wrapParakeet(raw: RawModel, eps?: LoadedEps, { batchJoiner = false } = {}): LoadedModel {
+  const model: LoadedModel = {
     ...(eps ? { eps } : {}),
     reset() {
       // Drop any per-utterance scratch cache before each one-shot transcription,
@@ -68,6 +69,16 @@ export function wrapParakeet(raw: RawModel, eps?: LoadedEps): LoadedModel {
       };
     },
   };
+  // Batched windows need the real library's sessions (batched-tdt.ts). Its first batch is checked against
+  // transcribe() above; a difference or a failure means one window at a time.
+  if ((raw as any).encoderSession && (raw as any).joinerSession) {
+    const batched = batchedTranscriber(raw, (audio, o) => { model.reset?.(); return model.transcribe(audio, 16000, o); }, undefined, batchJoiner);
+    model.transcribeBatch = (audios, sampleRate, options = {}) => {
+      if (sampleRate !== 16000) return Promise.reject(new Error('batched decode takes 16 kHz audio'));
+      return batched(audios, { words: options.words === true });
+    };
+  }
+  return model;
 }
 
 /** The pieces a load needs from outside; tests lend stubs, the app uses the real ones. */
@@ -157,6 +168,7 @@ export async function loadParakeet(spec: LoadSpec, env: LoaderEnv, deps: Parakee
   // bring back a model the loss watch had just cleared.
   let adopted: LoadedModel | null = null;
   let eps: LoadedEps | undefined;
+  const wrapOptions = { batchJoiner: spec.loaderOptions?.batchJoiner === true };
   const model = await loadInPhases<any, RawModel>({
     deviceLost: () => loss.wasLost(),
     // Only fp16 has somewhere to fall back to, and the proof re-reads the model.
@@ -211,14 +223,22 @@ export async function loadParakeet(spec: LoadSpec, env: LoaderEnv, deps: Parakee
       return made as unknown as RawModel;
     },
     warmup: async (loaded) => {
-      adopted = wrapParakeet(loaded, eps);
+      adopted = wrapParakeet(loaded, eps, wrapOptions);
       env.adopt(adopted);
       // First WebGPU inference compiles shaders (1-5s).
       console.log('[ParakeetWorker] Running warmup...');
       await (loaded as any).transcribe(new Float32Array(16000), 16000); // 1s silence
     },
   });
-  return { ok: true, model: adopted ?? wrapParakeet(model, eps) };
+  return { ok: true, model: adopted ?? wrapParakeet(model, eps, wrapOptions) };
 }
 
-export const parakeetJs: WebGpuLoader = { name: 'parakeet-js', runtime: true, load };
+export const parakeetJs: WebGpuLoader = {
+  name: 'parakeet-js',
+  runtime: true,
+  loadProof: {
+    kind: 'canary',
+    why: 'parakeet.js takes no device, so default-limits vs adapter-max cannot be run; its WASM reference needs a different (int8) encoder file this row does not install',
+  },
+  load,
+};

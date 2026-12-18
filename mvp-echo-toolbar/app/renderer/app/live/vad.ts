@@ -1,7 +1,7 @@
 /**
  * Speech detection for live mode: one port, two adapters.
  *   - Silero VAD (silero/silero_vad.onnx, MIT, silero/LICENSE) on onnxruntime-web's wasm provider in the capture window;
- *   - an RMS energy gate, used only if Silero cannot be loaded (said in the log).
+ *   - an RMS energy gate, used if Silero cannot be loaded or a run of it fails (said in the log).
  * The wrapper state follows the reference OnnxWrapper: 512 new samples at 16 kHz, preceded by the last 64 of the
  * previous input, and the recurrent state fed back. Audio is only read, never changed. No transcript passes here.
  */
@@ -84,5 +84,17 @@ export function createVad(
       log(`live: Silero VAD unavailable (${String(e?.message ?? e).slice(0, 120)}); using the energy gate`);
       return energyVad();
     }));
-  return { probability: async (frame) => (await choose()).probability(frame) };
+  let broken: Vad | null = null; // set by a failed run, for the rest of this session
+  return {
+    async probability(frame) {
+      if (broken) return broken.probability(frame);
+      try {
+        return await (await choose()).probability(frame);
+      } catch (e: any) {
+        log(`live: Silero VAD failed (${String(e?.message ?? e).slice(0, 120)}); using the energy gate`);
+        broken = energyVad();
+        return broken.probability(frame);
+      }
+    },
+  };
 }

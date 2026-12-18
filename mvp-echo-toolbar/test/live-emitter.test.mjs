@@ -87,4 +87,18 @@ describe('VAD', () => {
     assert.strictEqual(lines.length, 1);
     assert.match(lines[0], /Silero VAD unavailable/);
   });
+
+  test('a Silero run failure falls back to the energy gate for the rest of the session, logged once', async () => {
+    const lines = []; let runs = 0;
+    const runtime = {
+      ort: { Tensor: class { constructor(type, data, dims) { Object.assign(this, { type, data, dims }); } } },
+      session: { run: async () => { runs++; throw new Error('wasm aborted'); } },
+    };
+    const v = createVad(async () => runtime, (l) => lines.push(l));
+    assert.strictEqual(await v.probability(new Float32Array(VAD_FRAME)), 0, 'silence is not speech');
+    assert.strictEqual(await v.probability(new Float32Array(VAD_FRAME).fill(0.1)), 1);
+    assert.strictEqual(runs, 1, 'the broken session is not run again');
+    assert.strictEqual(lines.length, 1);
+    assert.match(lines[0], /Silero VAD failed.*wasm aborted.*energy gate/);
+  });
 });

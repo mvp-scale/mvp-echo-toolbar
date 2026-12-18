@@ -119,3 +119,45 @@ describe('transcribeLong', () => {
     assert.deepStrictEqual(lens, [32, 34, 34, 12]);
   });
 });
+
+describe('batched windows (limits.batch)', () => {
+  const run = async (limits, { fail = false, empty = false } = {}) => {
+    const batches = []; const singles = [];
+    let k = 0;
+    const r = await transcribeLong(audio(100), limits, async (w) => { singles.push(w.length / SR); return { text: `s${k++}` }; },
+      async (ws, o) => {
+        batches.push([ws.length, o.words]);
+        if (fail) throw new Error('boom');
+        return ws.map((_w, i) => ({ text: empty && i === 0 ? '' : `b${batches.length}${i}` }));
+      });
+    return { r, batches, singles };
+  };
+
+  test('windows go in groups of limits.batch, in order, asking for words', async () => {
+    const { r, batches, singles } = await run({ ...LIMITS, batch: 3 });
+    assert.deepStrictEqual(batches, [[3, true], [1, true]]);
+    assert.strictEqual(singles.length, 0);
+    assert.strictEqual(r.text, 'b10 b11 b12 b20');
+  });
+  test('no limit (or 1) never calls the batch decoder', async () => {
+    for (const limits of [LIMITS, { ...LIMITS, batch: 1 }]) {
+      const { batches, singles } = await run(limits);
+      assert.deepStrictEqual([batches.length, singles.length], [0, 4]);
+    }
+  });
+  test('a window that had sound and came back empty is retried alone', async () => {
+    const { r, singles } = await run({ ...LIMITS, batch: 4 }, { empty: true });
+    assert.strictEqual(singles.length, 1);
+    assert.strictEqual(r.text, 's0 b11 b12 b13');
+  });
+  test('a batch call that fails is decoded window by window', async () => {
+    const { r, singles } = await run({ ...LIMITS, batch: 4 }, { fail: true });
+    assert.strictEqual(singles.length, 4);
+    assert.strictEqual(r.text, 's0 s1 s2 s3');
+  });
+  test('short audio stays a single pass', async () => {
+    let batched = 0;
+    await transcribeLong(audio(20), { ...LIMITS, batch: 8 }, async () => ({ text: 'x' }), async () => { batched++; return []; });
+    assert.strictEqual(batched, 0);
+  });
+});

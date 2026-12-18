@@ -2,7 +2,8 @@
  * Recorded mode's one long-audio port: every engine that takes raw 16 kHz PCM is
  * driven through here. Short audio is a single pass. Long audio is cut into
  * chunks of `chunkS` with `contextS` of read-only audio on each side, decoded one
- * at a time (each call starts with a fresh decoder state), and joined:
+ * at a time, or `batch` at a time where the model has a batch decoder (each window
+ * starts with a fresh decoder state), and joined:
  *   - with word timestamps: a word belongs to the chunk that owns its midpoint;
  *   - without: overlapping words of neighbouring windows are matched and merged.
  * The limits are registry data, per model; nothing here knows a model.
@@ -21,7 +22,12 @@ export interface RecordedLimits {
   singlePassMaxS: number;
   chunkS: number;
   contextS: number;
+  /** Windows the model may decode in one call; absent or 1: one at a time. */
+  batch?: number;
 }
+
+/** Several windows in one call, answers in the same order. */
+export type DecodeBatch = (windows: Float32Array[], o: { words: boolean }) => Promise<Array<{ text: string; words?: TimedWord[] | null }>>;
 
 /** 16 kHz window in, text (and, when asked and possible, window-relative word times) out. Throws on failure. */
 export type DecodeWindow = (window: Float32Array, o: { words: boolean }) => Promise<{ text: string; words?: TimedWord[] | null }>;
@@ -53,6 +59,7 @@ function usable(l: RecordedLimits | null | undefined): RecordedLimits {
     singlePassMaxS: positive(l?.singlePassMaxS, DEFAULT_LIMITS.singlePassMaxS),
     chunkS: positive(l?.chunkS, DEFAULT_LIMITS.chunkS),
     contextS,
+    batch: Math.floor(positive(l?.batch, 1)),
   };
 }
 
@@ -141,14 +148,21 @@ function hasSound(pcm: Float32Array): boolean {
 
 interface Heard { window: RecordedWindow; offsetS: number; text: string; words: TimedWord[] | null }
 
-async function windowed(pcm: Float32Array, limits: RecordedLimits, decode: DecodeWindow): Promise<string> {
+async function windowed(pcm: Float32Array, limits: RecordedLimits, decode: DecodeWindow, decodeBatch?: DecodeBatch): Promise<string> {
   const durationS = pcm.length / RATE;
   // A copy every time: a decoder may transfer (detach) what it is given.
   const cut = (fromS: number, toS: number) => pcm.slice(Math.round(fromS * RATE), Math.round(toS * RATE));
   const heard: Heard[] = [];
-  for (const w of planRecordedWindows(durationS, limits)) {
+  const windows = planRecordedWindows(durationS, limits);
+  const size = decodeBatch ? limits.batch ?? 1 : 1;
+  let group: Awaited<ReturnType<DecodeBatch>> = [];
+  for (const [i, w] of windows.entries()) {
+    if (size > 1 && i % size === 0) {
+      // A batch that fails as a whole is decoded window by window below.
+      group = await decodeBatch!(windows.slice(i, i + size).map((x) => cut(x.fromS, x.toS)), { words: true }).catch(() => []);
+    }
     let fromS = w.fromS;
-    let r = await decode(cut(fromS, w.toS), { words: true });
+    let r = (size > 1 ? group[i % size] : undefined) ?? await decode(cut(fromS, w.toS), { words: true });
     const own = cut(Math.max(0, w.lo), Math.min(durationS, w.hi));
     if (!String(r.text ?? '').trim() && hasSound(own)) {
       fromS = Math.max(0, w.fromS - RETRY_EXTRA_S);
@@ -175,6 +189,7 @@ export async function transcribeLong(
   pcm16k: Float32Array,
   limits: RecordedLimits | null,
   decode: DecodeWindow,
+  decodeBatch?: DecodeBatch,
 ): Promise<{ text: string }> {
   const l = usable(limits);
   const durationS = pcm16k.length / RATE;
@@ -184,5 +199,5 @@ export async function transcribeLong(
     // Some engines answer long one-shot audio with nothing at all: cut it up instead.
     if (text || durationS <= l.chunkS + 2 * l.contextS || !hasSound(pcm16k)) return { text };
   }
-  return { text: await windowed(pcm16k, l, decode) };
+  return { text: await windowed(pcm16k, l, decode, decodeBatch) };
 }

@@ -14,7 +14,7 @@ register(`data:text/javascript,${encodeURIComponent(`export async function resol
 
 const { createFrameStream, samplesFor, MEL, CHUNK_FRAMES } = await import('../app/renderer/app/webgpu/loaders/nemotron/features.ts');
 const L = await import('../app/renderer/app/webgpu/loaders/nemotron-stream.ts');
-const { proofKind } = await import('../app/renderer/app/webgpu/load-proof.ts');
+const { proofFor } = await import('../app/renderer/app/webgpu/load-proof.ts');
 const { LoadError } = await import('../app/renderer/app/webgpu/failure-kind.ts');
 const { InferenceOrchestrator } = await import('../app/renderer/app/webgpu/inference-orchestrator.ts');
 
@@ -149,6 +149,20 @@ describe('streaming loader', () => {
     assert.strictEqual(seen.decoder[0].targets.data[0], BLANK, 'the network starts from blank');
   });
 
+  test('each stream starts with 80 ms of silence, once', async () => {
+    const { result, seen } = await loadStub();
+    seen.encoder.length = 0;
+    const stream = result.model.openStream();
+    await stream.feed(new Float32Array(SR).fill(0.1), { final: false });
+    await stream.feed(new Float32Array(SR).fill(0.1), { final: false });
+    const band = (block, t) => block.audio.data[t]; // mel band 0, frame t
+    const silence = Math.fround(Math.log(1.1920929e-7));
+    assert.strictEqual(band(seen.encoder[0], 0), silence);
+    assert.strictEqual(band(seen.encoder[0], 6), silence, 'frame 6 ends at sample 1240 of 1280');
+    assert.notStrictEqual(band(seen.encoder[0], 9), silence);
+    assert.ok(seen.encoder.slice(1).every((b) => band(b, 10) !== silence), 'no silence later');
+  });
+
   test('a model that does not fit is reported with its phase and the device is given back', async () => {
     await assert.rejects(loadStub({ failWarmup: true }), (e) => e instanceof LoadError && e.phase === 'session-create' && /Out of memory/.test(e.message));
   });
@@ -161,8 +175,8 @@ describe('streaming loader', () => {
   });
 
   test('its load proof is the canary and silence on the one load', () => {
-    assert.strictEqual(proofKind('nemotron-stream', 'webgpu-hybrid'), 'canary');
-    assert.strictEqual(proofKind('nemotron-stream', 'wasm'), 'none');
+    assert.strictEqual(proofFor(L.nemotronStream.loadProof, 'webgpu-hybrid').kind, 'canary');
+    assert.strictEqual(proofFor(L.nemotronStream.loadProof, 'wasm'), null);
   });
 });
 

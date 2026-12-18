@@ -19,6 +19,20 @@ const EXPECTED_IDS = [
   'local-whistle', 'webgpu-whistle', 'webgpu-whistle-gpu', 'webgpu-fluid-speech-mini', 'local-fluid-speech-mini', 'local-parakeet-v2',
 ];
 
+describe('batched recorded windows', () => {
+  // scripts/batched-parity-probe.mjs: identical at batch 2, 4 and 8 with this row's own files (WASM).
+  test('only the Redux WebGPU row is allowed to batch', () => {
+    assert.deepStrictEqual(reg.list().filter((r) => r.recorded && r.recorded.batch > 1).map((r) => r.id), ['webgpu-parakeet-redux']);
+    assert.strictEqual(reg.recordedLimitsFor('webgpu-parakeet-redux').batch, 8);
+    assert.strictEqual(reg.recordedLimitsFor('webgpu-parakeet-0.6b').batch, undefined);
+  });
+  test('batch is a whole number on a row', () => {
+    for (const batch of [0, 1.5, '8']) {
+      assert.match(errorsOf(docWith((m) => { row(m, 'webgpu-parakeet-redux').recorded.batch = batch; })), /recorded limits/);
+    }
+  });
+});
+
 const isRealRun = (e) => !!(e && e.machine && /^\d{4}-\d\d-\d\d$/.test(e.date) && [e.wer, e.rtf, e.loadMs].every(Number.isFinite));
 
 describe('shipped registry', () => {

@@ -867,7 +867,8 @@
       ],
       "recorded": {
         "singlePassMaxS": 30,
-        "chunkS": 26
+        "chunkS": 26,
+        "batch": 8
       },
       "ratings": {
         "recorded": {

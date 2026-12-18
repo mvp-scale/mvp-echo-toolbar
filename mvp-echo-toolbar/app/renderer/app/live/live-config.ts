@@ -25,8 +25,13 @@ export interface LiveConfig {
   hardCapS: number;
   /** Silence kept in front of the first speech (s). */
   preRollS: number;
-  /** A VAD frame at or above this probability is speech. */
+  /** A VAD frame at or above this probability starts speech. */
   speechProb: number;
+  /**
+   * Once speaking, only a frame below this probability is quiet (hysteresis, as ricky0123/vad's
+   * positive/negativeSpeechThreshold, ISC; 0.15 below the entry, Silero's own convention).
+   */
+  speechExitProb: number;
   /** A tail shorter than this at stop is not worth a call (s). */
   minFinalS: number;
 }
@@ -35,7 +40,7 @@ export interface LiveConfig {
 export const LIVE_MAX_S = 590;
 export const LIVE_WARN_S = 540;
 
-const COMMON = { minDecodeS: 0.4, silenceS: 0.6, softCapS: 12, hardCapS: 28, preRollS: 0.5, speechProb: 0.5, minFinalS: 0.3 } as const;
+const COMMON = { minDecodeS: 0.4, silenceS: 0.6, softCapS: 12, hardCapS: 28, preRollS: 0.5, speechProb: 0.5, speechExitProb: 0.35, minFinalS: 0.3 } as const;
 
 const STEP_S = { webgpu: 0.3, local: 0.3, remote: 0.6 } as const;
 /** A streaming model's own text trails the audio by about a second. */
