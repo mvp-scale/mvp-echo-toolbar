@@ -1,7 +1,7 @@
 /**
- * The cues, as the REAL cue modules build their audio graph. The volume/mute control
- * is gone: every cue plays, straight to the speakers, at its fixed level, whatever an
- * old config or an old push says.
+ * The cues, as the REAL cue modules build their audio graph (through the one cue engine).
+ * The volume/mute control is gone: every cue plays, to the speakers through a pass-through
+ * level meter and no gain stage, at its fixed level, whatever an old config or an old push says.
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
@@ -20,6 +20,10 @@ class FakeParam {
 class FakeAudioContext {
   constructor() {
     this.currentTime = 0;
+    this.state = 'running';
+    this.baseLatency = 0.01;
+    this.outputLatency = 0.03;
+    this.sinkId = '';
     this.events = [];
     this.nodes = [];
     this.destination = { kind: 'destination' };
@@ -35,7 +39,14 @@ class FakeAudioContext {
   }
   createOscillator() { return this.node('osc'); }
   createGain() { return this.node('gain'); }
-  close() {}
+  createAnalyser() {
+    const a = this.node('analyser');
+    a.getFloatTimeDomainData = (buf) => { buf[0] = 0.05; };
+    return a;
+  }
+  addEventListener() {}
+  resume() { return Promise.resolve(); }
+  close() { throw new Error('the cue engine must never close its context'); }
 }
 
 /** The page as the preload leaves it, with an OLD saved mute at zero volume waiting to be read. */
@@ -56,6 +67,8 @@ const { playStartSound } = await import('../app/renderer/app/audio/start-sound.t
 const { playRefusedSound, playNothingHeardSound } = await import('../app/renderer/app/audio/notice-sounds.ts');
 const warning = await import('../app/renderer/app/audio/warning-sound.ts');
 
+const { LEAD_S } = await import('../app/renderer/app/audio/cue-engine.ts');
+
 const CUES = {
   start: playStartSound,
   done: playCompletionSound,
@@ -64,17 +77,24 @@ const CUES = {
   nothing: playNothingHeardSound,
 };
 
+/** Plays one cue on the shared context; returns [ctx] with only this cue's events and nodes. */
 function play(fn) {
-  const before = contexts.length;
   const warnings = [];
-  const original = console.warn;
+  const original = { warn: console.warn, info: console.info, error: console.error };
   console.warn = (...a) => warnings.push(a.join(' '));
-  try { fn(); } finally { console.warn = original; }
+  console.error = (...a) => warnings.push(a.join(' '));
+  console.info = (...a) => { if (/FAILED/.test(a.join(' '))) warnings.push(a.join(' ')); };
+  const ctx = contexts[0];
+  if (ctx) { ctx.events.length = 0; }
+  const nodesBefore = ctx ? ctx.nodes.length : 0;
+  try { fn(); } finally { Object.assign(console, original); }
   assert.deepStrictEqual(warnings, [], 'the cue did not fail');
-  return contexts.slice(before);
+  const made = contexts[0];
+  made.cueNodes = made.nodes.slice(nodesBefore || made.nodes.findIndex((n) => n.kind !== 'analyser'));
+  return [made];
 }
 
-/** Nodes wired straight to the speakers. */
+/** The level meter is the only node wired to the speakers; the cue's own gains feed the meter. */
 const toSpeakers = (ctx) => ctx.nodes.filter((n) => n.to.includes(ctx.destination));
 const settle = () => new Promise((r) => setImmediate(r));
 
@@ -96,9 +116,11 @@ describe('cues: no volume or mute control', () => {
       assert.ok(ctx, `${name} plays`);
       const out = toSpeakers(ctx);
       assert.ok(out.length > 0, name);
-      const fedByGain = ctx.nodes.some((n) => n.kind === 'gain' && n.to.some((t) => out.includes(t)));
-      assert.strictEqual(fedByGain, false, `${name} has no master gain stage`);
-      assert.deepStrictEqual(levels(ctx), ORIGINAL_LEVELS[name], `${name}: levels and times`);
+      assert.deepStrictEqual(out.map((n) => n.kind), ['analyser'], `${name}: only the pass-through meter feeds the speakers`);
+      const gainsAfterMeter = out.some((n) => n.kind === 'analyser' && n.to.some((t) => t.kind === 'gain'));
+      assert.strictEqual(gainsAfterMeter, false, `${name} has no master gain stage`);
+      const shifted = levels(ctx).map(([v, t]) => [v, Math.round((t - LEAD_S) * 1e6) / 1e6]);
+      assert.deepStrictEqual(shifted, ORIGINAL_LEVELS[name], `${name}: levels and times (after the ${LEAD_S}s lead)`);
     }
   });
 
@@ -106,8 +128,8 @@ describe('cues: no volume or mute control', () => {
     await settle();
     assert.deepStrictEqual(subscribed, [], 'no sound-settings subscription');
     assert.deepStrictEqual(asked, [], 'the cue modules never ask for a saved volume');
-    assert.strictEqual(play(playCompletionSound).length, 1, 'the done sound still plays');
-    assert.strictEqual(play(() => warning.playWarningSound()).length, 1, 'the countdown warning still plays');
+    assert.ok(play(playCompletionSound)[0].events.length > 0, 'the done sound still plays');
+    assert.ok(play(() => warning.playWarningSound())[0].events.length > 0, 'the countdown warning still plays');
   });
 
   test('the volume module and the old Settings control are gone', async () => {

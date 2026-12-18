@@ -6,7 +6,7 @@
  *   --model-type=nemo_transducer --num-threads=4 <wav>
  *
  * Whether the bundled executable accepts these flags is not yet verified on
- * Windows (plan P0); the rows using this loader are `experimental` until it is.
+ * Windows (plan P0); the rows using this loader are `unproven` until it is.
  */
 const sp = require('./sherpa-process');
 

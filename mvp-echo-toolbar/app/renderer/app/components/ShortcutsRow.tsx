@@ -24,9 +24,8 @@ const TONE: Record<Chip['tone'], string> = {
 };
 
 /**
- * Read-only: both global shortcuts and whether each registered. There is no
- * rebind control today (the dictation key has none either), so the hint says
- * where the keys live.
+ * Read-only: both global shortcuts and whether each registered. The dictation
+ * key has no rebind control; the live key is changed in LiveTypingSettings.
  */
 export default function ShortcutsRow() {
   const [dictate, setDictate] = useState<KeyStatus | null>(null);
@@ -69,7 +68,7 @@ export default function ShortcutsRow() {
       {row('Dictate', dictate)}
       {row('Live', live)}
       <p className="text-[8px] text-muted-foreground px-2 mt-0.5">
-        Change <span className="font-mono">shortcut</span> / <span className="font-mono">liveShortcut</span> in app-config.json, then restart.
+        Change <span className="font-mono">shortcut</span> in app-config.json, then restart. The live key is set under Live typing.
       </p>
     </div>
   );

@@ -6,23 +6,24 @@ import { mountCaptureApp, settle } from '../testkit/capture-app-harness.mjs';
 /** The first pitch of each cue names it. */
 const CUE_BY_PITCH = { 523: 'live', 880: 'done', 660: 'warn', 220: 'refused', 392: 'nothing' };
 const heard = [];
+/** The cue engine keeps ONE context, so a cue is named by the first pitch each oscillator is given. */
 class FakeAudioContext {
   currentTime = 0;
+  state = 'running';
   destination = {};
-  named = false;
   node() {
-    const param = () => ({
+    const param = (isPitch) => ({
       value: 1,
-      setValueAtTime: (v) => {
-        if (!this.named && CUE_BY_PITCH[v]) { this.named = true; heard.push(CUE_BY_PITCH[v]); }
-      },
+      setValueAtTime: (v) => { if (isPitch && CUE_BY_PITCH[v]) heard.push(CUE_BY_PITCH[v]); },
       exponentialRampToValueAtTime() {},
     });
-    return { connect() {}, start() {}, stop() {}, gain: param(), frequency: param() };
+    return { connect() {}, disconnect() {}, start() {}, stop() {}, gain: param(false), frequency: param(true) };
   }
   createOscillator() { return this.node(); }
   createGain() { return this.node(); }
-  close() {}
+  createAnalyser() { return { ...this.node(), getFloatTimeDomainData() {} }; }
+  addEventListener() {}
+  resume() { return Promise.resolve(); }
 }
 
 let app;

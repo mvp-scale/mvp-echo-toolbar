@@ -63,7 +63,7 @@ function rowsForEngine(registry, engine) {
 
 /**
  * May the user select (and the engine run) this row? `ready` and
- * `experimental` rows can be selected; `unavailable` and `retired` rows cannot,
+ * `unproven` rows can be selected; `unavailable` and `retired` rows cannot,
  * and the reason is the row's own text, shown verbatim.
  */
 function selectability(row) {

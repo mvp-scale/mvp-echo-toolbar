@@ -14,9 +14,9 @@ const assert = require('node:assert');
 const { createHarness } = require('../testkit/fake-switching-harness');
 
 const CPU_A = 'local-fast';
-const CPU_B = 'local-fluid-speech-pro';
+const CPU_B = 'local-whistle';
 const GPU_A = 'webgpu-parakeet-0.6b';
-const GPU_B = 'webgpu-fluid-speech-pro';
+const GPU_B = 'webgpu-whistle-gpu';
 const spin = async () => { for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r)); };
 
 describe('engine-state.json is written only after the load proof', () => {

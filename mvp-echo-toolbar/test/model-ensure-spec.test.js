@@ -23,8 +23,8 @@ const __dirs = [];
 const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-ensure-')); __dirs.push(d); return d; };
 afterEach(() => { for (const d of __dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 const v2 = shipped.list().find((r) => r.engine === 'webgpu' && r.legacyNames);
-const phonon = shipped.list().find((r) => r.engine === 'webgpu' && r.variants && r.variants.fp16 && r.variants.fp32 && !r.legacyNames && r.status === 'experimental');
-const stubRow = shipped.list().find((r) => r.engine === 'webgpu' && r.loader === 'whistle-js');
+const phonon = shipped.list().find((r) => r.engine === 'webgpu' && r.variants && r.variants.fp16 && r.variants.fp32 && !r.legacyNames && r.status === 'unproven');
+const stubRow = { ...shipped.get('webgpu-whistle'), loader: 'earshot' }; // a loader name with no runtime
 
 function plant(dir, row, variant) {
   fs.mkdirSync(dir, { recursive: true });
@@ -143,8 +143,8 @@ describe('a GPU without shader-f16 asks for fp32 (switching-plan R9)', () => {
 describe('model:ensure failures carry a code', () => {
   test('a loader with no runtime: loader-unavailable, before the server starts or anything is fetched', async () => {
     assert.ok(stubRow, 'the registry has a row with a stub loader');
-    // The row as a user could select it (experimental), so only its loader is missing.
-    const selectable = { ...stubRow, status: 'experimental', statusReason: null };
+    // The row as a user could select it (unproven), so only its loader is missing.
+    const selectable = { ...stubRow, status: 'unproven', statusReason: null };
     const registry = { ...shipped, get: (id) => (id === stubRow.id ? selectable : shipped.get(id)) };
     const h = harness({ files: false, registry });
     const r = await h.m.ensure(Object.keys(stubRow.variants)[0], stubRow.id);

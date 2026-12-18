@@ -17,7 +17,7 @@ const { log } = require('../../main/logger');
 const { writeJsonAtomic } = require('../atomic-json');
 const { loadConfigJson } = require('../config-store');
 const { getLoader } = require('./loaders');
-const { SIDECAR_TIMEOUT_MS, DEFAULT_THREADS } = require('./loaders/sherpa-process');
+const { SIDECAR_TIMEOUT_MS, resolveThreads } = require('./loaders/sherpa-process');
 const { encodeWav16 } = require('../wav-encode');
 const { resolveRegistry, rowFor, selectability } = require('../registry-handle');
 
@@ -46,6 +46,7 @@ class LocalSidecarAdapter {
     this.timeoutMs = SIDECAR_TIMEOUT_MS;
     this.configPath = path.join(app.getPath('userData'), 'local-sidecar-config.json');
     this._unread = false;
+    this.threadsOverride = undefined; // `numThreads` in local-sidecar-config.json
     this._loadConfig();
   }
 
@@ -57,7 +58,10 @@ class LocalSidecarAdapter {
     try {
       const { value, source } = loadConfigJson(this.configPath, 'LocalSidecarAdapter config');
       this._unread = source === 'unreadable';
-      if (value) this.activeModelId = value.activeModelId || null;
+      if (value) {
+        this.activeModelId = value.activeModelId || null;
+        if (value.numThreads !== undefined) this.threadsOverride = value.numThreads;
+      }
     } catch (err) {
       log('LocalSidecarAdapter: failed to load config:', err.message);
     }
@@ -65,7 +69,7 @@ class LocalSidecarAdapter {
 
   _saveConfig() {
     try {
-      writeJsonAtomic(this.configPath, { activeModelId: this.activeModelId });
+      writeJsonAtomic(this.configPath, { activeModelId: this.activeModelId, ...(this.threadsOverride !== undefined ? { numThreads: this.threadsOverride } : {}) });
     } catch (err) {
       log('LocalSidecarAdapter: failed to save config:', err.message);
     }
@@ -143,7 +147,8 @@ class LocalSidecarAdapter {
 
   _threadsFor(row) {
     const n = row && row.loaderOptions && row.loaderOptions.numThreads;
-    return Number.isInteger(n) && n > 0 ? n : DEFAULT_THREADS;
+    const sherpa = !!(row && typeof row.loader === 'string' && row.loader.startsWith('sherpa'));
+    return resolveThreads({ override: this.threadsOverride, rowValue: n, sherpa });
   }
 
   // ── Engine Port: transcribe ──
@@ -234,6 +239,7 @@ class LocalSidecarAdapter {
       fs.writeFileSync(wavPath, encodeWav16(new Float32Array(PROBE_RATE * PROBE_SECONDS), PROBE_RATE));
       const result = await loader.transcribe(wavPath, {
         row,
+        loadProof: true, // a loader's speech gate must not skip the model on the proof's silence
         binaryPath,
         files: this._filesFor(modelId, row),
         timeoutMs,
@@ -306,6 +312,8 @@ class LocalSidecarAdapter {
         binaryFound: !!binaryPath,
         downloadedModels: downloadedModels.map(m => m.id),
         loader: loaderHealth,
+        // Set by the engine manager: whether the resident host serves this model, and why not.
+        persistentHost: typeof this.persistentState === 'function' && modelId ? this.persistentState(modelId) : null,
       },
     };
   }

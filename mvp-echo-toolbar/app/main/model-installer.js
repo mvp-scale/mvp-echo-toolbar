@@ -101,7 +101,7 @@ function isRetryable(error) {
 function rowFacts(row) {
   return {
     bundled: row.bundled === true,
-    installable: (row.status === 'ready' || row.status === 'experimental')
+    installable: (row.status === 'ready' || row.status === 'unproven')
       && row.engine !== 'remote' && row.bundled !== true,
     status: row.status,
     statusReason: row.statusReason || null,

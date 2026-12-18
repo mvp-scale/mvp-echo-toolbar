@@ -10,6 +10,12 @@ const { modelDir } = require('./model-store');
 const { createModelIpc } = require('./model-ipc');
 const { createModelSelection } = require('./model-selection');
 const { createLiveIpc, CHANNELS: LIVE } = require('./live-ipc');
+const { createLiveSettingsIpc } = require('./live-settings-ipc');
+const { createPlatform } = require('./inject/platform');
+const { createInjector } = require('./inject/injector');
+const { createLiveTyper } = require('./live-type/live-typer');
+const { acceleratorVk, createHotkeyGate } = require('./live-type/hotkey');
+const { createLiveControl } = require('./live-type/live-control');
 const { createModelServer } = require('./model-server');
 const { DEADLINES } = require('../stt/deadlines');
 const { waitForWindowReady } = require('./window-ready');
@@ -87,6 +93,10 @@ if (SAB_SWITCH) {
   app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
 }
 
+// GPU gate (wave 4): ask Chromium for the discrete GPU before ready. ON unless --no-force-high-performance-gpu.
+const gpuProbe = require('./gpu-probe');
+const GPU_SWITCHES = gpuProbe.applyGpuSwitches(app, { log: (m) => console.log(m) });
+
 // ── Replay mode ──
 // --replay=<path-to.wav> pushes a saved recording through the real
 // transcription pipeline instead of the microphone. Deterministic: the same
@@ -114,8 +124,8 @@ process.on('unhandledRejection', (reason) => {
 // ── App Config (configurable keybind) ──
 
 const DEFAULT_SHORTCUT = 'CommandOrControl+Alt+Z';
-/** Same key plus Shift: "Z dictates, add Shift for live". */
-const DEFAULT_LIVE_SHORTCUT = 'CommandOrControl+Alt+Shift+Z';
+/** Z records; X is the live version that types into the focused app (3.2.4). Was Ctrl+Alt+Shift+Z before 3.2.4. */
+const DEFAULT_LIVE_SHORTCUT = 'CommandOrControl+Alt+X';
 
 /** @returns {{config: object, source: string}} `source` as in readJsonWithBackup. */
 function readAppConfig() {
@@ -149,6 +159,25 @@ function readAppConfig() {
 
 function loadAppConfig() {
   return readAppConfig().config;
+}
+
+// ── Packaged-exe smoke (CI): `--smoke-test --smoke-out=<file>` ──
+// Starts the real exe headless, reads the shipped registry, writes one JSON line and exits.
+// No window, no tray, no model download, no audio. Used by the Windows CI packaged-exe check.
+if (process.argv.includes('--smoke-test')) {
+  app.whenReady().then(async () => {
+    const out = (process.argv.find((a) => a.startsWith('--smoke-out=')) || '').slice('--smoke-out='.length);
+    let result;
+    try {
+      result = await require('./smoke-test').run({ app, argv: process.argv, resourcesPath: process.resourcesPath });
+      result.rows = require('../stt/model-registry').list().length;
+    } catch (e) {
+      result = { ok: false, error: String((e && e.message) || e).slice(0, 200) };
+    }
+    try { if (out) require('fs').writeFileSync(out, JSON.stringify(result) + '\n'); } catch { /* the exit code still tells */ }
+    app.exit(result.ok ? 0 : 1);
+  });
+  return;
 }
 
 // ── Single Instance Lock ──
@@ -221,7 +250,6 @@ app.on('second-instance', (_event, argv) => {
 let hiddenWindow = null;
 let popupWindow = null;
 let shortcutActive = false;
-let liveShortcutActive = false;
 let countdownActive = false;
 /** True while a live session shows the popup: like a countdown, it must not hide on blur. */
 let liveActive = false;
@@ -246,6 +274,13 @@ let hotkey = null;
 let liveHotkey = null;
 /** Set once the app is ready: the live IPC (live-ipc.js). */
 let liveIpc = null;
+/** Types committed live words into the focused app (Ctrl+Alt+X). Built in createLiveTyping(). */
+let liveTyper = null;
+/** Owns "is live on, and how does it end": one press always stops (live-type/live-control.js). */
+let liveControl = null;
+/** The live-typing injector (also used to read the foreground window at hotkey time) and the hotkey auto-repeat gate. */
+let liveInjector = null;
+let liveGate = null;
 
 // ── Automatic behaviour. Off switches: ./switches.js ──
 const flagSet = (flag, env) => process.argv.includes(flag) || !!process.env[env];
@@ -288,6 +323,7 @@ function getPreloadPath() {
  */
 function rendererFlags() {
   const flags = process.argv.includes('--no-model-store') ? ['--no-model-store'] : [];
+  if (GPU_SWITCHES.softwareAllowed) flags.push('--mvp-allow-software-gpu');
   return offAtStartup.length ? [...flags, RENDERER_ARG + offAtStartup.join(',')] : flags;
 }
 
@@ -512,6 +548,8 @@ function forgetCaptureRenderer() {
   countdownActive = false;
   liveActive = false;
   if (liveIpc) liveIpc.reset();
+  if (liveControl) { liveControl.rendererLost(); liveControl.stop('capture-lost').catch(() => {}); }
+  else if (liveTyper) liveTyper.abort('error').catch(() => {});
   // A held recording lived in its memory.
   trayManager.setRetryAvailable(false);
   trayManager.resetBaseline();
@@ -660,6 +698,12 @@ function createHiddenWindow() {
 
   lockNavigation(hiddenWindow);
   forwardConsole(hiddenWindow, "capture");
+  // Chromium's own view of whether the capture window is producing sound (the cue
+  // chirp and ding). Evidence only: audible=true proves Chromium rendered audio, not
+  // that the headset played it. Documented Electron event: webContents 'audio-state-changed'.
+  hiddenWindow.webContents.on('audio-state-changed', (e) => {
+    log(`[capture] audio-state-changed audible=${!!(e && e.audible)}`);
+  });
 
   // Every listener checks it is still about the CURRENT window: a late event
   // from a replaced one must not drop or rebuild its successor.
@@ -808,6 +852,14 @@ function positionPopup() {
 /**
  * Toggle popup visibility
  */
+/** Log the foreground window's class and process (names only, never text). Never throws. */
+function logForeground(when) {
+  try {
+    const f = liveInjector && liveInjector.foreground();
+    if (f) log(`Foreground ${when}: class=${f.className || '?'} process=${f.processName || '?'} elevated=${f.elevated} probablyElevated=${!!f.probablyElevated}`);
+  } catch (e) { log(`Foreground ${when}: unreadable (${e && e.message})`); }
+}
+
 function togglePopup() {
   if (quitting) return;
   if (!popupWindow || popupWindow.isDestroyed()) {
@@ -893,6 +945,17 @@ app.whenReady().then(async () => {
   modelServer = createModelServer({ dir: MODELS_DIR });
   log(`MVP-Echo Toolbar: model store = ${MODELS_DIR}`);
 
+  // GPU gate (wave 4): a sentinel left by a GPU load that never finished marks that row failed, once, now.
+  {
+    const { createGpuRecordStore, registerGpuRecordIpc } = require('./gpu-record');
+    let ortWeb = 'unknown';
+    try { ortWeb = require('onnxruntime-web/package.json').version; } catch (_e) { /* packaged: not resolvable */ }
+    const gpuStore = createGpuRecordStore(path.join(app.getPath('userData'), 'gpu-gate'),
+      { app: app.getVersion(), electron: process.versions.electron, ort_web: ortWeb }, { log });
+    gpuStore.sweepStale();
+    registerGpuRecordIpc(ipcMain, gpuStore, { log });
+  }
+
   // Every `model:*` channel, the install records and the launch check live in
   // model-ipc.js. Pushes go to every open window, like `engine:state`.
   const broadcastToWindows = (channel, payload) => {
@@ -931,6 +994,59 @@ app.whenReady().then(async () => {
   });
   modelSelection.register(ipcMain);
 
+  // Live typing: the injector (SendInput through koffi on Windows; other platforms throw a clear
+  // 'not supported yet' on first use) and the typer that owns the inline marker.
+  liveInjector = createInjector({
+    platform: createPlatform({ log }),
+    clipboard,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    log,
+  });
+  // Electron registers hotkeys without MOD_NOREPEAT, so a held key repeats the callback: see live-type/hotkey.js.
+  liveGate = createHotkeyGate({
+    getVk: () => acceleratorVk(liveHotkey && liveHotkey.accelerator),
+    keysDown: () => liveInjector.keysDown(),
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (h) => clearTimeout(h),
+    now: () => Date.now(),
+    log,
+  });
+  liveTyper = createLiveTyper({
+    injector: liveInjector,
+    settings: () => {
+      const c = loadAppConfig();
+      return {
+        enabled: c.liveTypingEnabled !== false,
+        markerMode: c.liveMarkerMode || 'off',
+        injectMode: c.liveInjectMode || 'auto',
+        markerPolicyOverrides: c.liveMarkerPolicyOverrides || {},
+        abortOnInput: c.liveAbortOnInput === true,
+      };
+    },
+    // Our own windows (toolbar, popup) are never typed into: text is held until another window has the focus.
+    isOwn: (fg) => !!fg && ((fg.pid && fg.pid === process.pid) ||
+      (typeof fg.processName === 'string' && fg.processName.toLowerCase() === path.basename(process.execPath).toLowerCase())),
+    onFailed: (code) => { if (liveControl) liveControl.onTyperFailed(code); },
+    onState: (s) => { try { trayManager.setLiveTyping(s === 'listening'); } catch (_e) { /* tray not built yet */ } },
+    notify: (message) => {
+      log(`Live typing notice: ${message}`);
+      try {
+        const { Notification } = require('electron');
+        if (Notification && Notification.isSupported()) new Notification({ title: 'MVP-Echo live typing', body: message }).show();
+      } catch (_e) { /* the log line above is the fallback */ }
+    },
+    log,
+  });
+
+  liveControl = createLiveControl({
+    typer: liveTyper,
+    sendStop: () => { if (isAlive(hiddenWindow)) hiddenWindow.webContents.send(LIVE.STOP); },
+    setLiveActive: (active) => { liveActive = !!active; },
+    gate: liveGate,
+    setTyping: (on) => trayManager.setLiveTyping(on),
+    log,
+  });
+
   // Live transcribe: `live:transcribe-chunk`, `live:update`, `live:support` (live-ipc.js).
   liveIpc = createLiveIpc({
     engine: engineManager,
@@ -947,16 +1063,63 @@ app.whenReady().then(async () => {
     showPopupInactive: () => {
       if (!popupWindow || popupWindow.isDestroyed() || popupWindow.isVisible()) return;
       positionPopup();
+      // Do not rely on the constructor's alwaysOnTop alone (Electron issue 25388, a user report: z-order on Windows).
+      try { popupWindow.setAlwaysOnTop(true, 'screen-saver'); } catch (_e) { /* best effort */ }
       popupWindow.showInactive();
+      // Did our own window take the foreground? Log it 500 ms later (live-typing failure patterns, row 8).
+      setTimeout(() => logForeground('500 ms after the live popup was shown'), 500);
     },
     sendToPopup: (channel, data) => {
       if (popupWindow && !popupWindow.isDestroyed()) popupWindow.webContents.send(channel, data);
     },
     setLiveActive: (active) => { liveActive = !!active; },
+    onLiveUpdate: (v) => {
+      liveControl.onRendererUpdate(v);
+      liveTyper.onUpdate(v).catch((e) => log(`Live typing update failed: ${e && e.message}`));
+    },
     isQuitting: () => quitting,
     log,
   });
   liveIpc.register(ipcMain);
+
+  // Live typing settings: hotkey, marker style, on/off (live-settings-ipc.js).
+  createLiveSettingsIpc({
+    getConfig: () => loadAppConfig(),
+    saveConfig: (updates) => {
+      const { config: current, source } = readAppConfig();
+      if (source === 'unreadable') return { success: false, error: 'The settings file cannot be read right now; try again' };
+      try {
+        writeJsonAtomic(path.join(app.getPath('userData'), 'app-config.json'), { ...current, ...updates });
+        return { success: true };
+      } catch (e) { return { success: false, error: e && e.message }; }
+    },
+    reRegisterLiveHotkey: (accel) => {
+      const previous = liveHotkey;
+      if (previous && previous.accelerator && !previous.skip) {
+        try { globalShortcut.unregister(previous.accelerator); } catch (_e) { /* not registered */ }
+      }
+      const handler = previous ? previous.handler : null;
+      const result = registerShortcut((a, h) => globalShortcut.register(a, h), accel, accel, handler);
+      if (!result.registered) {
+        if (previous && previous.accelerator && !previous.skip) {
+          try { globalShortcut.register(previous.accelerator, handler); } catch (_e) { /* ignore */ }
+        }
+        return { registered: false, accelerator: previous ? previous.accelerator : accel, rejected: result.rejected };
+      }
+      liveHotkey = { accelerator: result.accelerator, handler, skip: null };
+      liveShortcutLabel = shortcutDisplayLabel(result.accelerator);
+      trayManager.setLiveShortcutLabel(liveShortcutLabel);
+      trayManager.setLiveHotkeyProblem(null);
+      return { registered: true, accelerator: result.accelerator, rejected: null };
+    },
+    getDictateAccelerator: () => (hotkey ? hotkey.accelerator : loadAppConfig().shortcut),
+    getLiveStatus: () => {
+      if (!liveHotkey) return { registered: true, reason: null };
+      if (liveHotkey.skip) return { registered: false, reason: liveHotkey.skip };
+      return { registered: globalShortcut.isRegistered(liveHotkey.accelerator), reason: null };
+    },
+    log,
+  }).register(ipcMain);
 
   // Fetch the GPU model for `variant` if it is not already on disk, and hand
   // back the fromUrls() map. With the files present this makes no network call.
@@ -1101,8 +1264,26 @@ app.whenReady().then(async () => {
     const live = kind === 'live';
     const who = () => (live ? `Global live ${liveShortcutLabel}` : `Global ${shortcutLabel}`);
     if (quitting) return;
-    if (live ? liveShortcutActive : shortcutActive) {
-      log(live ? 'Global live shortcut ignored (debounce active)' : 'Global shortcut ignored (debounce active)');
+    // Live: snapshot the foreground FIRST, before any of our code (or windows) can change it, and keep it for
+    // liveTyper.start(). The gate ignores held-key auto-repeat until the key was released (replaces the 500 ms debounce).
+    let liveSnap = null;
+    if (live) {
+      try { liveSnap = liveInjector ? liveInjector.foreground() : null; } catch (e) { log(`Live hotkey: foreground unreadable (${e && e.message})`); }
+      const gate = liveGate ? liveGate.accept() : { ok: true };
+      if (!gate.ok) {
+        log(`Global live shortcut ignored (${gate.reason === 'held' ? 'key still held, auto-repeat' : 'too soon after the last press'})`);
+        return;
+      }
+      logForeground('at live hotkey');
+      // One press ALWAYS stops when any live session exists, before any readiness check: stop must work even when
+      // the capture window is busy or gone. No resume path (the maintainer's 3.2.6 run needed four presses).
+      if (liveControl && liveControl.exists()) {
+        log(`${who()} detected - stopping live`);
+        liveControl.stop('hotkey').catch((e) => log(`Live stop failed: ${e && e.message}`));
+        return;
+      }
+    } else if (shortcutActive) {
+      log('Global shortcut ignored (debounce active)');
       return;
     }
 
@@ -1140,15 +1321,21 @@ app.whenReady().then(async () => {
       return;
     }
 
-    if (live) liveShortcutActive = true; else shortcutActive = true;
+    // Live typing starts together with the live session; if it cannot start it ends the session (live-control.js).
+    if (live && liveTyper && liveControl) {
+      liveControl.requestStart();
+      if (loadAppConfig().liveTypingEnabled !== false) {
+        liveTyper.start(liveSnap).catch((e) => { log(`Live typing could not start: ${e && e.message}`); liveControl.onTyperFailed('error'); });
+      }
+    }
+
+    if (!live) shortcutActive = true;
     log(`${who()} detected - sending to hidden window`);
 
     // Send to hidden window WITHOUT bringing anything to foreground
     sendToggle(hiddenWindow, kind);
 
-    setTimeout(() => {
-      if (live) liveShortcutActive = false; else shortcutActive = false;
-    }, 500);
+    if (!live) setTimeout(() => { shortcutActive = false; }, 500);
   };
   const onHotkey = makeHotkeyHandler('dictate');
   const onLiveHotkey = makeHotkeyHandler('live');
@@ -1199,6 +1386,8 @@ app.whenReady().then(async () => {
       : `Global live shortcut ${liveShortcutLabel} registration failed - another application may be using it. ` +
         'Rechecked on resume, unlock and a second launch.');
   }
+
+  trayManager.setLiveShortcutLabel(liveShortcutLabel);
 
   // Wait for the renderer to load before probing GPU via executeJavaScript.
   // Bounded: a failed or hung load must surface, not wedge startup forever.
@@ -1281,6 +1470,8 @@ app.on('window-all-closed', () => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  // A pending live-typing clipboard restore would be lost with the process: put the user's text back now.
+  try { if (liveInjector) liveInjector.restoreClipboardNow(); } catch (_e) { /* exiting anyway */ }
   // Logging is async now, so anything queued during shutdown would be lost.
   flushSync();
 });
@@ -1304,6 +1495,8 @@ app.on('before-quit', () => {
   // Quit is one of the things a user can do DURING a 1.2GB load or a
   // transcription. Stop both, so no .part and no child process outlives us.
   if (switchOn('quitAbortDownloads')) abortAllDownloads('app is quitting');
+  // Release the resident CPU model (worker thread) so the process can exit cleanly.
+  try { engineManager.disposePersistentHost().catch(() => {}); } catch (_e) { /* quitting */ }
   const killed = switchOn('quitKillChildren') ? killAllChildren() : 0;
   if (killed) log(`Shutdown: ended ${killed} child process(es)`);
   trayManager.destroy();

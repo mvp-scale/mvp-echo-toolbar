@@ -458,7 +458,7 @@ describe('registry rules for archive rows', () => {
     assert.match(errs(d), /evidence needs/);
   });
 
-  test('no shipped status text calls a row experimental', () => {
-    for (const r of reg.list()) assert.doesNotMatch(r.statusReason || '', /experimental/i, r.id);
+  test('no shipped status text calls a row unproven', () => {
+    for (const r of reg.list()) assert.doesNotMatch(r.statusReason || '', /unproven/i, r.id);
   });
 });

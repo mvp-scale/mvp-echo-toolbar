@@ -22,13 +22,13 @@ async function render(Component, { ipc = {}, api = {} } = {}) {
 const line = (ui, name) => ui.text(ui.one((n) => n.props?.['data-shortcut'] === name, name));
 
 const DICTATE = { label: 'Ctrl+Alt+Z', registered: true, reason: null };
-const LIVE = { label: 'Ctrl+Alt+Shift+Z', registered: true, reason: null };
+const LIVE = { label: 'Ctrl+Alt+X', registered: true, reason: null };
 
 describe('ShortcutsRow', () => {
   test('shows both shortcuts and that each is working', async () => {
     const { ui } = await render(ShortcutsRow, { ipc: { 'hotkey:get-status': () => DICTATE, 'hotkey:get-live-status': () => LIVE } });
     assert.match(line(ui, 'Dictate'), /Ctrl\+Alt\+Z.*Working/);
-    assert.match(line(ui, 'Live'), /Ctrl\+Alt\+Shift\+Z.*Working/);
+    assert.match(line(ui, 'Live'), /Ctrl\+Alt\+X.*Working/);
   });
 
   test('says which key is not working, and keeps the other as it is', async () => {
@@ -71,6 +71,22 @@ describe('ShortcutsRow', () => {
     const { ui } = await render(SettingsPanel, {
       ipc: { 'app-config:get': () => ({}), 'hotkey:get-status': () => DICTATE, 'hotkey:get-live-status': () => LIVE },
     });
-    assert.match(line(ui, 'Live'), /Ctrl\+Alt\+Shift\+Z.*Working/);
+    assert.match(line(ui, 'Live'), /Ctrl\+Alt\+X.*Working/);
+  });
+});
+
+describe('LiveTypingSettings', () => {
+  test('shows the saved settings and saves a marker change through the preload call', async () => {
+    const saved = [];
+    const S = { success: true, liveShortcut: 'CommandOrControl+Alt+X', label: 'Ctrl+Alt+X', enabled: true, markerMode: 'auto' };
+    const { default: LiveTypingSettings } = await import('../app/renderer/app/components/LiveTypingSettings.tsx');
+    const { ui } = await render(LiveTypingSettings, {
+      api: { getLiveSettings: async () => S, setLiveSettings: async (u) => { saved.push(u); return { ...S, ...(u.markerMode ? { markerMode: u.markerMode } : {}) }; } },
+    });
+    assert.match(ui.text(), /Type into the focused app/);
+    const sel = ui.one((n) => n.props?.['data-field'] === 'markerMode', 'marker select');
+    sel.props.onChange({ target: { value: 'ascii' } });
+    await settle();
+    assert.deepStrictEqual(saved, [{ markerMode: 'ascii' }]);
   });
 });

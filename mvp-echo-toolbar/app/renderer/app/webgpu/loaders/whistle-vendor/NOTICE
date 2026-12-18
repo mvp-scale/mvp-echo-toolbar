@@ -1,0 +1,4 @@
+pack.mjs, whistle.mjs, backend.mjs are vendored from https://huggingface.co/mrfakename/whistle-ONNX
+(revision 14fc92cb09ad5c271fe9a4ec4be70274790050d2, js/), Apache-2.0, built on Cactus-Compute/whistle
+(Apache-2.0). Only change: the import in whistle.mjs reads './pack.mjs' instead of './pack.js'.
+Licence text: https://www.apache.org/licenses/LICENSE-2.0

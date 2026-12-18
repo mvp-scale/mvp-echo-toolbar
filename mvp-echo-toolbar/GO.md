@@ -1,39 +1,37 @@
 # GO — MVP-Echo Toolbar
 
-_Saved 2026-12-15 · branch `dev` at `d87463a` (pushed) · uncommitted: only notes and plans under `_review/full-scan/` (GOALS.md, model-integration-plan.md, model-landscape-2026-12.md, architecture-audit.md, goal-plan.md, TODO.md, mm3/*)_
+_Saved 2026-12-18 · branch `dev` at `ed3701c` · ~180 uncommitted paths (nothing committed; he must say "commit") · paths relative to this folder_
 
 ## Mission
-A local, private voice-to-text toolbar for Windows that is the best in the industry for speed, reliability and ease of use on CPU and GPU.
+A local, private voice-to-text toolbar for Windows that is the best in the industry for speed, reliability and ease of use on CPU and GPU. Why: dictate into any window (cmd, browser forms, Windows apps) with models that run on his PC.
 
 ## Goal now
-Ship a 3.2.0 Windows test build in which every model in the 2026 top five (Cohere Nano, Fluid Speech Pro, Redux, Phonon, Whistle) plus the current models can be picked for CPU or WebGPU, the choice persists with no re-download, and a live-transcribe mode has its own keybind. Then the maintainer tests each model on both PCs.
+Wait for the ASR lab's results (scores for every CPU/GPU model in two scenarios: recorded and live), then build: (1) the compact picker, (2) separate Recorded and Live model choices, (3) the lab's recorded-stitching and live emitter methods, (4) clear start/stop sounds.
 
 ## Next step
-Type the maintainer's `/goal complete Step 1 in _review/full-scan/GOALS.md, showing every done-check with its real output; or stop after 60 turns`. Step 1 has the team, scope and 10 done-checks. Step 2 (deploy) follows.
+Do NOT build an exe until he says. Wait for his paste of the lab results. Then update the picker mock-up data (`_review/full-scan/mockups/picker-v3.html`: light theme, only Accuracy + Speed/Live stars, no tags) and show him; "build it" = wire it in. — `_remove/scorey.md` (score matrix so far), `_remove/image*.png` (current picker)
 
-## After that
-1. `/goal complete Step 2 in _review/full-scan/GOALS.md, showing every check with its real output; or stop after 15 turns` — commit, push `dev`, Windows build.
-2. Windows tests per model, CPU and GPU, plus `[timing]` baseline — `status-3.2.0.md` § "Windows checks"; `model-integration-plan.md` § 6 (P0 probe).
-3. Corrections C1-C9 not covered by Step 1 — `architecture-audit.md`.
+## What is built (working tree; last exe = 3.2.7, built BEFORE the sound work, so the next build is 3.2.8)
+- Models on his PC all work: CPU = 110M, v2, Fluid Mini, Redux, Fluid Pro, Cohere, Whistle; GPU = v2, Redux, Fluid Mini, Cohere, Whistle, Phonon. Dropped: Phonon CPU, Fluid Pro GPU, old Whistle GPU row.
+- Live typing (Ctrl+Alt+X; Ctrl+Alt+Z = recorded): types committed words; paste in Notepad/Windows Terminal; no inline marker; one press always stops; follows focus, holds text while our own window has focus. Still the OLD chunked live engine (3 s GPU / 8 s CPU chunks).
+- Sounds (code done, unbuilt, untested on Windows): one persistent AudioContext, 0.12 s lead-in, two sounds in both modes: rising chirp = start, ding = stop (live: ding at the stop press, none at delivery; recorded: ding at delivery). Logs `cue ...` lines.
 
-## State
-- 3.2.0 code is committed and pushed (`32f1dec`); the last Windows build run passed only for the earlier `1ca6776`. The 3.2.0 code has not been built on Windows. Full check last: 1015/1015 (one unexplained flaky run, C9).
-- Decided: no automatic engine selection, the user's choice is final (C3). Defaults do not change.
+## After that (his design)
+1. Picker: stars computed from measured data, Recorded|Live switch, eye to hide, "N hidden" with eye (show) / trash (remove download), Top pick inline, selected row cannot be hidden.
+2. Recorded vs Live = two independent model choices (Ctrl+Alt+Z uses Recorded model, Ctrl+Alt+X uses Live model); status bar shows both. (My reading; he has not corrected it.)
+3. Recorded mode: batch the recording and stitch with about 1 s context each side — he is sending the lab's technique (earlier lab data said 5-20-5 for v2; use his new guidance).
+4. Live mode: NO batching; balance sentence accuracy and speed; port the lab emitter (LocalAgreement; `sentence` mode for terminals) + Silero VAD (2.2 MB, MIT) — `_review/full-scan/research/asr_results/file_share/q7_files.zip`, `a5.md`, `a6.md`; he will send more guidance.
+5. His real-PC results for typing/stop/sounds: logs at `%TEMP%\mvp-echo-toolbar-debug.log`; test list `_review/full-scan/probes/LIVE-TYPING-FIRST-REAL-TEST.md`
 
 ## Open decisions
-- `model-integration-plan.md` § 7 D1-D5 (recommendations: show unavailable models collapsed, upgrade sherpa only if the probe needs it, accept one visible download for browser-cache users, GitHub mirror default, Fluid fp32 experimental). Step 1 assumes the recommendations unless the maintainer says otherwise.
-- `claude-docs.patch` (CLAUDE.md fixes) and new wording approval; installer or portable; keep or drop the linear resample fallback.
-
-## Read first (only what the next step needs)
-- `_review/full-scan/GOALS.md` — the steps and checks.
-- `_review/full-scan/model-integration-plan.md` — the plan to extend.
+- None blocking. Phonon CPU revival (lab: 2.0% WER) parked.
 
 ## Rules that bite
-- Commit and push to `dev` are approved for 3.2.0 only inside Goal Step 2; never release, never touch `main`. If a permission is denied, stop and tell the maintainer.
-- `grep` here is an indexed override; use `/usr/bin/grep -rn` for literal text.
-- Nothing new is default until a Windows log shows it working; say "not verified on Windows" otherwise.
-- Bottom line first, short replies, one clear ask with a traffic light.
+- No guessing: Context7 + primary sources + his real-PC log first; tag V/R/A. No exe unless he says.
+- Match the app's look (white, #252525, #1a43ff, Segoe UI); HTML/text only, no PNG/GIF/extra files; no extra tags or text in the picker.
+- Commit/push only on his word; `gh auth switch -u mvp-scale` first; exe straight into `dist/`; bump 3.2.x in BOTH package.json on a build.
+- `grep` is an index override: `/usr/bin/grep -rn`. Do not run `git stash`. Stars: 3 = WER <=2.5% clean on silence; 2 = 2.5-6%; 1 = >6% or hallucinates.
+- Bottom line in 2-4 lines, one traffic-light ask at the top; the lab is relayed by him (limited rounds).
 
 ## Parked
-- Native (non-Electron) runtime — `FULL_SCAN_PLAN.md` § "Phase 9".
-- BRIDGE #10 (CDN fetch of the ORT wasm) — Step 1 serves ORT wasm locally per the plan.
+- Linux X11/macOS behind a platform interface; AMD untested; real-GPU `--gpu-lab` ladder on his RTX/XPS

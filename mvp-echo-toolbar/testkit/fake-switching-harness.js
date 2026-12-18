@@ -69,7 +69,19 @@ const { scaleDoc, createFakeModelHost } = require('./fake-model-host');
 const { FakeCaptureWindow } = require('./fake-capture-window');
 const { createFakeRemote } = require('./fake-remote');
 
-const REGISTRY = createRegistry(scaleDoc(DATA));
+// Fluid Pro GPU is unavailable in the shipped registry (2.67 GB), but it is the large sidecar-file GPU fixture these
+// switching scenarios were built on. Only here, in the scaled fixture, it stays selectable.
+const FIXTURE_ROWS = ['webgpu-fluid-speech-pro'];
+const REGISTRY = createRegistry((() => {
+  const doc = scaleDoc(DATA);
+  for (const row of doc.models) {
+    if (!FIXTURE_ROWS.includes(row.id)) continue;
+    row.status = 'unproven';
+    row.statusReason = 'Fixture row for the switching scenarios.';
+    delete row.shortReason; delete row.blocked; delete row.blockerSource;
+  }
+  return doc;
+})());
 const REMOTE_ID = 'srv-a';
 const BUNDLED_DIR = 'sherpa-onnx-nemo-parakeet-tdt_ctc-110m-en-int8';
 const BINARY_NAME = process.platform === 'win32' ? 'MVP-Echo CPU Engine (sherpa-onnx).exe' : 'sherpa-onnx-offline';

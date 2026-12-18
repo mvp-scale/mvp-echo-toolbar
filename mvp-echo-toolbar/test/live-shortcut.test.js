@@ -1,5 +1,5 @@
 /**
- * The live-transcribe shortcut (Ctrl+Alt+Shift+Z) through the REAL main-simple.js on a
+ * The live-transcribe shortcut (Ctrl+Alt+X) through the REAL main-simple.js on a
  * fake Electron, and the pure lifecycle helpers behind it. The promise: it goes
  * through the same registration / failure / receipt path as Ctrl+Alt+Z and never
  * disturbs it or `hotkey:get-status`.
@@ -15,7 +15,7 @@ const { sameAccelerator, liveShortcutPlan, sanitizeAppConfig, LIVE_SAME_AS_DICTA
 
 const MAIN = require.resolve('../app/main/main-simple.js');
 const DICTATE = 'CommandOrControl+Alt+Z';
-const LIVE = 'CommandOrControl+Alt+Shift+Z';
+const LIVE = 'CommandOrControl+Alt+X';
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
 const cleanups = [];
 afterEach(() => { while (cleanups.length) cleanups.pop()(); });
@@ -151,14 +151,14 @@ describe('lifecycle helpers', () => {
   test('sameAccelerator ignores case, order and the CmdOrCtrl spellings, and nothing else', () => {
     assert.ok(sameAccelerator('CommandOrControl+Alt+Z', 'ctrl+alt+z'));
     assert.ok(sameAccelerator('CmdOrCtrl+Alt+Shift+Z', 'Alt+Shift+Control+z'));
-    assert.ok(!sameAccelerator(DICTATE, LIVE), 'Shift makes it a different key');
+    assert.ok(!sameAccelerator(DICTATE, LIVE), 'X is a different key from Z');
     assert.ok(!sameAccelerator(DICTATE, 'CommandOrControl+Alt+X'));
     assert.ok(!sameAccelerator(DICTATE, undefined));
     assert.ok(!sameAccelerator('', ''));
   });
 
   test('liveShortcutPlan: configured, default, and the same-as-dictation skip', () => {
-    assert.deepStrictEqual(liveShortcutPlan({ liveShortcut: 'Ctrl+Alt+X' }, DICTATE, LIVE), { wanted: 'Ctrl+Alt+X', fallback: LIVE, skip: null });
+    assert.deepStrictEqual(liveShortcutPlan({ liveShortcut: 'Ctrl+Alt+Y' }, DICTATE, LIVE), { wanted: 'Ctrl+Alt+Y', fallback: LIVE, skip: null });
     assert.deepStrictEqual(liveShortcutPlan({}, DICTATE, LIVE), { wanted: LIVE, fallback: LIVE, skip: null });
     assert.deepStrictEqual(liveShortcutPlan({ liveShortcut: '' }, DICTATE, LIVE).wanted, LIVE);
     const same = liveShortcutPlan({ liveShortcut: 'ctrl+alt+z' }, DICTATE, LIVE);
@@ -172,7 +172,17 @@ describe('lifecycle helpers', () => {
       const { config, invalid } = sanitizeAppConfig({ liveShortcut: bad }, defaults);
       assert.deepStrictEqual([config.liveShortcut, invalid], [LIVE, ['liveShortcut']]);
     }
-    assert.strictEqual(sanitizeAppConfig({ liveShortcut: 'Ctrl+Alt+X' }, defaults).config.liveShortcut, 'Ctrl+Alt+X');
+    assert.strictEqual(sanitizeAppConfig({ liveShortcut: 'Ctrl+Alt+Y' }, defaults).config.liveShortcut, 'Ctrl+Alt+Y');
+  });
+});
+
+describe('liveAbortOnInput', () => {
+  test('defaults to false (a click or key never pauses typing); a boolean is kept; junk falls back to false', () => {
+    const defaults = { shortcut: DICTATE, liveShortcut: LIVE };
+    assert.strictEqual(sanitizeAppConfig({}, defaults).config.liveAbortOnInput, false);
+    assert.strictEqual(sanitizeAppConfig({ liveAbortOnInput: true }, defaults).config.liveAbortOnInput, true);
+    const bad = sanitizeAppConfig({ liveAbortOnInput: 'yes' }, defaults);
+    assert.deepStrictEqual([bad.config.liveAbortOnInput, bad.invalid.includes('liveAbortOnInput')], [false, true]);
   });
 });
 
@@ -183,15 +193,15 @@ describe('both keys, registered through the same path', () => {
     assert.match(h.tooltip(), /Ready \(Ctrl\+Alt\+Z\)/);
     assert.doesNotMatch(h.tooltip(), /live/i);
     assert.deepStrictEqual(await h.invoke('hotkey:get-status'), { label: 'Ctrl+Alt+Z', registered: true });
-    assert.deepStrictEqual(await h.invoke('hotkey:get-live-status'), { label: 'Ctrl+Alt+Shift+Z', registered: true, reason: null });
+    assert.deepStrictEqual(await h.invoke('hotkey:get-live-status'), { label: 'Ctrl+Alt+X', registered: true, reason: null });
     assert.ok(h.logged(/Global shortcut Ctrl\+Alt\+Z registered successfully/), 'the dictate line is unchanged');
-    assert.ok(h.logged(/Global live shortcut Ctrl\+Alt\+Shift\+Z registered successfully/));
+    assert.ok(h.logged(/Global live shortcut Ctrl\+Alt\+X registered successfully/));
   });
 
   test('a configured live key is used', async (t) => {
-    const h = await loadMain({ t, files: { 'app-config.json': JSON.stringify({ liveShortcut: 'CommandOrControl+Alt+X' }) } });
-    assert.ok(h.shortcuts.has('CommandOrControl+Alt+X') && !h.shortcuts.has(LIVE));
-    assert.strictEqual((await h.invoke('hotkey:get-live-status')).label, 'Ctrl+Alt+X');
+    const h = await loadMain({ t, files: { 'app-config.json': JSON.stringify({ liveShortcut: 'CommandOrControl+Alt+Y' }) } });
+    assert.ok(h.shortcuts.has('CommandOrControl+Alt+Y') && !h.shortcuts.has(LIVE));
+    assert.strictEqual((await h.invoke('hotkey:get-live-status')).label, 'Ctrl+Alt+Y');
   });
 
   test('an old config with no liveShortcut gets the default', async (t) => {
@@ -226,12 +236,12 @@ describe('a taken live key is reported like a taken Ctrl+Alt+Z, and disturbs not
   test('tray stays Ready for dictation with a live suffix; get-status unchanged; get-live-status says no', async (t) => {
     const h = await loadMain({ t, register: (a) => a !== LIVE });
     assert.ok(h.shortcuts.has(DICTATE) && !h.shortcuts.has(LIVE));
-    assert.match(h.tooltip(), /^MVP-Echo - Ready \(Ctrl\+Alt\+Z\) · live hotkey Ctrl\+Alt\+Shift\+Z not working$/);
+    assert.match(h.tooltip(), /^MVP-Echo - Ready \(Ctrl\+Alt\+Z\) · live hotkey Ctrl\+Alt\+X not working$/);
     assert.deepStrictEqual(await h.invoke('hotkey:get-status'), { label: 'Ctrl+Alt+Z', registered: true });
     const s = await h.invoke('hotkey:get-live-status');
-    assert.deepStrictEqual([s.label, s.registered], ['Ctrl+Alt+Shift+Z', false]);
+    assert.deepStrictEqual([s.label, s.registered], ['Ctrl+Alt+X', false]);
     assert.ok(s.reason);
-    assert.ok(h.logged(/Global live shortcut Ctrl\+Alt\+Shift\+Z registration failed - another application may be using it/));
+    assert.ok(h.logged(/Global live shortcut Ctrl\+Alt\+X registration failed - another application may be using it/));
     await h.press(DICTATE);
     assert.strictEqual(h.sent('global-shortcut-toggle').length, 1, 'dictation still works');
   });
@@ -244,7 +254,7 @@ describe('a taken live key is reported like a taken Ctrl+Alt+Z, and disturbs not
     h.powerMonitor.emit('resume'); await flush();
     assert.ok(h.shortcuts.has(LIVE));
     assert.doesNotMatch(h.tooltip(), /live hotkey/);
-    assert.ok(h.logged(/Global live shortcut Ctrl\+Alt\+Shift\+Z registered \(resume\)/));
+    assert.ok(h.logged(/Global live shortcut Ctrl\+Alt\+X registered \(resume\)/));
     assert.strictEqual((await h.invoke('hotkey:get-live-status')).registered, true);
   });
 
@@ -256,7 +266,7 @@ describe('a taken live key is reported like a taken Ctrl+Alt+Z, and disturbs not
     h.shortcuts.delete(LIVE);
     h.free = (a) => a !== LIVE;
     h.powerMonitor.emit('unlock-screen'); await flush();
-    assert.ok(h.logged(/Global live shortcut Ctrl\+Alt\+Shift\+Z still unavailable \(unlock-screen\)/));
+    assert.ok(h.logged(/Global live shortcut Ctrl\+Alt\+X still unavailable \(unlock-screen\)/));
   });
 
   test('the dictation key taken: it is reported as before, and the live key still works', async (t) => {
@@ -277,7 +287,7 @@ describe('presses', () => {
     assert.strictEqual(sent.length, 1);
     assert.strictEqual(typeof sent[0][1], 'number');
     assert.strictEqual(h.sent('global-shortcut-toggle').length, 0);
-    assert.ok(h.logged(/Global live Ctrl\+Alt\+Shift\+Z detected - sending to hidden window/));
+    assert.ok(h.logged(/Global live Ctrl\+Alt\+X detected - sending to hidden window/));
   });
 
   test('a dictation press sends only the dictation channel', async (t) => {
@@ -288,7 +298,7 @@ describe('presses', () => {
     assert.ok(h.logged(/^Global Ctrl\+Alt\+Z detected - sending to hidden window$/));
   });
 
-  test('each key has its own debounce', async (t) => {
+  test('each key has its own guard: dictate keeps its 500 ms debounce, live ignores auto-repeat until the key was released', async (t) => {
     const h = await loadMain({ t });
     h.shortcuts.get(DICTATE)();
     h.shortcuts.get(LIVE)();
@@ -297,17 +307,58 @@ describe('presses', () => {
     assert.strictEqual(h.sent('global-shortcut-toggle').length, 1);
     assert.strictEqual(h.sent('live-shortcut-toggle').length, 1);
     assert.ok(h.logged(/^Global shortcut ignored \(debounce active\)$/));
-    assert.ok(h.logged(/^Global live shortcut ignored \(debounce active\)$/));
+    assert.ok(h.logged(/^Global live shortcut ignored \(key still held, auto-repeat\)$/));
     t.mock.timers.tick(600);
+    await flush(); // the release watcher reads the key state (unreadable on the Linux test box = treated as released)
     h.shortcuts.get(LIVE)();
     assert.strictEqual(h.sent('live-shortcut-toggle').length, 2);
+  });
+
+  test('one press always stops: with a live session open the key sends live-shortcut-stop (never another toggle), and releases the gate for the next press', async (t) => {
+    const h = await loadMain({ t, files: { 'app-config.json': JSON.stringify({ liveTypingEnabled: false }) } });
+    await h.press(LIVE);
+    assert.strictEqual(h.sent('live-shortcut-toggle').length, 1);
+    assert.strictEqual(h.sent('live-shortcut-stop').length, 0);
+    await h.press(LIVE);
+    assert.strictEqual(h.sent('live-shortcut-toggle').length, 1, 'no second toggle');
+    assert.strictEqual(h.sent('live-shortcut-stop').length, 1, 'the second press stops');
+    assert.ok(h.logged(/Global live Ctrl\+Alt\+X detected - stopping live/));
+    assert.ok(!h.logged(/resuming live typing/), 'there is no resume path any more');
+  });
+
+  test('a live session whose typer is idle (renderer still open) is stopped by the press', async (t) => {
+    const h = await loadMain({ t, files: { 'app-config.json': JSON.stringify({ liveTypingEnabled: false }) } });
+    const p = h.invoke('live:update', { active: true, committed: '', tentative: '', seq: 0 });
+    await flush(); h.popup().emit('ready-to-show'); await p;
+    await h.press(LIVE);
+    assert.strictEqual(h.sent('live-shortcut-stop').length, 1);
+    assert.strictEqual(h.sent('live-shortcut-toggle').length, 0, 'a stop, not a start');
+    h.popup().visible = true; h.popup().emit('blur');
+    assert.ok(!h.popup().visible, 'liveActive was reset at the stop: hide-on-blur is back');
+  });
+
+  test('a stop works even when the capture window is not ready (no readiness check on the stop path)', async (t) => {
+    const h = await loadMain({ t, files: { 'app-config.json': JSON.stringify({ liveTypingEnabled: false }) } });
+    await h.press(LIVE);
+    h.capture().webContents.loading = true; // pretend it is busy; stop must still be sent
+    await h.press(LIVE);
+    assert.strictEqual(h.sent('live-shortcut-stop').length, 1);
+  });
+
+  test('typing that cannot start (here: no input injection on this platform) ends the renderer session too', async (t) => {
+    const h = await loadMain({ t });
+    await h.press(LIVE);
+    await flush();
+    assert.strictEqual(h.sent('live-shortcut-toggle').length, 1);
+    assert.strictEqual(h.sent('live-shortcut-stop').length, 1, 'never keeps listening with nothing typing');
+    assert.ok(h.logged(/Live: typing cannot continue \(modifier-timeout\); ending the live session/));
   });
 
   test('a press before the engine is ready is ignored, like Ctrl+Alt+Z', async (t) => {
     const h = await loadMain({ t, boot: false });
     await h.press(LIVE);
     assert.strictEqual(h.sent('live-shortcut-toggle').length, 0);
-    assert.ok(h.logged(/Global live Ctrl\+Alt\+Shift\+Z received before engine ready - ignoring/));
+    assert.ok(h.logged(/Global live Ctrl\+Alt\+X received before engine ready - ignoring/));
   });
 
   test('a live press the capture window does not acknowledge warns; the receipt clears it', async (t) => {
@@ -332,7 +383,7 @@ describe('presses', () => {
 
   test('the tray menu offers live transcribe, and choosing it goes through the same gates', async (t) => {
     const h = await loadMain({ t });
-    const item = h.tray.menu.find((m) => /live transcribe/i.test(m.label || ''));
+    const item = h.tray.menu.find((m) => /live typing/i.test(m.label || ''));
     assert.ok(item);
     item.click();
     assert.strictEqual(h.sent('live-shortcut-toggle').length, 1);

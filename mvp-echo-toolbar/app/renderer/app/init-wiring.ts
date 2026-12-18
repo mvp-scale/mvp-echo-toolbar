@@ -280,7 +280,7 @@ export function createLoadRequests(deps: LoadRequestDeps) {
 
 /**
  * The fp16 verdict, one per model. "This machine cannot run THIS model's fp16
- * encoder" says nothing about another model: a failed experimental load must not
+ * encoder" says nothing about another model: a failed unproven load must not
  * send the default model to the 2.4GB fp32 download. Machine-level facts (the
  * "fp16 has loaded here" marker) stay shared through the storage.
  */

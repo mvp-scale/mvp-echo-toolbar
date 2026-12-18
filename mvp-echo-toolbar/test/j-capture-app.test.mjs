@@ -484,7 +484,7 @@ describe('webgpu:load: main asks the capture window for exactly one model', () =
     assert.strictEqual(seen.inits.filter((i) => i === 'webgpu-b').length, 1);
   });
 
-  test('a failed experimental model (capability, twice) does not condemn fp16 for the default model', async () => {
+  test('a failed unproven model (capability, twice) does not condemn fp16 for the default model', async () => {
     stubGpu();
     const { request, seen } = await mountLoading({
       replies: (id) => (id === 'webgpu-exp'

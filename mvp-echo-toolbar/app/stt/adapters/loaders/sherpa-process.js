@@ -15,6 +15,34 @@ const SIDECAR_TIMEOUT_MS = 120000;
 const DEFAULT_THREADS = 4;
 
 /**
+ * Sherpa CPU default: half the logical cores, clamped to 2..8. Lab measure: speed plateaus at
+ * 6-8 threads and turns erratic at 12-16. (Wave 4, lane S.)
+ */
+function defaultSherpaThreads(logicalCores) {
+  const c = Number.isInteger(logicalCores) && logicalCores > 0 ? logicalCores : 4;
+  return Math.min(8, Math.max(2, Math.floor(c / 2)));
+}
+
+function logicalCores() {
+  const os = require('os');
+  return typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+}
+
+/**
+ * Thread count for one run. Order: engine-config override (`numThreads` in local-sidecar-config.json),
+ * then a registry row's own `loaderOptions.numThreads` (a pin), then, for sherpa rows only, the
+ * core-based default; other loaders keep DEFAULT_THREADS. A bad override is logged and ignored.
+ */
+function resolveThreads({ override, rowValue, sherpa, cores, warn = log }) {
+  if (override !== undefined && override !== null) {
+    if (Number.isInteger(override) && override >= 1 && override <= 64) return override;
+    warn(`numThreads override ${JSON.stringify(override)} in local-sidecar-config.json is not an integer 1-64; ignored`);
+  }
+  if (Number.isInteger(rowValue) && rowValue > 0) return rowValue;
+  return sherpa ? defaultSherpaThreads(cores === undefined ? logicalCores() : cores) : DEFAULT_THREADS;
+}
+
+/**
  * What is safe to log from a failed run. The sidecar writes its result, which is
  * the dictated text, to the same stream as its errors, so result lines are
  * dropped (EN-10).
@@ -182,6 +210,6 @@ function runSherpa({ binaryPath, args, timeoutMs = SIDECAR_TIMEOUT_MS, spawnImpl
 }
 
 module.exports = {
-  SIDECAR_TIMEOUT_MS, DEFAULT_THREADS,
+  SIDECAR_TIMEOUT_MS, DEFAULT_THREADS, defaultSherpaThreads, resolveThreads,
   diagnosticTail, describeExit, parseOutput, buildSherpaArgs, hasRequiredFiles, runSherpa,
 };

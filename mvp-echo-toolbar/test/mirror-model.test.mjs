@@ -74,7 +74,7 @@ describe('dry run (default) prints a registry row and never uploads', () => {
     assert.strictEqual(row.storeKey, 'demo');
     assert.deepStrictEqual(row.upstream, { repo: 'org/name', revision: COMMIT });
     assert.deepStrictEqual(row.mirror, { tag: 'models-demo-v1' });
-    assert.strictEqual(row.status, 'experimental');
+    assert.strictEqual(row.status, 'unproven');
     assert.strictEqual(row.licence.spdx, 'CC-BY-4.0');
     const files = row.variants.default.files;
     assert.deepStrictEqual(files.map((f) => f.name), ['model.onnx', 'config.json', 'tokens.txt']);

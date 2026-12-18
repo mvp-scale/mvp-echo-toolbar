@@ -18,7 +18,9 @@ register('data:text/javascript,' + encodeURIComponent(
 
 const store = stubBrowserStorage();
 const posted = [];
-globalThis.self = { postMessage: (m) => posted.push(m) };
+// A file:// worker location (the loud ORT-path check needs one) and, per GPU test, the WebGPU device ORT would create.
+globalThis.__mvpSkipLoadProof = true; // TEST FLAG: these worker tests do not run the GPU load proof (test/gpu-gate-q-proof.test.mjs does)
+globalThis.self = { location: { href: 'file:///app/dist/renderer/assets/inference-worker-test.js' }, postMessage: (m) => posted.push(m) };
 await import('../app/renderer/app/webgpu/inference-worker.ts');
 const { InferenceOrchestrator } = await import('../app/renderer/app/webgpu/inference-orchestrator.ts');
 const failureKind = await import('../app/renderer/app/webgpu/failure-kind.ts');
@@ -47,11 +49,17 @@ const URLS = {
 /** A GPU whose watch device can be lost on demand. */
 function fakeGpu() {
   let lose;
-  const device = { lost: new Promise((r) => { lose = r; }), destroy() {} };
+  const device = { lost: new Promise((r) => { lose = r; }), destroy() {}, createBuffer: () => ({}), queue: { submit() {} }, limits: { maxStorageBufferBindingSize: 2147483644, maxBufferSize: 2147483648 } };
   Object.defineProperty(globalThis.navigator, 'gpu', {
     configurable: true,
-    value: { requestAdapter: async () => ({ requestDevice: async () => device }) },
+    value: { requestAdapter: async () => ({
+      info: { vendor: 'nvidia', architecture: 'turing', description: 'test GPU' }, isFallbackAdapter: false,
+      features: new Set(['shader-f16']), limits: { maxStorageBufferBindingSize: 2147483644, maxBufferSize: 2147483648 },
+      requestDevice: async () => device,
+    }) },
   });
+  // The real ORT sets env.webgpu.device when the encoder session runs on webgpu; parakeet-js.ts refuses a GPU row without it.
+  globalThis.ort = { env: { wasm: { wasmPaths: 'file:///app/dist/renderer/assets/' }, webgpu: { device } } };
   return { lose: () => lose({ reason: 'unknown', message: 'TDR' }) };
 }
 
@@ -70,7 +78,7 @@ describe('1 - a device loss during warmup is not a capability verdict', () => {
       fromUrls: async () => ({ transcribe: async () => { setTimeout(gpu.lose, 10); throw new Error('device hung'); } }),
     };
     const error = (await runWorker(initMsg)).find((m) => m.type === 'error');
-    assert.strictEqual(error.phase, 'device');
+    assert.strictEqual(error.phase, 'device', String(error.message));
     assert.strictEqual(failureKind.classifyFailure({ ...error, timedOut: false }), 'unknown');
   }));
 

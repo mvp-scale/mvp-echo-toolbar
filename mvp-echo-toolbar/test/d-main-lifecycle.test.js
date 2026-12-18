@@ -995,7 +995,7 @@ describe('WP4 - the model channels through the real main', () => {
   });
 
   test('the launch check marks a selected model that is not installed; it does not switch or fetch', async (t) => {
-    const other = shipped.list().find((r) => r.engine === 'webgpu' && r.status === 'experimental');
+    const other = shipped.list().find((r) => r.engine === 'webgpu' && r.status === 'unproven' && r.id !== v2.id);
     const h = await loadMain({ t, state: { engine: 'webgpu', modelId: other.id } });
     const e = (await h.invoke('model:catalog')).data.models.find((x) => x.id === other.id);
     assert.strictEqual(e.state, 'missing');

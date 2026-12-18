@@ -1,0 +1,90 @@
+name: Chain Checks (app-check, wine-check, native Windows CPU, packaged exe)
+
+# Manual only. Nothing runs on push. This file is separate from the model work and
+# from the build/release workflows, and nothing here dispatches another workflow.
+# Written 2026-12-17 and NOT yet run on GitHub: the first dispatch is the first test.
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Run id of a "Build MVP-Echo Toolbar Windows App" run, to smoke-test its packaged exe (leave empty to skip that job)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  # Test-strategy class 3: wine-check and app-check were never run in CI.
+  linux-chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: mvp-echo-toolbar
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+    - name: Install system packages (Wine, ffmpeg, virtual display)
+      working-directory: .
+      run: |
+        sudo dpkg --add-architecture i386
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends wine64 ffmpeg xvfb
+    - run: npm install
+    - name: Fetch pinned engines (Windows sherpa-onnx exe, Cactus exe)
+      run: node scripts/fetch-engines.mjs
+    - name: wine-check (Windows CPU rows under Wine, with the silence proof)
+      run: xvfb-run -a npm run wine-check
+    - name: Linux sherpa-onnx for app-check (real CPU transcription)
+      run: |
+        mkdir -p /tmp/probe-sherpa
+        curl -fsSL -o /tmp/probe-sherpa/s.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.23/sherpa-onnx-v1.12.23-linux-x64-shared-no-tts.tar.bz2
+        tar -xjf /tmp/probe-sherpa/s.tar.bz2 -C /tmp/probe-sherpa
+    - name: app-check (real Electron, headless, real popup DOM)
+      run: xvfb-run -a npm run app-check -- --no-shots
+
+  # Test-strategy class 2: CPU rows were only ever run under Wine.
+  windows-native-cpu:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: mvp-echo-toolbar
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+    - run: npm install
+    - name: Fetch pinned engines
+      run: node scripts/fetch-engines.mjs
+    - name: wine-check logic run natively (no Wine): load proof, silence proof, reference clip WER
+      run: node scripts/wine-check.mjs --native
+
+  # Test-strategy class 1: the packaged exe was never launched by any test.
+  packaged-exe-smoke:
+    if: ${{ inputs.build_run_id != '' }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+    - name: Download the built portable exe
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh run download "${{ inputs.build_run_id }}" --repo "${{ github.repository }}" --pattern "MVP-Echo-Toolbar-Windows-Portable-*" --dir exe
+    - name: Launch the exe headless and assert it starts and lists the model rows
+      shell: pwsh
+      run: |
+        $exe = Get-ChildItem -Recurse exe -Filter "MVP-Echo Toolbar *.exe" | Select-Object -First 1
+        if (-not $exe) { throw "no exe in the artifact" }
+        $out = Join-Path $PWD "smoke.json"
+        $p = Start-Process -FilePath $exe.FullName -ArgumentList "--smoke-test","--smoke-out=$out" -PassThru
+        if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "exe did not exit within 120 s" }
+        if (-not (Test-Path $out)) { throw "exe exited ($($p.ExitCode)) without writing $out" }
+        $j = Get-Content $out -Raw | ConvertFrom-Json
+        Write-Host ($j | ConvertTo-Json -Compress)
+        if (-not $j.ok -or $j.rows -lt 10 -or -not $j.packaged) { throw "smoke failed: ok=$($j.ok) rows=$($j.rows) packaged=$($j.packaged)" }

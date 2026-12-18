@@ -171,21 +171,26 @@ class FakeCaptureWindow {
       if (!urls[f.key]) problems.push(`spec.urls.${f.key} missing`);
     }
     for (const key of ['encoderDataUrl', 'decoderDataUrl']) {
+      if (row.loader !== 'parakeet-js') break;
       const has = files.some((f) => f.key === key);
       if (has !== Boolean(urls[key])) problems.push(`spec.urls.${key} ${has ? 'missing' : 'present but the row has no such file'}`);
     }
-    const nameOf = (key) => (files.find((f) => f.key === key) || {}).name;
-    const declared = row.loaderOptions && row.loaderOptions.filenames;
-    const filenames = spec.filenames || {};
-    const wantEnc = declared ? declared.encoder : nameOf('encoderUrl');
-    const wantDec = declared ? declared.decoder : nameOf('decoderUrl');
-    if (filenames.encoder !== wantEnc) problems.push(`filenames.encoder ${filenames.encoder} != ${wantEnc}`);
-    if (filenames.decoder !== wantDec) problems.push(`filenames.decoder ${filenames.decoder} != ${wantDec}`);
-    if (urls.encoderDataUrl && `${filenames.encoder}.data` !== nameOf('encoderDataUrl')) {
-      problems.push('the encoder data file is not named <encoder>.data');
-    }
-    if (urls.decoderDataUrl && `${filenames.decoder}.data` !== nameOf('decoderDataUrl')) {
-      problems.push('the decoder data file is not named <decoder>.data');
+    // Only parakeet.js derives external-data paths from `filenames`; the other loaders (whistle-js, cohere,
+    // fluid-mini) read every file from its own URL key, so for them the urls are the whole spec check.
+    if (row.loader === 'parakeet-js') {
+      const nameOf = (key) => (files.find((f) => f.key === key) || {}).name;
+      const declared = row.loaderOptions && row.loaderOptions.filenames;
+      const filenames = spec.filenames || {};
+      const wantEnc = declared ? declared.encoder : nameOf('encoderUrl');
+      const wantDec = declared ? declared.decoder : nameOf('decoderUrl');
+      if (filenames.encoder !== wantEnc) problems.push(`filenames.encoder ${filenames.encoder} != ${wantEnc}`);
+      if (filenames.decoder !== wantDec) problems.push(`filenames.decoder ${filenames.decoder} != ${wantDec}`);
+      if (urls.encoderDataUrl && `${filenames.encoder}.data` !== nameOf('encoderDataUrl')) {
+        problems.push('the encoder data file is not named <encoder>.data');
+      }
+      if (urls.decoderDataUrl && `${filenames.decoder}.data` !== nameOf('decoderDataUrl')) {
+        problems.push('the decoder data file is not named <decoder>.data');
+      }
     }
     for (const f of files) {
       if (!f.key || !urls[f.key]) continue;

@@ -19,20 +19,26 @@
 import { LoadError, createDeviceLossWatch, errorForLog } from './failure-kind';
 import { loadWithSpec, specFromMessage } from './loaders';
 import type { LoadSpec, LoadedModel, LoaderEnv } from './loaders';
-import { ortWasmPaths, applyOrtWasmPaths } from './ort-wasm';
+import { requireLocalOrtWasmPaths } from './ort-wasm';
+import { loadCanaryClip, type CanaryClip } from './canary-clip';
+import { finishProof, proofKind, runPreProbes, skipLoadProof, skippedProof, type PreRun, type Proof } from './load-proof';
+import { acquireOrtDevice, setAllowSoftwareGpu, type OrtDevice } from './ort-device';
 
 let model: LoadedModel | null = null;
 // Held reference to the device we watch for loss — keeps it from being GC'd
 // (a GC'd device resolves `.lost` with reason 'destroyed', which we ignore).
 let lossWatchDevice: any = null;
 let lossWatch = createDeviceLossWatch();
+// What the gate saw (adapter, features, limits), sent with `ready` so main can record it.
+let gateGpu: OrtDevice | null = null;
 
 self.onmessage = async (event: MessageEvent) => {
   const msg = event.data;
   try {
     switch (msg.type) {
       case 'init':
-        await init(msg.backend || 'wasm', msg.encoderQuant || 'fp32', specFromMessage(msg));
+        setAllowSoftwareGpu(msg.allowSoftwareGpu === true);
+        await init(msg.backend || 'wasm', msg.encoderQuant || 'fp32', specFromMessage(msg), msg.canary);
         break;
       case 'transcribe':
         await transcribe(msg.audio, msg.sampleRate, msg.words === true);
@@ -56,23 +62,21 @@ self.onmessage = async (event: MessageEvent) => {
  * Point ONNX Runtime at the wasm files shipped in this build, BEFORE any session
  * exists. parakeet.js only fills in a CDN url when nothing is set. The alias in
  * vite.config.ts makes this import and parakeet.js's the same module instance.
- * Best effort: a failure here is logged, and the load then reports its own.
+ * Fatal on any failure: a load that carried on would reach for cdn.jsdelivr.net
+ * and hang or 404 on an offline machine.
  */
 async function pointOrtAtLocalWasm(): Promise<void> {
-  try {
-    const mod: any = await import('onnxruntime-web');
-    const ort = mod.default ?? mod;
-    const paths = ortWasmPaths((self as any).location?.href);
-    if (applyOrtWasmPaths(ort, paths)) console.log('[ParakeetWorker] ORT wasm served from the app bundle');
-  } catch (e) {
-    console.warn(`[ParakeetWorker] could not set the local ORT wasm path: ${errorForLog(e)}`);
-  }
+  const mod: any = await import('onnxruntime-web');
+  const ort = mod.default ?? mod;
+  requireLocalOrtWasmPaths(ort, (self as any).location?.href);
+  console.log('[ParakeetWorker] ORT wasm served from the app bundle');
 }
 
 async function init(
   backend: 'webgpu-hybrid' | 'wasm',
   encoderQuant: 'fp32' | 'fp16',
   spec: LoadSpec,
+  injectedCanary?: CanaryClip,
 ): Promise<void> {
   // Self-check for the COOP/COEP fix. If this logs false in a packaged build,
   // SharedArrayBuffer is unavailable and the WASM decoder is pinned to a single
@@ -89,6 +93,7 @@ async function init(
   const loss = createDeviceLossWatch();
   lossWatch = loss;
   lossWatchDevice = null;
+  gateGpu = null;
   const env: LoaderEnv = {
     backend,
     encoderQuant,
@@ -104,6 +109,20 @@ async function init(
     },
   };
 
+  // GPU load proof (load-proof.ts): the canary clip, then (device loaders) the default-limits and reference decodes BEFORE the
+  // production load, so the production model is the one left loaded and only one GPU engine is alive at a time.
+  const kind = proofKind(spec.loader, backend);
+  const skipProof = kind !== 'none' && skipLoadProof();
+  const canary: CanaryClip | null = kind !== 'none' && !skipProof ? (injectedCanary ?? await loadCanaryClip()) : null;
+  let pre: PreRun[] = [];
+  if (canary && kind === 'device') {
+    pre = await runPreProbes(loadWithSpec, spec, env, canary, async () => {
+      model = null;
+      try { lossWatchDevice?.destroy(); } catch { /* ok */ }
+      lossWatchDevice = null; gateGpu = null;
+    });
+  }
+
   const result = await loadWithSpec(spec, env);
   if (!result.ok) {
     // The loader's refusal, not the GPU's: phase 'loader' is never capability
@@ -113,8 +132,19 @@ async function init(
     return;
   }
   model = result.model;
+  let proof: Proof | undefined;
+  if (kind !== 'none') {
+    try {
+      proof = canary ? await finishProof(kind, result.model, canary, pre, Number((spec.loaderOptions as any)?.canaryMaxWer) || undefined) : skippedProof('test flag __mvpSkipLoadProof');
+    } catch (e) {
+      try { await result.model.release?.(); } catch { /* ok */ }
+      model = null;
+      throw e;
+    }
+    console.log(`[ParakeetWorker] load proof: canaryWer=${proof.canaryWer} rtf=${proof.rtf} words=${proof.canaryWords} silenceWords=${proof.silenceWords} differential=${proof.differential.state}`);
+  }
   console.log('[ParakeetWorker] Ready');
-  self.postMessage({ type: 'ready', modelId: spec.modelId });
+  self.postMessage({ type: 'ready', modelId: spec.modelId, ...gpuFacts(), ...(proof ? { proof } : {}) });
 }
 
 /**
@@ -125,20 +155,25 @@ async function init(
  * true hardware/driver reset invalidates the whole adapter, so this device's
  * loss is a reliable proxy. Best-effort.
  */
+function gpuFacts(): Record<string, unknown> {
+  const g = gateGpu as OrtDevice | null;
+  return g ? { gpu: { adapter: g.adapter, features: g.adapter.features, limits: g.adapter.limits } } : {};
+}
+
 async function watchGpuDevice(loss: ReturnType<typeof createDeviceLossWatch>): Promise<void> {
-  if (!(navigator as any).gpu) return;
-  try {
-    const adapter = await (navigator as any).gpu.requestAdapter();
-    lossWatchDevice = adapter ? await adapter.requestDevice() : null;
-    // Only an unexpected loss (the driver/TDR reset case) gets here.
-    loss.watch(lossWatchDevice, (info: any) => {
-      console.error(`[ParakeetWorker] WebGPU device lost: reason=${info?.reason} ${errorForLog(info?.message || '')}`);
-      model = null;
-      self.postMessage({ type: 'device-lost', reason: info?.reason, message: info?.message });
-    });
-  } catch {
-    /* couldn't acquire a watch device — skip, recovery still happens reactively */
-  }
+  // GPU gate: no adapter, or a software adapter outside the test flag, REFUSES here (before any session).
+  // That error is not swallowed: a GPU row never quietly continues without a real GPU.
+  if (!(navigator as any).gpu) throw new Error('GPU unavailable: this window has no WebGPU (navigator.gpu is missing)');
+  const dev = await acquireOrtDevice({ limitsMode: 'adapter-max' });
+  gateGpu = dev;
+  console.log(`[ParakeetWorker] GPU gate: adapter ${dev.adapter.vendor}/${dev.adapter.architecture} "${dev.adapter.description}" fallback=${dev.adapter.fallback} shader-f16=${dev.shaderF16} maxStorageBufferBindingSize=${dev.grantedLimits.maxStorageBufferBindingSize}`);
+  lossWatchDevice = dev.device;
+  // Only an unexpected loss (the driver/TDR reset case) gets here.
+  loss.watch(lossWatchDevice, (info: any) => {
+    console.error(`[ParakeetWorker] WebGPU device lost: reason=${info?.reason} ${errorForLog(info?.message || '')}`);
+    model = null;
+    self.postMessage({ type: 'device-lost', reason: info?.reason, message: info?.message });
+  });
 }
 
 async function transcribe(audio: Float32Array, sampleRate: number, words = false): Promise<void> {
@@ -172,5 +207,6 @@ function dispose(): void {
     try { lossWatchDevice.destroy(); } catch { /* ok */ }
     lossWatchDevice = null;
   }
+  gateGpu = null;
   console.log('[ParakeetWorker] Disposed');
 }

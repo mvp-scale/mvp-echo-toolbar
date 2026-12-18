@@ -10,9 +10,12 @@ interface Props {
    * nothing had been copied.
    */
   onCopy: () => Promise<{ success: boolean }> | void;
+  /** The registered keys, from main's status; the defaults until it answers. */
+  dictateKey?: string;
+  liveKey?: string;
 }
 
-export default function TranscriptionDisplay({ text, processingTime, onCopy }: Props) {
+export default function TranscriptionDisplay({ text, processingTime, onCopy, dictateKey = 'Ctrl+Alt+Z', liveKey = 'Ctrl+Alt+X' }: Props) {
   const [copied, setCopied] = useState(false);
 
   const [failed, setFailed] = useState(false);
@@ -65,7 +68,7 @@ export default function TranscriptionDisplay({ text, processingTime, onCopy }: P
         <div className="h-full flex flex-col items-center justify-center text-center">
           <p className="text-sm text-muted-foreground">No transcription yet</p>
           <p className="text-[10px] text-muted-foreground mt-1">
-            Press Ctrl+Alt+Z to start recording
+            Press {dictateKey} to record, or {liveKey} to type live into the focused app
           </p>
         </div>
       )}

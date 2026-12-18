@@ -6,6 +6,8 @@ const loaders = {
   'sherpa-nemo-ctc': require('./sherpa-nemo-ctc'),
   'sherpa-transducer': require('./sherpa-transducer'),
   'sherpa-cohere': require('./sherpa-cohere'),
+  'fluid-mini-ort': require('./cpu-fluid-mini'),
+  'cohere-ort': require('./cpu-cohere'),
   cactus: require('./cactus'),
 };
 

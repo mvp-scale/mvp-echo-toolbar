@@ -125,12 +125,14 @@ const fx = (n, d = 2) => (Number.isFinite(n) ? n.toFixed(d) : 'n/a');
 export function decideRow(m) {
   const base = {
     id: m.id, loadMs: m.loadMs, rtf: m.audioSec > 0 && m.dictMs != null ? m.dictMs / 1000 / m.audioSec : NaN,
-    wer: m.wer, words: m.words,
+    wer: m.wer, words: m.words, silenceWords: m.silenceWords, deterministic: m.deterministic,
   };
   if (m.setupReason) return { ...base, pass: false, reason: shortReason(m.setupReason) };
   if (!m.loadOk) return { ...base, pass: false, reason: `load proof failed: ${pickReason(m.loadReason)}` };
   if (!m.dictOk) return { ...base, pass: false, reason: `dictation failed: ${pickReason(m.dictReason)}` };
+  if (m.silenceWords > 0) return { ...base, pass: false, reason: `${m.silenceWords} word(s) on 1 s of silence` };
   if (!(m.words > 0)) return { ...base, pass: false, reason: 'empty transcript' };
+  if (m.deterministic === false) return { ...base, pass: false, reason: 'two runs of the same clip gave different text' };
   if (m.wer > m.maxWer) return { ...base, pass: false, reason: `wer above ${m.maxWer}` };
   return { ...base, pass: true, reason: 'ok' };
 }
@@ -138,7 +140,7 @@ export function decideRow(m) {
 /** `PASS|FAIL <row id> load=<ms> rtf=<x> wer=<x> reason=<short>` (plus the word count). */
 export function formatRow(r) {
   const load = Number.isFinite(r.loadMs) ? `${Math.round(r.loadMs)}ms` : 'n/a';
-  return `${r.pass ? 'PASS' : 'FAIL'} ${r.id} load=${load} rtf=${fx(r.rtf)} wer=${fx(r.wer)} words=${r.words ?? 0} reason=${r.reason}`;
+  return `${r.pass ? 'PASS' : 'FAIL'} ${r.id} load=${load} rtf=${fx(r.rtf)} wer=${fx(r.wer)} words=${r.words ?? 0}${Number.isFinite(r.silenceWords) ? ` silence=${r.silenceWords}` : ''}${typeof r.deterministic === 'boolean' ? ` deterministic=${r.deterministic}` : ''} reason=${r.reason}`;
 }
 
 /** First sherpa release that resolves a model's external `.data` against the model file, not the process cwd. */
@@ -205,7 +207,7 @@ export function selectRows(registry, only = null) {
 }
 
 export function parseArgs(argv) {
-  const o = { row: null, maxWer: DEFAULTS.maxWer, seedDir: null, control: true, timeoutMs: DEFAULTS.timeoutMs, help: false };
+  const o = { row: null, maxWer: DEFAULTS.maxWer, seedDir: null, control: true, timeoutMs: DEFAULTS.timeoutMs, help: false, native: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => argv[++i];
@@ -214,6 +216,7 @@ export function parseArgs(argv) {
     else if (a === '--seed-dir') o.seedDir = val();
     else if (a === '--timeout-ms') o.timeoutMs = Number(val());
     else if (a === '--no-control') o.control = false;
+    else if (a === '--native') o.native = true; // native Windows run: no Wine, spawn the exe directly
     else if (a === '--help' || a === '-h') o.help = true;
     else return { error: `unknown argument ${a}` };
   }
@@ -236,17 +239,19 @@ export function makeWineSpawn({ prefix, wineBin = 'wine', spawnFn = spawn, baseE
 
 // ── the run (needs Wine, the exe and the model cache) ─────────────────────────
 
-function preflight({ exe, wav, txt, prefix }) {
-  const probe = spawnSync('wine', ['--version'], { encoding: 'utf8' });
-  if (probe.error || probe.status !== 0) return 'wine is not installed or does not run (wine --version failed)';
+export function preflight({ exe, wav, txt, prefix, native = false }) {
+  if (!native) {
+    const probe = spawnSync('wine', ['--version'], { encoding: 'utf8' });
+    if (probe.error || probe.status !== 0) return 'wine is not installed or does not run (wine --version failed)';
+  }
   for (const [what, p] of [['sherpa exe', exe], ['reference wav', wav], ['reference text', txt]]) {
     if (!fs.existsSync(p)) return `${what} missing: ${p}`;
   }
-  fs.mkdirSync(path.dirname(prefix), { recursive: true });
+  if (!native) fs.mkdirSync(path.dirname(prefix), { recursive: true });
   return null;
 }
 
-async function checkRow(row, ctx) {
+export async function checkRow(row, ctx) {
   const { manager, loader, wineSpawn, binDir, exe, wav, refText, audioSec, opts, log } = ctx;
   const m = { id: row.id, audioSec, maxWer: opts.maxWer, words: 0, wer: NaN };
 
@@ -260,7 +265,8 @@ async function checkRow(row, ctx) {
   // Absolute, as they always are inside the installed app (a dev tree can hand back relative ones).
   const files = manager.getModelFiles(row.id).map((f) => ({ ...f, path: path.resolve(f.path) }));
   const runDir = path.resolve(manager.getRunDir(row.id));
-  const threads = row.loaderOptions && Number.isInteger(row.loaderOptions.numThreads) ? row.loaderOptions.numThreads : undefined;
+  const threads = (process.env.WINE_CHECK_THREADS ? Number(process.env.WINE_CHECK_THREADS) : undefined) // lane S measurement override
+    ?? require('../app/stt/adapters/loaders/sherpa-process').resolveThreads({ rowValue: row.loaderOptions && row.loaderOptions.numThreads, sherpa: String(row.loader).startsWith('sherpa') });
   const run = (audio, cwd) => loader.transcribe(audio, {
     row, binaryPath: exe, files, cwd, numThreads: threads, timeoutMs: opts.timeoutMs, spawnImpl: wineSpawn,
   });
@@ -274,6 +280,7 @@ async function checkRow(row, ctx) {
     const t0 = Date.now();
     const load = await run(silence, runDir);
     m.loadMs = Date.now() - t0; m.loadOk = !!load.success; m.loadReason = load.error;
+    m.silenceWords = load.success ? words(load.text || '').length : undefined;
     // 3. negative control: the same proof with the wrong cwd (the bin folder)
     if (opts.control) control = decideControl(row, await run(silence, binDir), ctx.sherpaVersion);
   } finally {
@@ -285,9 +292,13 @@ async function checkRow(row, ctx) {
   const t1 = Date.now();
   const dict = await run(wav, runDir);
   m.dictMs = Date.now() - t1; m.dictOk = !!dict.success; m.dictReason = dict.error;
+  m.ep = dict.executionProvider || dict.backend || null; // a loader may report where it ran; sherpa/cactus exes are CPU
   if (dict.success) {
     m.words = words(dict.text).length;
     m.wer = wer(refText, dict.text);
+    // Determinism proof (lab acceptance check): the same clip again must give the same text.
+    const again = await run(wav, runDir);
+    m.deterministic = !!again.success && normalizeText(again.text) === normalizeText(dict.text);
   }
   return { m, control };
 }
@@ -295,7 +306,7 @@ async function checkRow(row, ctx) {
 export async function main(argv = process.argv.slice(2), out = (s) => console.log(s)) {
   const opts = parseArgs(argv);
   if (opts.error) { out(`wine-check: ${opts.error}`); return 2; }
-  if (opts.help) { out('usage: npm run wine-check [-- --row <id>] [--max-wer 0.3] [--seed-dir <dir>] [--timeout-ms N] [--no-control]'); return 0; }
+  if (opts.help) { out('usage: npm run wine-check [-- --row <id>] [--max-wer 0.3] [--seed-dir <dir>] [--timeout-ms N] [--no-control] [--native (Windows, no Wine)]'); return 0; }
 
   useBundledCactusExe(REPO);
   const registry = require('../app/stt/model-registry');
@@ -308,7 +319,7 @@ export async function main(argv = process.argv.slice(2), out = (s) => console.lo
   const wav = path.join(REF_DIR, 'ref.wav');
   const txt = path.join(REF_DIR, 'ref.txt');
 
-  const problem = preflight({ exe, wav, txt, prefix });
+  const problem = preflight({ exe, wav, txt, prefix, native: opts.native });
   if (problem) { out(`wine-check: ${problem}`); return 2; }
   const refText = fs.readFileSync(txt, 'utf8');
   const audioSec = wavSeconds(fs.readFileSync(wav));
@@ -317,7 +328,9 @@ export async function main(argv = process.argv.slice(2), out = (s) => console.lo
 
   const sherpaVersion = bundledSherpaVersion(binDir);
   const manager = new LocalModelManager({ registry, modelsRoot: cache });
-  const wineSpawn = makeWineSpawn({ prefix });
+  const wineSpawn = opts.native
+    ? (exePath, args, o = {}) => spawn(exePath, args, { env: { ...process.env, ...(o.env || {}) }, cwd: o.cwd, windowsHide: true })
+    : makeWineSpawn({ prefix });
   const log = (s) => out(`  . ${s}`);
   out(`wine-check: wine prefix ${prefix}; model cache ${cache}; ref clip ${audioSec.toFixed(1)}s; sherpa ${sherpaVersion || 'version unknown'}`);
 

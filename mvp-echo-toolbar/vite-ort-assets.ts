@@ -4,7 +4,7 @@
  * ONE package supplies both ORT's JS and its wasm. parakeet.js nests its own
  * onnxruntime-web (the top-level node_modules has none), and ORT's JS and wasm
  * must come from the same build or init fails on mismatched minified names. So:
- *   - findOrtPackage() prefers the copy nested under parakeet.js,
+ *   - findOrtPackage() takes only the copy at the pinned version (package.json overrides),
  *   - the plugin copies the wasm files from THAT package,
  *   - the alias points `import 'onnxruntime-web'` (the worker's, and parakeet.js's
  *     own) at that same package, so there is exactly one ORT instance and the
@@ -18,17 +18,35 @@ import { ORT_ASSET_DIR, ORT_WASM_FILES } from './app/renderer/app/webgpu/ort-was
 const NESTED = ['node_modules', 'parakeet.js', 'node_modules', 'onnxruntime-web'];
 const TOP = ['node_modules', 'onnxruntime-web'];
 
-/** The ORT package parakeet.js imports. Throws, naming the folders tried, when absent. */
+/** The exact ORT version the app is pinned to: `overrides["onnxruntime-web"]` in package.json (no range allowed). */
+export function pinnedOrtVersion(root: string): string {
+  const pkgFile = path.join(root, 'package.json');
+  if (!fs.existsSync(pkgFile)) throw new Error(`no package.json in ${root}: cannot read the onnxruntime-web pin`);
+  const pin = JSON.parse(fs.readFileSync(pkgFile, 'utf8'))?.overrides?.['onnxruntime-web'];
+  if (typeof pin !== 'string' || !/^\d+\.\d+\.\d+$/.test(pin)) {
+    throw new Error(`package.json overrides["onnxruntime-web"] must be one exact version, got ${JSON.stringify(pin)}`);
+  }
+  return pin;
+}
+
+/**
+ * The ORT package parakeet.js imports: ONLY a copy at the pinned version. A copy at any other version
+ * (a stale nested one, an unpinned hoist) is an error, never a quiet fallback. Throws naming what it found.
+ */
 export function findOrtPackage(root: string): { dir: string; version: string; entry: string } {
+  const pin = pinnedOrtVersion(root);
   const candidates = [path.join(root, ...NESTED), path.join(root, ...TOP)];
+  const found: string[] = [];
   for (const dir of candidates) {
     const pkgFile = path.join(dir, 'package.json');
     if (!fs.existsSync(pkgFile)) continue;
     const version = JSON.parse(fs.readFileSync(pkgFile, 'utf8')).version as string;
+    if (version !== pin) { found.push(`${dir} is ${version}`); continue; }
     // The file package.json's `exports["."].import.default` names; the runtime imports this one.
-    return { dir, version, entry: path.join(dir, 'dist', 'ort.bundle.min.mjs') };
+    return { dir, version, entry: path.join(dir, 'dist', 'ort.webgpu.bundle.min.mjs') };
   }
-  throw new Error(`onnxruntime-web not found (looked in: ${candidates.join(', ')})`);
+  if (found.length) throw new Error(`onnxruntime-web ${pin} is pinned but not installed (found: ${found.join('; ')})`);
+  throw new Error(`onnxruntime-web ${pin} not found (looked in: ${candidates.join(', ')})`);
 }
 
 export interface OrtCopyPlan {

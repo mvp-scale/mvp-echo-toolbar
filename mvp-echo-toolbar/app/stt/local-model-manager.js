@@ -145,7 +145,11 @@ class LocalModelManager {
     if (row.bundled) return this._modelPath;
     const files = rowFiles(row);
     const paths = files.length ? this._storedPaths(row, files) : null;
-    return paths ? path.dirname(paths[0]) : null;
+    if (!paths) return null;
+    // A first file in a repo subfolder (onnx/x.onnx) lives at <row folder>/onnx/x.onnx: the row folder is above it.
+    const sub = path.posix.dirname(String(files[0].name).replace(/\\/g, '/'));
+    const up = sub === '.' ? [] : sub.split('/').map(() => '..');
+    return path.resolve(path.dirname(paths[0]), ...up);
   }
 
   /**

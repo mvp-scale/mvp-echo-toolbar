@@ -42,9 +42,6 @@
           ]
         }
       },
-      "loaderOptions": {
-        "numThreads": 4
-      },
       "requires": {
         "backend": "cpu",
         "shaderF16": null,
@@ -70,16 +67,30 @@
         "Evidence: npm run wine-check, the real Windows sherpa-onnx 2.0.4 exe under Wine on the reference clip."
       ],
       "evidence": {
-        "machine": "Linux x86_64, Intel Core i9-10980XE, Wine 9.0",
-        "date": "2026-12-15",
-        "wer": 0.0,
-        "rtf": 0.82,
-        "loadMs": 4155,
-        "note": "wine-check: bundled sherpa-onnx 2.0.4 (Windows exe under Wine 9.0), 6.6 s reference clip, 4 threads"
+        "producedBy": "verify-rows",
+        "stamp": "verify-rows-41400678b8ee",
+        "date": "2026-12-17",
+        "rungs": {
+          "files": "pass",
+          "load": "pass",
+          "wer": "pass",
+          "silence": "pass",
+          "determinism": "pass",
+          "ep": "pass"
+        },
+        "verdict": "PASS",
+        "machine": "Linux x64 Intel(R) Core(TM) i9-10980XE CPU @ 3.00GHz, wine-9.0 (Ubuntu 9.0~repack-4build3)",
+        "wer": 0,
+        "rtf": 0.73,
+        "loadMs": 3859,
+        "silenceWords": 0,
+        "deterministic": true,
+        "note": "verify-rows: real Windows exe under Wine, 6.6 s reference clip, warm call after the load-proof call, 1 s silence, 2 equal runs"
       }
     },
     {
       "id": "webgpu-parakeet-0.6b",
+      "gpuLab": "v2",
       "engine": "webgpu",
       "loader": "parakeet-js",
       "status": "ready",
@@ -101,19 +112,19 @@
               "name": "encoder-model.fp16.onnx",
               "key": "encoderUrl",
               "bytes": 1238960452,
-              "sha256": null
+              "sha256": "ad8bb0acaec339c32ffbdedb869bd60f7103d0f6c00e56c7a2c2ab57df7462a2"
             },
             {
               "name": "decoder_joint-model.int8.onnx",
               "key": "decoderUrl",
               "bytes": 8998286,
-              "sha256": null
+              "sha256": "a449f49acd68979d418651dd2dcb737cc0f1bf0225e009e29ee326354edbf7d3"
             },
             {
               "name": "vocab.txt",
               "key": "tokenizerUrl",
               "bytes": 10409,
-              "sha256": null
+              "sha256": "d5b4ca312b07f10cc89b6ff1f500201b5bd826dc3f9500c115caeb36c0b10831"
             }
           ]
         },
@@ -123,7 +134,7 @@
               "name": "encoder-model.onnx",
               "key": "encoderUrl",
               "bytes": 41770866,
-              "sha256": null
+              "sha256": "3987bcd28175d829d12888a996a84e8f62a0e374d9ffd640662c1515adc679d3"
             },
             {
               "name": "encoder-model.onnx.data",
@@ -133,19 +144,19 @@
                 "encoder-model.onnx.data.part1"
               ],
               "bytes": 2435420160,
-              "sha256": null
+              "sha256": "4dab7362d4874d85965045b1e41b2d61dd2cc0fb25671a7f6b3dc47bf120cc41"
             },
             {
               "name": "decoder_joint-model.int8.onnx",
               "key": "decoderUrl",
               "bytes": 8998286,
-              "sha256": null
+              "sha256": "a449f49acd68979d418651dd2dcb737cc0f1bf0225e009e29ee326354edbf7d3"
             },
             {
               "name": "vocab.txt",
               "key": "tokenizerUrl",
               "bytes": 10409,
-              "sha256": null
+              "sha256": "d5b4ca312b07f10cc89b6ff1f500201b5bd826dc3f9500c115caeb36c0b10831"
             }
           ]
         },
@@ -155,19 +166,19 @@
               "name": "encoder-model.int8.onnx",
               "key": "encoderUrl",
               "bytes": 652184014,
-              "sha256": null
+              "sha256": "3e0581fda6ab843888b51e56d7ee78b6d5bc3237ec113af1f732d1d5286aa155"
             },
             {
               "name": "decoder_joint-model.int8.onnx",
               "key": "decoderUrl",
               "bytes": 8998286,
-              "sha256": null
+              "sha256": "a449f49acd68979d418651dd2dcb737cc0f1bf0225e009e29ee326354edbf7d3"
             },
             {
               "name": "vocab.txt",
               "key": "tokenizerUrl",
               "bytes": 10409,
-              "sha256": null
+              "sha256": "d5b4ca312b07f10cc89b6ff1f500201b5bd826dc3f9500c115caeb36c0b10831"
             }
           ]
         }
@@ -195,62 +206,115 @@
       },
       "measured": null,
       "notes": [
-        "Sizes are exact byte counts from model-store.js MANIFEST (size check is the authority today). sha256 null: not recorded yet.",
-        "Legacy flat store names: adopted in place, never moved."
-      ]
+        "Legacy flat store names: adopted in place, never moved.",
+        "sha256 values are the GitHub release asset digests of tag models-parakeet-tdt-0.6b-v2 (2026-12-17)."
+      ],
+      "evidence": {
+        "kind": "maintainer-logs",
+        "machine": "real GPU: maintainer RTX Ampere desktop, from his logs",
+        "source": "_review/full-scan/session-handoff-facts.md",
+        "sourceLine": 21,
+        "note": "V: \"Parakeet v2 works (his logs)\" is the only record in the repo. No WER, speed or load number is stored; stage 2 of VERDICT-3.2.3 (--gpu-lab) records them.",
+        "silenceNote": "Not recorded in the maintainer logs; stage 2 records words on silence.",
+        "determinismNote": "Not recorded in the maintainer logs; stage 2 records it."
+      }
     },
     {
       "id": "local-cohere-nano",
       "engine": "local",
-      "loader": "sherpa-cohere",
-      "status": "unavailable",
-      "statusReason": "Needs a sherpa-onnx release newer than v2.0.4. The Cohere runtime was merged upstream (PR 4481, 2026-12-12) after v2.0.4 (2026-12-09) and is not in a tagged release yet.",
-      "shortReason": "needs a newer runtime",
+      "loader": "cohere-ort",
+      "status": "ready",
+      "statusReason": null,
       "label": "Cohere Transcribe 2 Nano (CPU)",
       "short": "Cohere Nano 2",
       "publisher": "Cohere Labs",
       "languages": [
         "en"
       ],
-      "version": "2.0-nano-int8",
+      "version": "2.0-nano-q4",
       "storeKey": "cohere-nano",
-      "defaultVariant": null,
-      "variants": {},
-      "loaderOptions": {},
+      "defaultVariant": "q4",
+      "variants": {
+        "q4": {
+          "files": [
+            {
+              "name": "onnx/encoder_q4.onnx",
+              "bytes": 240120365,
+              "sha256": "4803acde98f29d1bfc04be7771adfd31df9f0a373bc6d03a1499b2233dd4dd7a",
+              "arg": "--encoder"
+            },
+            {
+              "name": "onnx/decoder_q4.onnx",
+              "bytes": 114459183,
+              "sha256": "9b299f8bfd8ec28c29074e5f312697d062760ff4f700d5cdb8157b9caf422a8b",
+              "arg": "--decoder"
+            },
+            {
+              "name": "tokenizer.json",
+              "bytes": 1816684,
+              "sha256": "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+              "arg": "--tokens"
+            }
+          ]
+        }
+      },
+      "loaderOptions": {
+        "numThreads": 4
+      },
       "requires": {
         "backend": "cpu",
         "shaderF16": null,
         "minVramMB": null,
         "ramMB": null,
-        "sherpaMin": ">2.0.4",
-        "line": "needs a sherpa-onnx release after 2.0.4"
+        "sherpaMin": null,
+        "line": "ONNX Runtime Web 1.30.0 (WASM CPU EP), no native runtime"
       },
       "licence": {
         "spdx": "Apache-2.0",
-        "attribution": "Cohere Transcribe 2.0 Nano by Cohere Labs, licensed Apache-2.0",
-        "url": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
-        "notice": "Ship the Apache-2.0 licence and NOTICE with the model."
+        "attribution": "Cohere Transcribe 2.0 Nano by Cohere Labs, licensed Apache-2.0; ONNX q4 export by ryusei-46 (Apache-2.0)",
+        "url": "https://huggingface.co/ryusei-46/cohere-transcribe-2-nano-ONNX",
+        "notice": "Ship the Apache-2.0 licence and NOTICE. The feature front-end follows rjwittams/earshot features.ts (Apache-2.0)."
       },
       "upstream": {
-        "repo": "CohereLabs/cohere-transcribe-2.0-nano",
-        "revision": null
+        "repo": "ryusei-46/cohere-transcribe-2-nano-ONNX",
+        "revision": "6166e6d4a54f07f5d8a3524961d9edbc5cfc8502"
       },
       "mirror": null,
       "measured": null,
       "notes": [
         "Official int8 sherpa archive is 515,904,224 B (verified); extracted file names and the sherpa flags are listed in the sherpa-onnx test script for this model, but no released sherpa-onnx runs it, so no files are listed.",
-        "A probe ran the ONNX q4 export (rjwittams/cohere-transcribe-2-nano-onnx-q4) on ONNX Runtime CPU with WER 0 (all-models-plan P12); that route needs the Earshot-port loader, which is not built yet."
+        "A probe ran the ONNX q4 export (rjwittams/cohere-transcribe-2-nano-onnx-q4) on ONNX Runtime CPU with WER 0 (all-models-plan P12); that route needs the Earshot-port loader, which is not built yet.",
+        "Runs on ONNX Runtime Web 1.30.0 WASM CPU EP in a resident worker thread (no native binary, no CDN). Verified by verify-rows on Linux Node: WER 0 on the reference clip, 0 words on silence, deterministic. Not run under Wine or in the packaged exe yet."
       ],
-      "blocked": true,
-      "blockerSource": "https://github.com/k2-fsa/sherpa-onnx/pull/4481"
+      "evidence": {
+        "producedBy": "verify-rows",
+        "stamp": "verify-rows-41400678b8ee",
+        "date": "2026-12-17",
+        "rungs": {
+          "files": "pass",
+          "load": "pass",
+          "wer": "pass",
+          "silence": "pass",
+          "determinism": "pass",
+          "ep": "pass"
+        },
+        "verdict": "PASS",
+        "machine": "Linux x64 Intel(R) Core(TM) i9-10980XE CPU @ 3.00GHz, wine-9.0 (Ubuntu 9.0~repack-4build3)",
+        "wer": 0,
+        "rtf": 0.98,
+        "loadMs": 3798,
+        "silenceWords": 0,
+        "deterministic": true,
+        "note": "verify-rows: ORT runner, 6.6 s reference clip, warm call after the load-proof call, 1 s silence, 2 equal runs"
+      }
     },
     {
       "id": "webgpu-cohere-nano",
+      "gpuLab": "cohere",
       "engine": "webgpu",
-      "loader": "earshot",
-      "status": "unavailable",
-      "statusReason": "Needs the Earshot WebGPU loader, which this version does not include. The ONNX decoder (decoder.onnx) is published; only the loader code is missing.",
-      "shortReason": "loader not included",
+      "loader": "cohere",
+      "status": "unproven",
+      "statusReason": "Not yet run on a real GPU in this app. 356 MB; verified only on a software adapter (SwiftShader). The encoder runs on WebGPU and the decoder on WASM.",
       "label": "Cohere Transcribe 2 Nano (GPU)",
       "short": "Cohere Nano 2",
       "publisher": "Cohere Labs",
@@ -259,33 +323,75 @@
       ],
       "version": "2.0-nano-q4",
       "storeKey": "cohere-nano-gpu",
-      "defaultVariant": null,
-      "variants": {},
+      "defaultVariant": "q4",
+      "variants": {
+        "q4": {
+          "files": [
+            {
+              "name": "onnx/encoder_q4.onnx",
+              "key": "encoderUrl",
+              "bytes": 240120365,
+              "sha256": "4803acde98f29d1bfc04be7771adfd31df9f0a373bc6d03a1499b2233dd4dd7a"
+            },
+            {
+              "name": "onnx/decoder_q4.onnx",
+              "key": "decoderUrl",
+              "bytes": 114459183,
+              "sha256": "9b299f8bfd8ec28c29074e5f312697d062760ff4f700d5cdb8157b9caf422a8b"
+            },
+            {
+              "name": "tokenizer.json",
+              "key": "tokenizerUrl",
+              "bytes": 1816684,
+              "sha256": "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5"
+            }
+          ]
+        }
+      },
       "loaderOptions": {},
       "requires": {
         "backend": "webgpu",
-        "shaderF16": null,
+        "shaderF16": false,
         "minVramMB": null,
         "ramMB": null,
-        "sherpaMin": null
+        "sherpaMin": null,
+        "maxSingleSeconds": 30
       },
       "licence": {
         "spdx": "Apache-2.0",
-        "attribution": "Cohere Transcribe 2.0 Nano by Cohere Labs, licensed Apache-2.0; q4 ONNX conversion by rjwittams",
-        "url": "https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4",
-        "notice": "Ship the Apache-2.0 licence and NOTICE. Earshot code, if ported, keeps its own licence."
+        "attribution": "Cohere Transcribe 2.0 Nano by Cohere Labs, licensed Apache-2.0; ONNX q4 export by ryusei-46 (Apache-2.0)",
+        "url": "https://huggingface.co/ryusei-46/cohere-transcribe-2-nano-ONNX",
+        "notice": "Ship the Apache-2.0 licence and NOTICE. The feature front-end follows rjwittams/earshot features.ts (Apache-2.0)."
       },
       "upstream": {
-        "repo": "rjwittams/cohere-transcribe-2-nano-onnx-q4",
-        "revision": null
+        "repo": "ryusei-46/cohere-transcribe-2-nano-ONNX",
+        "revision": "6166e6d4a54f07f5d8a3524961d9edbc5cfc8502"
       },
       "mirror": null,
-      "measured": null,
+      "measured": {
+        "producedBy": "verify-rows",
+        "stamp": "verify-rows-41400678b8ee",
+        "date": "2026-12-17",
+        "rungs": {
+          "files": "pass",
+          "load": "pass",
+          "wer": "pass",
+          "silence": "pass",
+          "determinism": "pass",
+          "ep": "pass"
+        },
+        "verdict": "PASS",
+        "machine": "SwiftShader software adapter on x64 Intel(R) Core(TM) i9-10980XE CPU @ 3.00GHz, not a real GPU",
+        "wer": 0,
+        "silenceWords": 0,
+        "deterministic": true,
+        "loadMs": 19103,
+        "rtf": 6.98,
+        "note": "ORT-Web 1.30.0 /webgpu bundle, file:// page, loopback model server; software adapter has no shader-f16"
+      },
       "notes": [
-        "q4 package is about 0.29 GB (encoder-fp16 .data 213 MB, decoder.onnx + .data 55 MB, align 14.5 MB, graphs). decoder.bin (57.7 MB) is only for Earshot's own WGSL decoder and is not needed on the ONNX Runtime path. Exact per-file bytes and sha256 are not recorded yet, so no files are listed."
-      ],
-      "blocked": true,
-      "blockerSource": "https://github.com/rjwittams/earshot"
+        "Real loader on a software adapter: WER 0 on the reference clip, 0 words on silence. Encoder on webgpu, decoder on wasm (reported by the loader). Single pass capped at 30 s. Digital silence is gated before the model runs."
+      ]
     },
     {
       "id": "local-fluid-speech-pro",
@@ -351,8 +457,7 @@
         }
       },
       "loaderOptions": {
-        "modelType": "nemo_transducer",
-        "numThreads": 4
+        "modelType": "nemo_transducer"
       },
       "requires": {
         "backend": "cpu",
@@ -379,20 +484,33 @@
         "Runs on sherpa-onnx 2.0.4 and 1.12.23 under Wine with WER 0 on the reference clip (see evidence). On 2.0.4 the external .data files resolve next to the model, but the app still runs sherpa with the model folder as its working directory."
       ],
       "evidence": {
-        "machine": "Linux x86_64, Intel Core i9-10980XE, Wine 9.0",
-        "date": "2026-12-15",
-        "wer": 0.0,
-        "rtf": 1.78,
-        "loadMs": 9811,
-        "note": "wine-check: bundled sherpa-onnx 2.0.4 (Windows exe under Wine 9.0), 6.6 s reference clip, 4 threads; wrong-cwd control tolerated on 2.0.4"
+        "producedBy": "verify-rows",
+        "stamp": "verify-rows-41400678b8ee",
+        "date": "2026-12-17",
+        "rungs": {
+          "files": "pass",
+          "load": "pass",
+          "wer": "pass",
+          "silence": "pass",
+          "determinism": "pass",
+          "ep": "pass"
+        },
+        "verdict": "PASS",
+        "machine": "Linux x64 Intel(R) Core(TM) i9-10980XE CPU @ 3.00GHz, wine-9.0 (Ubuntu 9.0~repack-4build3)",
+        "wer": 0,
+        "rtf": 1.68,
+        "loadMs": 10306,
+        "silenceWords": 0,
+        "deterministic": true,
+        "note": "verify-rows: real Windows exe under Wine, 6.6 s reference clip, warm call after the load-proof call, 1 s silence, 2 equal runs"
       }
     },
     {
       "id": "webgpu-fluid-speech-pro",
       "engine": "webgpu",
       "loader": "parakeet-js",
-      "status": "experimental",
-      "statusReason": "Not yet run on a real GPU in this app. 2.67 GB download, fp32 only; assumed to need a GPU with 8 GB or more (not measured).",
+      "status": "unavailable",
+      "statusReason": "Too large for a quick local model: 2.67 GB download, needs a GPU with 8 GB or more, and it has never been run on a real GPU.",
       "label": "Fluid Speech Pro (GPU, fp32)",
       "short": "Fluid Pro",
       "publisher": "FluidVoice",
@@ -469,8 +587,12 @@
       "mirror": null,
       "measured": null,
       "notes": [
-        "About 2.67 GB; sizes and sha256 pinned to Hugging Face commit fa588e9. The .data file exceeds 2 GB so a mirror publishes it in parts (the part names apply only to a mirror; Hugging Face serves it whole). loaderOptions values A until probed. 3090-class GPU only."
-      ]
+        "About 2.67 GB; sizes and sha256 pinned to Hugging Face commit fa588e9. The .data file exceeds 2 GB so a mirror publishes it in parts (the part names apply only to a mirror; Hugging Face serves it whole). loaderOptions values A until probed. 3090-class GPU only.",
+        "Demoted in 3.2.3 (VERDICT-3.2.3 section 1). The row and its pinned files stay for the record."
+      ],
+      "shortReason": "too large",
+      "blocked": true,
+      "blockerSource": "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx"
     },
     {
       "id": "local-parakeet-redux",
@@ -532,8 +654,7 @@
         }
       },
       "loaderOptions": {
-        "modelType": "nemo_transducer",
-        "numThreads": 4
+        "modelType": "nemo_transducer"
       },
       "requires": {
         "backend": "cpu",
@@ -560,64 +681,131 @@
         "Third-party hosting on our own release is not approved yet, so the archive is fetched from the k2-fsa release directly."
       ],
       "evidence": {
-        "machine": "Linux x86_64, Intel Core i9-10980XE, Wine 9.0",
-        "date": "2026-12-15",
-        "wer": 0.0,
-        "rtf": 1.19,
-        "loadMs": 9317,
-        "note": "wine-check: bundled sherpa-onnx 2.0.4 (Windows exe under Wine 9.0), 6.6 s reference clip, 4 threads; model installed through the installer archive path"
+        "producedBy": "verify-rows",
+        "stamp": "verify-rows-41400678b8ee",
+        "date": "2026-12-17",
+        "rungs": {
+          "files": "pass",
+          "load": "pass",
+          "wer": "pass",
+          "silence": "pass",
+          "determinism": "pass",
+          "ep": "pass"
+        },
+        "verdict": "PASS",
+        "machine": "Linux x64 Intel(R) Core(TM) i9-10980XE CPU @ 3.00GHz, wine-9.0 (Ubuntu 9.0~repack-4build3)",
+        "wer": 0,
+        "rtf": 1.44,
+        "loadMs": 7832,
+        "silenceWords": 0,
+        "deterministic": true,
+        "note": "verify-rows: real Windows exe under Wine, 6.6 s reference clip, warm call after the load-proof call, 1 s silence, 2 equal runs"
       }
     },
     {
       "id": "webgpu-parakeet-redux",
+      "gpuLab": "redux",
       "engine": "webgpu",
       "loader": "parakeet-js",
-      "status": "unavailable",
-      "statusReason": "Needs ONNX Runtime Web's native WebGPU engine (version 1.30 or later). The version this app ships (1.24.1) fails on a Conv layer of this model.",
-      "shortReason": "needs a newer GPU runtime",
+      "status": "unproven",
+      "statusReason": "Not yet run on a real GPU in this app. 363 MB, built for ONNX Runtime Web 1.30 native WebGPU; verified only on a software adapter (SwiftShader).",
       "label": "Parakeet Redux (GPU)",
       "short": "Redux",
       "publisher": "Moondream",
       "languages": [
         "en"
       ],
-      "version": "none",
+      "version": "4-bit",
       "storeKey": "redux-gpu",
-      "defaultVariant": null,
-      "variants": {},
-      "loaderOptions": {},
+      "defaultVariant": "int4",
+      "variants": {
+        "int4": {
+          "files": [
+            {
+              "name": "encoder-model.onnx",
+              "key": "encoderUrl",
+              "bytes": 343841943,
+              "sha256": "ade2c65c188776b3662db620a553ab82ac7e9ca11a7be6b696bcc5190f75382e"
+            },
+            {
+              "name": "decoder_joint-model.int8.onnx",
+              "key": "decoderUrl",
+              "bytes": 18221404,
+              "sha256": "a3d6e48bddd218743c486e0b2f3263c0e0e2f8d42785dd1e86d18a4bfc5fd79d"
+            },
+            {
+              "name": "preprocessor.onnx",
+              "key": "preprocessorUrl",
+              "bytes": 1224294,
+              "sha256": "3de5742f5780fc8615c1d883a2a60e28621ff13d2e20d24d76e94b9e4168445f"
+            },
+            {
+              "name": "vocab.txt",
+              "key": "tokenizerUrl",
+              "bytes": 93939,
+              "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"
+            }
+          ]
+        }
+      },
+      "loaderOptions": {
+        "encoderQuant": "fp32",
+        "filenames": {
+          "encoder": "encoder-model.onnx",
+          "decoder": "decoder_joint-model.int8.onnx"
+        }
+      },
       "requires": {
         "backend": "webgpu",
-        "shaderF16": null,
+        "shaderF16": false,
         "minVramMB": null,
         "ramMB": null,
-        "sherpaMin": null
+        "sherpaMin": null,
+        "maxSingleSeconds": 30
       },
       "licence": {
         "spdx": "CC-BY-4.0",
-        "attribution": "Parakeet Redux by Moondream, licensed CC-BY-4.0",
+        "attribution": "Parakeet Redux by Moondream, licensed CC-BY-4.0. ONNX export by eschmidbauer; int8 decoder by mrfakename",
         "url": "https://huggingface.co/moondream/parakeet-redux",
-        "notice": "No weights are shipped for this row."
+        "notice": "Credit Moondream (original model), eschmidbauer (4-bit ONNX encoder export) and mrfakename (int8 decoder and ONNX repository). All CC-BY-4.0."
       },
       "upstream": {
-        "repo": "moondream/parakeet-redux",
-        "revision": "2bf128600aac4b16946f7ed8372e56117fe5e23b"
+        "repo": "mrfakename/parakeet-redux-ONNX",
+        "revision": "0f1264f3ce3bcdab31eac2f04cdd5b720eb5fda7"
       },
       "mirror": null,
-      "measured": null,
+      "measured": {
+        "producedBy": "verify-rows",
+        "stamp": "verify-rows-41400678b8ee",
+        "date": "2026-12-17",
+        "rungs": {
+          "files": "pass",
+          "load": "pass",
+          "wer": "pass",
+          "silence": "pass",
+          "determinism": "pass",
+          "ep": "pass"
+        },
+        "verdict": "PASS",
+        "machine": "SwiftShader software adapter on x64 Intel(R) Core(TM) i9-10980XE CPU @ 3.00GHz, not a real GPU",
+        "wer": 0,
+        "silenceWords": 0,
+        "deterministic": true,
+        "loadMs": 79971,
+        "rtf": 50.93,
+        "note": "ORT-Web 1.30.0 /webgpu bundle, file:// page, loopback model server; software adapter has no shader-f16"
+      },
       "notes": [
-        "An ONNX export exists (mrfakename/parakeet-redux-ONNX, eschmidbauer/parakeet-redux-onnx, CC-BY-4.0). It loads in ORT-web 1.24.1 and then fails with [Conv] FILTER_IN_CHANNEL should be equal to DATA_CHANNEL on the app's JSEP bundle (also on 1.31.1 JSEP); the 1.31.1 native WebGPU bundle gives WER 0 (all-models-plan P10, software adapter). Files are not listed until the runtime switch (W10) is decided."
-      ],
-      "blocked": true,
-      "blockerSource": "https://huggingface.co/mrfakename/parakeet-redux-ONNX"
+        "363.4 MB: 4-bit MatMulNBits encoder + int8 decoder_joint + preprocessor + vocab, sizes and sha256 from the Hugging Face API at rev 0f1264f. Single GPU pass capped at 30 s. Needs the native WebGPU engine (ORT-Web 1.30.0); the older JSEP build fails on a Conv layer. WER 0 on the reference clip on a software adapter only (all-models-plan P10)."
+      ]
     },
     {
       "id": "local-phonon-2.5-en",
       "engine": "local",
       "loader": "sherpa-transducer",
       "status": "unavailable",
-      "statusReason": "The model runs on ONNX Runtime CPU, but its published files are not in the layout our CPU engine reads. They need a one-time conversion (the decoder and joiner split into two files) and a place to download the result from, which this version does not have yet.",
-      "shortReason": "needs conversion + hosting",
+      "statusReason": "Dropped for 3.2.3: the published files are not in a layout our CPU engine reads, and a conversion would need hosting we do not have.",
+      "shortReason": "not offered",
       "label": "Phonon 2.5 English (CPU)",
       "short": "Phonon 2.5",
       "publisher": "Fermion Research",
@@ -658,7 +846,7 @@
       "id": "webgpu-phonon-2.5-en",
       "engine": "webgpu",
       "loader": "parakeet-js",
-      "status": "experimental",
+      "status": "unproven",
       "statusReason": "Not yet run on a real GPU in this app. Community WebGPU export (1.31 GB).",
       "label": "Phonon 2.5 English (GPU)",
       "short": "Phonon 2.5",
@@ -804,12 +992,25 @@
         "Only whistle.cact (16,919,407 B) is downloaded; the repo's two 220 MB safetensors checkpoints are not needed. Size and sha256 from the Hugging Face API at commit 88cb00e. Run by the bundled Cactus 4.0.0 Windows runner, one process per dictation: cactus.exe --model whistle.cact --audio clip.wav --audio-language en --threads 4 prints one JSON line."
       ],
       "evidence": {
-        "machine": "Linux x86_64, Intel Core i9-10980XE, Wine 9.0",
-        "date": "2026-12-15",
-        "wer": 0.0,
-        "rtf": 0.66,
-        "loadMs": 2220,
-        "note": "wine-check: Cactus 4.0.0 cactus.exe under Wine 9.0, 6.6 s reference clip, 4 threads, one process per dictation"
+        "producedBy": "verify-rows",
+        "stamp": "verify-rows-41400678b8ee",
+        "date": "2026-12-17",
+        "rungs": {
+          "files": "pass",
+          "load": "pass",
+          "wer": "pass",
+          "silence": "pass",
+          "determinism": "pass",
+          "ep": "pass"
+        },
+        "verdict": "PASS",
+        "machine": "Linux x64 Intel(R) Core(TM) i9-10980XE CPU @ 3.00GHz, wine-9.0 (Ubuntu 9.0~repack-4build3)",
+        "wer": 0,
+        "rtf": 0.54,
+        "loadMs": 1875,
+        "silenceWords": 0,
+        "deterministic": true,
+        "note": "verify-rows: real Windows exe under Wine, 6.6 s reference clip, warm call after the load-proof call, 1 s silence, 2 equal runs"
       }
     },
     {
@@ -854,6 +1055,454 @@
       ],
       "blocked": true,
       "blockerSource": "https://huggingface.co/Cactus-Compute/cactus/tree/main/releases/4.0.0"
+    },
+    {
+      "id": "webgpu-whistle-gpu",
+      "gpuLab": "whistle",
+      "engine": "webgpu",
+      "loader": "whistle-js",
+      "status": "unproven",
+      "statusReason": "Not yet run on a real GPU in this app. 18.5 MB; the 32-bit path matched the CPU model on a software adapter (SwiftShader) only, and the 16-bit path has not been run.",
+      "label": "Cactus Whistle (GPU)",
+      "short": "Whistle",
+      "publisher": "Cactus Compute",
+      "languages": [
+        "en"
+      ],
+      "version": "whistle-onnx-14fc92c",
+      "storeKey": "whistle-gpu-onnx",
+      "defaultVariant": "fp32",
+      "variants": {
+        "fp16": {
+          "files": [
+            {
+              "name": "whistle.pack",
+              "key": "packUrl",
+              "bytes": 17015856,
+              "sha256": "1edf33dcf5772dad142d6f19571371f98999053a7a3b4397364bea0d8f4679d0"
+            },
+            {
+              "name": "onnx/encoder_fp16.onnx",
+              "key": "encoderUrl",
+              "bytes": 1073459,
+              "sha256": "9a98be964ecdff42adfa00256432efed180440a81d4768206ce27f25df71b116"
+            },
+            {
+              "name": "onnx/decoder.onnx",
+              "key": "decoderUrl",
+              "bytes": 423496,
+              "sha256": "d2309759f3db92a23cefb8265132b744dd7ca602cb9c30902451a8b2587d3a75"
+            }
+          ]
+        },
+        "fp32": {
+          "files": [
+            {
+              "name": "whistle.pack",
+              "key": "packUrl",
+              "bytes": 17015856,
+              "sha256": "1edf33dcf5772dad142d6f19571371f98999053a7a3b4397364bea0d8f4679d0"
+            },
+            {
+              "name": "onnx/encoder.onnx",
+              "key": "encoderUrl",
+              "bytes": 526519,
+              "sha256": "feda0a9192f65921a30f94d37bcfce533a2545a1fc3415639ae83aeee4800ae4"
+            },
+            {
+              "name": "onnx/decoder.onnx",
+              "key": "decoderUrl",
+              "bytes": 423496,
+              "sha256": "d2309759f3db92a23cefb8265132b744dd7ca602cb9c30902451a8b2587d3a75"
+            }
+          ]
+        }
+      },
+      "loaderOptions": {},
+      "requires": {
+        "backend": "webgpu",
+        "shaderF16": "fp16 variant",
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": null
+      },
+      "licence": {
+        "spdx": "Apache-2.0",
+        "attribution": "Whistle by Cactus Compute (Apache-2.0); ONNX export, pack and JS by mrfakename (Apache-2.0)",
+        "url": "https://huggingface.co/mrfakename/whistle-ONNX",
+        "notice": "Ship the Apache-2.0 licence and NOTICE (see app/renderer/app/webgpu/loaders/whistle-vendor/NOTICE)."
+      },
+      "upstream": {
+        "repo": "mrfakename/whistle-ONNX",
+        "revision": "14fc92cb09ad5c271fe9a4ec4be70274790050d2"
+      },
+      "mirror": null,
+      "measured": {
+        "producedBy": "verify-rows",
+        "stamp": "verify-rows-41400678b8ee",
+        "date": "2026-12-17",
+        "rungs": {
+          "files": "pass",
+          "load": "pass",
+          "wer": "pass",
+          "silence": "pass",
+          "determinism": "pass",
+          "ep": "pass"
+        },
+        "verdict": "PASS",
+        "machine": "SwiftShader software adapter on x64 Intel(R) Core(TM) i9-10980XE CPU @ 3.00GHz, not a real GPU",
+        "wer": 0,
+        "silenceWords": 0,
+        "deterministic": true,
+        "loadMs": 17922,
+        "rtf": 1.61,
+        "note": "ORT-Web 1.30.0 /webgpu bundle, file:// page, loopback model server; software adapter has no shader-f16"
+      },
+      "notes": [
+        "Encoder on WebGPU, decoder on WASM (fp32). The three files are 18.5 MB (fp16) or 18.0 MB (fp32); no .onnx.data is downloaded, the loader expands whistle.pack in memory (about 36 MB fp16 encoder + 73 MB decoder). GPU passes are capped at 30 s. The loader mutes digital silence and room hiss itself, because Whistle rescales every clip to RMS 0.1."
+      ]
+    },
+    {
+      "id": "webgpu-fluid-speech-mini",
+      "gpuLab": "fluid-mini",
+      "engine": "webgpu",
+      "loader": "fluid-mini",
+      "status": "unproven",
+      "statusReason": "Not yet run on a real GPU in this app. 300 MB; verified only on a software adapter (SwiftShader): output identical to the Python reference on the reference clip.",
+      "label": "Fluid Speech Mini (GPU)",
+      "short": "Fluid Mini",
+      "publisher": "FluidVoice",
+      "languages": [
+        "en"
+      ],
+      "version": "fp32",
+      "storeKey": "fluidmini-gpu",
+      "defaultVariant": "fp32",
+      "variants": {
+        "fp32": {
+          "files": [
+            {
+              "name": "frontend.onnx",
+              "key": "frontendUrl",
+              "bytes": 8697130,
+              "sha256": "cdbea06631920f25f6183e1389129e9c37106a766c6e130b7f0389b9531b43b7"
+            },
+            {
+              "name": "encoder.onnx",
+              "key": "encoderUrl",
+              "bytes": 498792,
+              "sha256": "6d98adba388502d8052004a01dee0f5cd7787860771e3a36cf07432df33d970b"
+            },
+            {
+              "name": "encoder.onnx.data",
+              "key": "encoderDataUrl",
+              "sidecarOf": "encoder.onnx",
+              "bytes": 253676544,
+              "sha256": "a732a17412a46553c638b1ed02f415d87b796a7f58403ef5a2aeb839d553b827"
+            },
+            {
+              "name": "decoder.onnx",
+              "key": "decoderUrl",
+              "bytes": 24461296,
+              "sha256": "9ac7e6c22952c242d56df0992ba19489a05b87a8ed37e23798469b9316099af8"
+            },
+            {
+              "name": "joint.onnx",
+              "key": "jointUrl",
+              "bytes": 11840320,
+              "sha256": "2e704908834b9f8cc7db88757b8966bac266e19bc00a527c46e9950281205253"
+            },
+            {
+              "name": "tokenizer.json",
+              "key": "tokenizerUrl",
+              "bytes": 1159959,
+              "sha256": "7c200d88ac60da4de246cbd38e981a732f2e82580fdd285cb757d8d1f4af9627"
+            },
+            {
+              "name": "config.json",
+              "key": "configUrl",
+              "bytes": 508,
+              "sha256": "0c4d0c84dadc0d439dfe3c843a4b482bf3ebb50421f781fcbafc7236903234f4"
+            },
+            {
+              "name": "mel_filters.npy",
+              "key": "melFiltersUrl",
+              "bytes": 131712,
+              "sha256": "ce607f7ae1ce68fd01c02e1177fb1d11ee209c6176d35e47011917ca7d9cd4f2"
+            }
+          ]
+        }
+      },
+      "loaderOptions": {},
+      "requires": {
+        "backend": "webgpu",
+        "shaderF16": false,
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": null,
+        "maxSingleSeconds": 30
+      },
+      "licence": {
+        "spdx": "CC-BY-4.0",
+        "attribution": "Fluid Speech Mini by FluidVoice (CC-BY-4.0); WebGPU export by mosiah",
+        "url": "https://huggingface.co/mosiah/fluid-speech-mini-onnx-webgpu",
+        "notice": "Credit Fluid Speech Mini by FluidVoice (CC-BY-4.0); ONNX export by mosiah."
+      },
+      "upstream": {
+        "repo": "mosiah/fluid-speech-mini-onnx-webgpu",
+        "revision": "4c63803a0204f141cca5f83495f6a2669c078d21"
+      },
+      "mirror": null,
+      "measured": {
+        "producedBy": "verify-rows",
+        "stamp": "verify-rows-41400678b8ee",
+        "date": "2026-12-17",
+        "rungs": {
+          "files": "pass",
+          "load": "pass",
+          "wer": "pass",
+          "silence": "pass",
+          "determinism": "pass",
+          "ep": "pass"
+        },
+        "verdict": "PASS",
+        "machine": "SwiftShader software adapter on x64 Intel(R) Core(TM) i9-10980XE CPU @ 3.00GHz, not a real GPU",
+        "wer": 0,
+        "silenceWords": 0,
+        "deterministic": true,
+        "loadMs": 103450,
+        "rtf": 70.92,
+        "note": "ORT-Web 1.30.0 /webgpu bundle, file:// page, loopback model server; software adapter has no shader-f16"
+      },
+      "notes": [
+        "300.5 MB, 4 graphs (chunked conv frontend, encoder, LSTM decoder, joint). Encoder and frontend on WebGPU, decoder and joint on WASM. Single pass capped at 30 s. The encoder .data sidecar must sit next to encoder.onnx."
+      ]
+    },
+    {
+      "id": "local-fluid-speech-mini",
+      "engine": "local",
+      "loader": "fluid-mini-ort",
+      "status": "ready",
+      "statusReason": null,
+      "label": "Fluid Speech Mini (CPU)",
+      "short": "Fluid Mini",
+      "publisher": "FluidVoice",
+      "languages": [
+        "en"
+      ],
+      "version": "fp32",
+      "storeKey": "fluidmini",
+      "defaultVariant": "fp32",
+      "variants": {
+        "fp32": {
+          "files": [
+            {
+              "name": "frontend.onnx",
+              "bytes": 8697130,
+              "sha256": "cdbea06631920f25f6183e1389129e9c37106a766c6e130b7f0389b9531b43b7",
+              "arg": "--frontend"
+            },
+            {
+              "name": "encoder.onnx",
+              "bytes": 498792,
+              "sha256": "6d98adba388502d8052004a01dee0f5cd7787860771e3a36cf07432df33d970b",
+              "arg": "--encoder"
+            },
+            {
+              "name": "encoder.onnx.data",
+              "bytes": 253676544,
+              "sha256": "a732a17412a46553c638b1ed02f415d87b796a7f58403ef5a2aeb839d553b827",
+              "sidecarOf": "encoder.onnx"
+            },
+            {
+              "name": "decoder.onnx",
+              "bytes": 24461296,
+              "sha256": "9ac7e6c22952c242d56df0992ba19489a05b87a8ed37e23798469b9316099af8",
+              "arg": "--decoder"
+            },
+            {
+              "name": "joint.onnx",
+              "bytes": 11840320,
+              "sha256": "2e704908834b9f8cc7db88757b8966bac266e19bc00a527c46e9950281205253",
+              "arg": "--joint"
+            },
+            {
+              "name": "tokenizer.json",
+              "bytes": 1159959,
+              "sha256": "7c200d88ac60da4de246cbd38e981a732f2e82580fdd285cb757d8d1f4af9627",
+              "arg": "--tokens"
+            },
+            {
+              "name": "config.json",
+              "bytes": 508,
+              "sha256": "0c4d0c84dadc0d439dfe3c843a4b482bf3ebb50421f781fcbafc7236903234f4",
+              "arg": "--config"
+            },
+            {
+              "name": "mel_filters.npy",
+              "bytes": 131712,
+              "sha256": "ce607f7ae1ce68fd01c02e1177fb1d11ee209c6176d35e47011917ca7d9cd4f2",
+              "arg": "--mel-filters"
+            }
+          ]
+        }
+      },
+      "loaderOptions": {
+        "numThreads": 4
+      },
+      "requires": {
+        "backend": "cpu",
+        "shaderF16": null,
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": null,
+        "line": "ONNX Runtime Web 1.30.0 (WASM CPU EP), no native runtime"
+      },
+      "licence": {
+        "spdx": "CC-BY-4.0",
+        "attribution": "Fluid Speech Mini by FluidVoice (CC-BY-4.0); WebGPU export by mosiah",
+        "url": "https://huggingface.co/mosiah/fluid-speech-mini-onnx-webgpu",
+        "notice": "Credit Fluid Speech Mini by FluidVoice (CC-BY-4.0); ONNX export by mosiah."
+      },
+      "upstream": {
+        "repo": "mosiah/fluid-speech-mini-onnx-webgpu",
+        "revision": "4c63803a0204f141cca5f83495f6a2669c078d21"
+      },
+      "mirror": null,
+      "measured": null,
+      "notes": [
+        "The JS port (app/stt/adapters/loaders/fluid-mini-ort.mjs) matches the Python reference on onnxruntime-node and ORT-Web WASM (Linux, 1 thread, RTF 1.49 on WASM). It needs onnxruntime-node packaged and a CPU loader adapter; neither is in 3.2.3. Files are listed in the GPU row.",
+        "Runs on ONNX Runtime Web 1.30.0 WASM CPU EP in a resident worker thread (no native binary, no CDN). Verified by verify-rows on Linux Node: WER 0 on the reference clip, 0 words on silence, deterministic. Not run under Wine or in the packaged exe yet."
+      ],
+      "evidence": {
+        "producedBy": "verify-rows",
+        "stamp": "verify-rows-41400678b8ee",
+        "date": "2026-12-17",
+        "rungs": {
+          "files": "pass",
+          "load": "pass",
+          "wer": "pass",
+          "silence": "pass",
+          "determinism": "pass",
+          "ep": "pass"
+        },
+        "verdict": "PASS",
+        "machine": "Linux x64 Intel(R) Core(TM) i9-10980XE CPU @ 3.00GHz, wine-9.0 (Ubuntu 9.0~repack-4build3)",
+        "wer": 0,
+        "rtf": 0.54,
+        "loadMs": 3975,
+        "silenceWords": 0,
+        "deterministic": true,
+        "note": "verify-rows: ORT runner, 6.6 s reference clip, warm call after the load-proof call, 1 s silence, 2 equal runs"
+      }
+    },
+    {
+      "id": "local-parakeet-v2",
+      "engine": "local",
+      "loader": "sherpa-transducer",
+      "status": "ready",
+      "statusReason": null,
+      "label": "Parakeet 0.6B v2 (CPU)",
+      "short": "Parakeet v2",
+      "publisher": "NVIDIA",
+      "languages": [
+        "en"
+      ],
+      "version": "int8",
+      "storeKey": "parakeet-v2-cpu",
+      "defaultVariant": "int8",
+      "variants": {
+        "int8": {
+          "archive": {
+            "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
+            "bytes": 482440461,
+            "sha256": "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714",
+            "format": "tar.bz2",
+            "strip": 1,
+            "root": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8",
+            "files": [
+              "encoder.int8.onnx",
+              "decoder.int8.onnx",
+              "joiner.int8.onnx",
+              "tokens.txt"
+            ]
+          },
+          "files": [
+            {
+              "name": "encoder.int8.onnx",
+              "arg": "--encoder",
+              "bytes": 652282309,
+              "sha256": "92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b"
+            },
+            {
+              "name": "decoder.int8.onnx",
+              "arg": "--decoder",
+              "bytes": 7257753,
+              "sha256": "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41"
+            },
+            {
+              "name": "joiner.int8.onnx",
+              "arg": "--joiner",
+              "bytes": 1739080,
+              "sha256": "77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428"
+            },
+            {
+              "name": "tokens.txt",
+              "arg": "--tokens",
+              "bytes": 9384,
+              "sha256": "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d"
+            }
+          ]
+        }
+      },
+      "loaderOptions": {
+        "modelType": "nemo_transducer"
+      },
+      "requires": {
+        "backend": "cpu",
+        "shaderF16": null,
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": "2.0.4",
+        "line": "bundled sherpa-onnx 2.0.4"
+      },
+      "licence": {
+        "spdx": "CC-BY-4.0",
+        "attribution": "NVIDIA Parakeet TDT 0.6B v2 by NVIDIA, licensed CC-BY-4.0",
+        "url": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2",
+        "notice": "Credit NVIDIA (original model) and the k2-fsa sherpa-onnx project (int8 conversion and archive)."
+      },
+      "upstream": {
+        "repo": "nvidia/parakeet-tdt-0.6b-v2",
+        "revision": "c00e38779b028d48624b08ab3d9909952db43901"
+      },
+      "mirror": null,
+      "measured": null,
+      "notes": [
+        "Files come from the official k2-fsa sherpa-onnx release archive sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2 (482,440,461 B, sha256 6fc4426b..., GitHub asset digest). The installer downloads the archive, checks its sha256, extracts only the four listed files and checks each one.",
+        "Per-file bytes and sha256 were taken from one extraction on 2026-12-17."
+      ],
+      "evidence": {
+        "producedBy": "verify-rows",
+        "stamp": "verify-rows-41400678b8ee",
+        "date": "2026-12-17",
+        "rungs": {
+          "files": "pass",
+          "load": "pass",
+          "wer": "pass",
+          "silence": "pass",
+          "determinism": "pass",
+          "ep": "pass"
+        },
+        "verdict": "PASS",
+        "machine": "Linux x64 Intel(R) Core(TM) i9-10980XE CPU @ 3.00GHz, wine-9.0 (Ubuntu 9.0~repack-4build3)",
+        "wer": 0,
+        "rtf": 1.24,
+        "loadMs": 7521,
+        "silenceWords": 0,
+        "deterministic": true,
+        "note": "verify-rows: real Windows exe under Wine, 6.6 s reference clip, warm call after the load-proof call, 1 s silence, 2 equal runs"
+      }
     }
   ]
 }

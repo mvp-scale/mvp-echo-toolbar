@@ -268,16 +268,16 @@ describe('PopupApp — live transcribe', () => {
   const live = (status) => ({ ipc: { 'hotkey:get-status': () => ({ label: 'Ctrl+Alt+Z', registered: true }), 'hotkey:get-live-status': () => status } });
 
   test('a live hotkey that did not register is said, and dictation is not blamed', async () => {
-    const { ui } = await render(PopupApp, live({ label: 'Ctrl+Alt+Shift+Z', registered: false, reason: null }));
+    const { ui } = await render(PopupApp, live({ label: 'Ctrl+Alt+X', registered: false, reason: null }));
     assert.strictEqual(alerts(ui).length, 1);
-    assert.match(alerts(ui)[0], /Live hotkey Ctrl\+Alt\+Shift\+Z is not working/);
+    assert.match(alerts(ui)[0], /Live hotkey Ctrl\+Alt\+X is not working/);
     assert.match(alerts(ui)[0], /Dictation is not affected/);
   });
 
   test('a live hotkey that is off on purpose, or working, shows no banner', async () => {
     for (const status of [
-      { label: 'Ctrl+Alt+Shift+Z', registered: false, reason: 'Off: same as the dictation hotkey' },
-      { label: 'Ctrl+Alt+Shift+Z', registered: true, reason: null },
+      { label: 'Ctrl+Alt+X', registered: false, reason: 'Off: same as the dictation hotkey' },
+      { label: 'Ctrl+Alt+X', registered: true, reason: null },
     ]) {
       const { ui } = await render(PopupApp, live(status));
       assert.deepStrictEqual(alerts(ui), []);
@@ -288,7 +288,7 @@ describe('PopupApp — live transcribe', () => {
   test('partial text replaces the transcript while live runs, settled and tentative apart, and goes away when it ends', async () => {
     let push;
     const { ui } = await render(PopupApp, {
-      ipc: live({ label: 'Ctrl+Alt+Shift+Z', registered: true, reason: null }).ipc,
+      ipc: live({ label: 'Ctrl+Alt+X', registered: true, reason: null }).ipc,
       api: { onLivePartial: (cb) => { push = cb; return () => {}; } },
     });
     assert.strictEqual(ui.all((n) => n.props['data-testid'] === 'live-transcript').length, 0);

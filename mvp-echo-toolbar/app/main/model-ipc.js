@@ -234,7 +234,7 @@ function createModelIpc(deps) {
   function actionsFor(row, view, selected) {
     if (view.state === 'unavailable') return [];
     const out = [];
-    const installable = !row.bundled && ['ready', 'experimental'].includes(row.status);
+    const installable = !row.bundled && ['ready', 'unproven'].includes(row.status);
     switch (view.state) {
       case 'queued':
       case 'downloading':
@@ -290,7 +290,7 @@ function createModelIpc(deps) {
       status: row.status,
       statusReason: row.statusReason || null,
       shortReason: row.shortReason || null,
-      experimental: row.status === 'experimental',
+      unproven: row.status === 'unproven',
       bundled: row.bundled === true,
       selected: isSelected,
       variant: view.variant,
@@ -426,7 +426,7 @@ function createModelIpc(deps) {
       const isSelected = Boolean(selected && selected.engine === 'remote' && selected.modelId === m.id);
       out.push({
         id: m.id, group: 'remote', label: m.label || m.id, short: m.label || m.id, publisher: null, languages: null,
-        status: 'ready', statusReason: null, experimental: false, bundled: false, selected: isSelected,
+        status: 'ready', statusReason: null, unproven: false, bundled: false, selected: isSelected,
         state: 'available', reachable, actions: isSelected ? [] : ['use'],
       });
     }
@@ -434,7 +434,7 @@ function createModelIpc(deps) {
     if (selected && selected.engine === 'remote' && selected.modelId && !seen.has(selected.modelId)) {
       out.unshift({
         id: selected.modelId, group: 'remote', label: selected.modelId, short: selected.modelId, publisher: null, languages: null,
-        status: 'ready', statusReason: null, experimental: false, bundled: false, selected: true,
+        status: 'ready', statusReason: null, unproven: false, bundled: false, selected: true,
         state: 'available', reachable: remote.status === 'checking', actions: [],
       });
     }

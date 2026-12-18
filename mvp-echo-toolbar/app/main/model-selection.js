@@ -296,6 +296,10 @@ function createModelSelection(deps) {
       log(`ModelSelect: ${id} job ${job.jobId} ready (active)`);
       run = null;
       emit();
+      // Keep this CPU model resident for the first dictation. Fire and forget: never blocks or fails the selection.
+      if (kind === 'local' && typeof engine.prewarmCpu === 'function') {
+        try { Promise.resolve(engine.prewarmCpu(id)).catch(() => {}); } catch (_e) { /* optional speed-up */ }
+      }
       if (!job.viaWrapper) {
         try {
           const row = rowFor(reg, id);

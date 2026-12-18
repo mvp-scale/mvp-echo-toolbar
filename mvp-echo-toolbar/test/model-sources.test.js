@@ -2,7 +2,7 @@
  * Step 1 review regressions (M1, M2, S1, S2, S5, S6): where a row's files come
  * from, and what "present" means for a file whose exact size is not recorded.
  *
- * The shipped registry is used on purpose for the experimental rows (that is
+ * The shipped registry is used on purpose for the unproven rows (that is
  * where the review found the faults); rows are found by their properties, not
  * named. A counting fetch stub proves the "zero network" claims.
  */
@@ -32,10 +32,10 @@ const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-src-'))
 afterEach(() => { for (const d of __dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 const V2 = shipped.list().find((r) => r.engine === 'webgpu' && r.legacyNames && !r.bundled);
 const clone = (o) => JSON.parse(JSON.stringify(o));
-/** A shipped experimental row as it was before its revision was pinned: no mirror, no source. */
+/** A shipped unproven row as it was before its revision was pinned: no mirror, no source. */
 const noSource = (row) => ({ ...clone(row), mirror: null, upstream: { ...row.upstream, revision: null } });
 /** Installable rows whose files come from a pinned Hugging Face revision (no mirror, not an archive). */
-const isPinnedRow = (r) => !r.bundled && !r.mirror && !store.archiveUrlOf(r) && ['experimental', 'ready'].includes(r.status)
+const isPinnedRow = (r) => !r.bundled && !r.mirror && !store.archiveUrlOf(r) && ['unproven', 'ready'].includes(r.status)
   && Object.keys(r.variants).length > 0;
 const unmirrored = (engine) => shipped.list().filter((r) => r.engine === engine && isPinnedRow(r)).map(noSource);
 /** The shipped registry with every such row's revision unpinned (the "no source" case). */
@@ -130,7 +130,7 @@ describe('M1: a row with no source is never downloaded from the v2 release', () 
     }
   });
 
-  test('install of every unmirrored experimental row is refused with the reason and zero requests', async () => {
+  test('install of every unmirrored unproven row is refused with the reason and zero requests', async () => {
     for (const row of [...unmirrored('webgpu'), ...unmirrored('local')]) {
       const h = ipcFor({ registry: noSourceRegistry });
       for (const variant of Object.keys(row.variants)) {
@@ -173,7 +173,7 @@ describe('M1: a row with no source is never downloaded from the v2 release', () 
 
   test('a row pinned to an upstream revision downloads from that revision on Hugging Face, parts ignored', async () => {
     const row = {
-      id: 'webgpu-hf-fx', engine: 'webgpu', loader: 'parakeet-js', status: 'experimental', statusReason: 'x',
+      id: 'webgpu-hf-fx', engine: 'webgpu', loader: 'parakeet-js', status: 'unproven', statusReason: 'x',
       label: 'HF', publisher: 'P', languages: ['en'], version: '1', storeKey: 'hffx', defaultVariant: 'fp32',
       requires: {}, licence: { spdx: 'MIT', attribution: 'a', url: 'u', notice: 'n' },
       upstream: { repo: 'someone/some-model', revision: 'abc123' }, mirror: null,
@@ -214,9 +214,9 @@ describe('M1: a row with no source is never downloaded from the v2 release', () 
     const byId = (id) => cat.models.find((e) => e.id === id);
     assert.strictEqual(byId(V2.id).source, 'mirror');
     for (const row of unmirrored('webgpu')) assert.strictEqual(byId(row.id).source, 'none');
-    // The shipped file: every experimental row is now downloadable from its pinned revision.
+    // The shipped file: every unproven row is now downloadable from its pinned revision.
     const shippedCat = await ipcFor().m.catalog();
-    for (const row of shipped.list().filter((r) => r.status === 'experimental')) {
+    for (const row of shipped.list().filter((r) => r.status === 'unproven')) {
       assert.strictEqual(shippedCat.models.find((e) => e.id === row.id).source, 'huggingface', row.id);
     }
     const pinned = {
@@ -232,7 +232,7 @@ describe('M1: a row with no source is never downloaded from the v2 release', () 
 describe('M2: a file with bytes:null is accepted when it exists and is not empty', () => {
   // No shipped row has an unknown size any more (the real sizes are pinned), so the
   // null-size behaviour is tested on shipped rows with one size blanked.
-  const gpuNull = withNullBytes(shipped.list().find((r) => r.engine === 'webgpu' && r.status === 'experimental'));
+  const gpuNull = withNullBytes(shipped.list().find((r) => r.engine === 'webgpu' && r.status === 'unproven'));
   const nullVariant = Object.keys(gpuNull.variants).find((v) => gpuNull.variants[v].files.some((f) => f.bytes === null));
   const cpuNull = withNullBytes(shipped.list().find((r) => r.engine === 'local' && isPinnedRow(r)));
   const cpuVariant = Object.keys(cpuNull.variants)[0];
@@ -339,7 +339,7 @@ describe('M2: a file with bytes:null is accepted when it exists and is not empty
 // ── S1, S2 ──
 
 describe('S1: a request for a variant the row does not publish uses the row default', () => {
-  const fp32Only = shipped.list().find((r) => r.engine === 'webgpu' && r.status === 'experimental'
+  const fp32Only = shipped.list().find((r) => r.engine === 'webgpu' && r.status === 'unproven'
     && Object.keys(r.variants).length === 1 && Object.keys(r.variants)[0] === 'fp32');
   test('there is a fp32-only shipped row', () => assert.ok(fp32Only));
 
@@ -396,7 +396,8 @@ describe('S5: nothing outside the models root can be deleted', () => {
 
   test('a file in a repo subfolder is valid, stored flat for a GPU row and in a subfolder for a CPU row', () => {
     const base = clone(require('../app/stt/model-registry.json'));
-    const gpu = base.models.find((r) => r.id === unmirrored('webgpu')[0].id);
+    // a GPU row whose first file is at the repo root (a row that already lists subfolder files would double the prefix)
+    const gpu = base.models.find((r) => r.id === unmirrored('webgpu').find((x) => !Object.values(x.variants)[0].files[0].name.includes('/')).id);
     const gf = Object.values(gpu.variants)[0].files[0];
     gf.name = `onnx/${gf.name}`;
     assert.strictEqual(shipped.validate(base).ok, true, shipped.validate(base).errors.join('; '));
@@ -427,7 +428,8 @@ describe('S5: nothing outside the models root can be deleted', () => {
     assert.strictEqual(store.sourceUrls(null, { upstream: 'dec.onnx.data' }, src).url, 'https://huggingface.co/o/r/resolve/abc/dec.onnx.data');
     assert.strictEqual(store.sourceUrls(null, { upstream: 'x', parts: ['x.part0'] }, { kind: 'mirror', base: 'http://m' }).parts[0], 'http://m/x.part0');
     // the real GPU Fluid row: the decoder's .data sidecar is a file of its own under its own key
-    const fluid = shipped.list().find((r) => r.engine === 'webgpu' && r.status === 'experimental' && Object.values(r.variants).some((v) => v.files.some((f) => f.key === 'decoderDataUrl')));
+    // (selected by id: the row was demoted to unavailable in 3.2.3 but keeps its pinned files)
+    const fluid = shipped.get('webgpu-fluid-speech-pro');
     assert.ok(fluid, 'a shipped GPU row lists a decoder .data sidecar');
     const files = store.manifestFromRow(fluid)[fluid.defaultVariant];
     const dec = files.find((f) => f.key === 'decoderUrl');

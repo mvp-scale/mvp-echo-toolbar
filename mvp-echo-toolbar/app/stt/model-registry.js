@@ -17,7 +17,7 @@ const DATA = require('./model-registry.json');
 
 /** Prefix routing, same rule as engine-state.js. */
 const PREFIX = { local: 'local-', webgpu: 'webgpu-' };
-const STATUSES = ['ready', 'experimental', 'unavailable', 'retired'];
+const STATUSES = ['ready', 'unproven', 'unavailable', 'retired'];
 const ENGINES = ['local', 'webgpu'];
 
 /**
@@ -39,10 +39,11 @@ const LOADERS = Object.freeze({
     engine: 'webgpu', runtime: false,
     reason: 'Needs the Earshot WebGPU decoder, which this version does not include.',
   },
-  'whistle-js': {
-    engine: 'webgpu', runtime: false,
-    reason: 'Needs the Whistle WebGPU runtime, which this version does not include.',
-  },
+  'whistle-js': { engine: 'webgpu', runtime: true, reason: null },
+  'fluid-mini': { engine: 'webgpu', runtime: true, reason: null },
+  cohere: { engine: 'webgpu', runtime: true, reason: null },
+  'fluid-mini-ort': { engine: 'local', runtime: true, reason: null },
+  'cohere-ort': { engine: 'local', runtime: true, reason: null },
 });
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -105,7 +106,7 @@ function validate(doc) {
     }
 
     if (!STATUSES.includes(row.status)) err(`${at}: invalid status ${row.status}`);
-    if (['unavailable', 'experimental'].includes(row.status) && !isStr(row.statusReason)) {
+    if (['unavailable', 'unproven'].includes(row.status) && !isStr(row.statusReason)) {
       err(`${at}: ${row.status} rows need a statusReason`);
     }
     if (row.shortReason !== undefined && row.shortReason !== null) {
@@ -119,7 +120,10 @@ function validate(doc) {
     // and nothing is "unavailable" without naming the public source of its blocker.
     if (row.evidence !== undefined && row.evidence !== null) {
       const e = row.evidence;
-      if (!isObj(e) || !isStr(e.machine) || !/^\d{4}-\d\d-\d\d$/.test(e.date ?? '')
+      if (isObj(e) && e.kind === 'maintainer-logs') {
+        // A real-GPU run recorded only in the maintainer's logs: names the machine and the repo file that cites it.
+        if (!isStr(e.machine) || !isStr(e.source) || !isStr(e.note)) err(`${at}: maintainer-logs evidence needs machine, source and note`);
+      } else if (!isObj(e) || !isStr(e.machine) || !/^\d{4}-\d\d-\d\d$/.test(e.date ?? '')
         || !Number.isFinite(e.wer) || !Number.isFinite(e.rtf) || !Number.isFinite(e.loadMs)) {
         err(`${at}: evidence needs machine, date (YYYY-MM-DD), wer, rtf and loadMs`);
       }
@@ -150,7 +154,7 @@ function validate(doc) {
 
     if (!isObj(row.variants)) { err(`${at}: variants must be an object`); continue; }
     const variantNames = Object.keys(row.variants);
-    if (['ready', 'experimental'].includes(row.status) && !variantNames.length) err(`${at}: ${row.status} row has no variants`);
+    if (['ready', 'unproven'].includes(row.status) && !variantNames.length) err(`${at}: ${row.status} row has no variants`);
     if (row.defaultVariant != null && !row.variants[row.defaultVariant]) err(`${at}: defaultVariant is not a variant`);
 
     for (const vName of variantNames) {
@@ -188,7 +192,7 @@ function validate(doc) {
         if (!isStr(file.key) && !isStr(file.arg) && !isStr(file.sidecarOf)) err(`${fat}: needs key, arg or sidecarOf`);
         if (file.bytes === null) {
           if (!isStr(file.note)) err(`${fat}: null bytes needs a note`);
-          if (!['experimental', 'unavailable', 'retired'].includes(row.status)) err(`${fat}: a ready row needs exact bytes`);
+          if (!['unproven', 'unavailable', 'retired'].includes(row.status)) err(`${fat}: a ready row needs exact bytes`);
         } else if (!Number.isInteger(file.bytes) || file.bytes <= 0) err(`${fat}: bytes must be a positive integer`);
         if (file.sha256 !== null && !HEX64.test(file.sha256 ?? '')) err(`${fat}: sha256 must be 64 hex chars or null`);
         if (file.parts !== undefined && (!Array.isArray(file.parts) || !file.parts.every(isStr))) err(`${fat}: parts must be a string array`);

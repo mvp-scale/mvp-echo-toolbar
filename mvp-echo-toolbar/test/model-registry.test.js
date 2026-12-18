@@ -1,6 +1,7 @@
 /** WP1 — model registry: the shipped data validates, bad rows are rejected, lookups behave. */
 const { test, describe } = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
 const path = require('path');
 const reg = require('../app/stt/model-registry');
 const DATA = require('../app/stt/model-registry.json');
@@ -14,8 +15,10 @@ const EXPECTED_IDS = [
   'local-fast', 'webgpu-parakeet-0.6b',
   'local-cohere-nano', 'webgpu-cohere-nano', 'local-fluid-speech-pro', 'webgpu-fluid-speech-pro',
   'local-parakeet-redux', 'webgpu-parakeet-redux', 'local-phonon-2.5-en', 'webgpu-phonon-2.5-en',
-  'local-whistle', 'webgpu-whistle',
+  'local-whistle', 'webgpu-whistle', 'webgpu-whistle-gpu', 'webgpu-fluid-speech-mini', 'local-fluid-speech-mini', 'local-parakeet-v2',
 ];
+
+const isRealRun = (e) => !!(e && e.machine && /^\d{4}-\d\d-\d\d$/.test(e.date) && [e.wer, e.rtf, e.loadMs].every(Number.isFinite));
 
 describe('shipped registry', () => {
   test('validates with no errors', () => {
@@ -30,19 +33,19 @@ describe('shipped registry', () => {
 
   test('ready rows are the controls plus the CPU rows with a real run; statuses say the true reason', () => {
     assert.deepStrictEqual(reg.list().filter((r) => r.status === 'ready').map((r) => r.id).sort(),
-      ['local-fast', 'local-fluid-speech-pro', 'local-parakeet-redux', 'local-whistle', 'webgpu-parakeet-0.6b']);
-    assert.strictEqual(reg.get('local-cohere-nano').status, 'unavailable');
-    assert.match(reg.get('local-cohere-nano').statusReason, /newer than v2\.0\.4/);
-    assert.strictEqual(reg.get('local-cohere-nano').blockerSource, 'https://github.com/k2-fsa/sherpa-onnx/pull/4481');
+      ['local-cohere-nano', 'local-fast', 'local-fluid-speech-mini', 'local-fluid-speech-pro', 'local-parakeet-redux', 'local-parakeet-v2', 'local-whistle', 'webgpu-parakeet-0.6b']);
+    assert.strictEqual(reg.get('local-cohere-nano').status, 'ready');
+    assert.strictEqual(reg.get('local-cohere-nano').loader, 'cohere-ort');
+    assert.strictEqual(reg.get('local-phonon-2.5-en').status, 'unavailable');
     assert.strictEqual(reg.get('webgpu-whistle').status, 'retired');
     assert.match(reg.get('webgpu-whistle').statusReason, /CPU only/);
-    for (const r of reg.list()) assert.ok(!/experimental/i.test(r.statusReason || ''), r.id);
+    for (const r of reg.list()) assert.ok(!/experimental|unproven/i.test(r.statusReason || ''), r.id);
   });
 
   test('the seven wrong reasons are gone', () => {
     // Cohere GPU: the ONNX decoder is published; only the loader is missing.
-    assert.doesNotMatch(reg.get('webgpu-cohere-nano').statusReason, /decoder, which this version does not include/);
-    assert.match(reg.get('webgpu-cohere-nano').statusReason, /loader/);
+    assert.strictEqual(reg.get('webgpu-cohere-nano').loader, 'cohere');
+    assert.match(reg.get('webgpu-cohere-nano').statusReason, /software adapter/);
     // Redux GPU: an ONNX export exists; the blocker is the ORT-web engine.
     assert.doesNotMatch(reg.get('webgpu-parakeet-redux').statusReason, /No WebGPU build exists/);
     assert.match(reg.get('webgpu-parakeet-redux').statusReason, /1\.30/);
@@ -64,12 +67,39 @@ describe('shipped registry', () => {
       assert.strictEqual(reg.get(id).requires.sherpaMin, '2.0.4', id);
       assert.strictEqual(reg.get(id).requires.line, 'bundled sherpa-onnx 2.0.4', id);
     }
-    assert.strictEqual(reg.get('local-cohere-nano').requires.sherpaMin, '>2.0.4');
   });
 
   test('every ready CPU row carries a real-run evidence record', () => {
     for (const r of reg.list().filter((x) => x.engine === 'local' && x.status === 'ready')) {
       assert.ok(r.evidence && r.evidence.date && Number.isFinite(r.evidence.wer) && r.evidence.wer <= 0.3, r.id);
+    }
+  });
+
+  // Ship rule (test-strategy-gaps class 6): a row is shown as ready only with a record of the stage that ships.
+  test('ship rule: every ready row (CPU or GPU) has a real-run record with a silence proof; every other shown row says it is unproven', () => {
+    for (const r of reg.list().filter((x) => x.status === 'ready')) {
+      const e = r.evidence;
+      const logs = e && e.kind === 'maintainer-logs' && fs.existsSync(path.join(__dirname, '..', e.source)) && /^real gpu/i.test(e.machine);
+      // Evidence is produced by `npm run verify-rows` (the one ladder), not written by hand. The one documented
+      // exception: a real-GPU run recorded only in the maintainer's logs, until verify-rows runs on a real GPU.
+      assert.ok(logs || (e && e.producedBy === 'verify-rows' && typeof e.stamp === 'string' && e.stamp.startsWith('verify-rows-')),
+        `${r.id}: ready evidence must be produced by npm run verify-rows (producedBy + stamp); run: npm run verify-rows -- --rows ${r.id} --write-evidence`);
+      if (e && e.producedBy === 'verify-rows') {
+        for (const k of ['files', 'load', 'wer', 'silence', 'determinism', 'ep']) assert.strictEqual(e.rungs && e.rungs[k], 'pass', `${r.id}: rung ${k} is not a pass in its evidence`);
+      }
+      assert.ok(e && (isRealRun(e) || logs), `${r.id}: ready without an evidence record (machine, date, wer, rtf, loadMs) or a maintainer-logs source that exists`);
+      assert.ok(e.silenceWords === 0 || (typeof e.silenceNote === 'string' && e.silenceNote.length > 10),
+        `${r.id}: evidence needs silenceWords: 0 or a documented silenceNote`);
+      assert.ok(e.deterministic === true || (typeof e.determinismNote === 'string' && e.determinismNote.length > 10),
+        `${r.id}: evidence needs deterministic: true or a documented determinismNote`);
+      assert.ok(!/swiftshader|software adapter/i.test(`${e.machine} ${e.note || ''}`), `${r.id}: a software adapter run is not evidence for ready`);
+    }
+    for (const r of reg.list().filter((x) => x.status === 'unproven')) {
+      assert.ok(!r.evidence || !isRealRun(r.evidence) || r.engine === 'webgpu', r.id);
+      assert.match(r.statusReason, /not yet run on a real gpu|no evidence record/i, `${r.id}: an unproven row must say so in its reason`);
+    }
+    for (const r of reg.list().filter((x) => x.status === 'unavailable')) {
+      assert.ok(r.blocked === true && /^https?:\/\//.test(r.blockerSource) && r.statusReason, r.id);
     }
   });
 
@@ -149,7 +179,7 @@ describe('LOADERS and loadability', () => {
     }
   });
 
-  test('the controls and runnable experimental rows are not blocked by their loader', () => {
+  test('the controls and runnable unproven rows are not blocked by their loader', () => {
     assert.deepStrictEqual(reg.loadability(reg.get('local-fast'), null), { ok: true });
     const rec = { files: [] };
     assert.deepStrictEqual(reg.loadability(reg.get('webgpu-phonon-2.5-en'), rec, { ok: true }), { ok: true });
@@ -157,11 +187,11 @@ describe('LOADERS and loadability', () => {
 
   test('codes: model-unavailable, loader-unavailable, not-installed, damaged', () => {
     assert.strictEqual(reg.loadability(null, null).code, 'model-unavailable');
-    const cohere = reg.loadability(reg.get('local-cohere-nano'), null);
-    assert.strictEqual(cohere.code, 'model-unavailable');
-    assert.strictEqual(cohere.reason, reg.get('local-cohere-nano').statusReason);
-    // A saved id whose row was demoted to experimental on a loader with no runtime: the loader is the blocker.
-    const demoted = { ...clone(reg.get('local-cohere-nano')), status: 'experimental' };
+    const phonon = reg.loadability(reg.get('local-phonon-2.5-en'), null);
+    assert.strictEqual(phonon.code, 'model-unavailable');
+    assert.strictEqual(phonon.reason, reg.get('local-phonon-2.5-en').statusReason);
+    // A saved id whose row was demoted to unproven on a loader with no runtime: the loader is the blocker.
+    const demoted = { ...clone(reg.get('local-cohere-nano')), loader: 'sherpa-cohere', status: 'unproven' };
     assert.strictEqual(reg.loadability(demoted, null).code, 'loader-unavailable');
     assert.strictEqual(reg.loadability(reg.get('webgpu-phonon-2.5-en'), null).code, 'not-installed');
     assert.strictEqual(reg.loadability(reg.get('webgpu-phonon-2.5-en'), { damaged: true }).code, 'damaged');
@@ -192,8 +222,8 @@ describe('validator rejects bad rows', () => {
   test('loader of the wrong engine', () => {
     assert.match(errorsOf(docWith((m) => { row(m, 'local-fast').loader = 'parakeet-js'; })), /belongs to engine webgpu/);
   });
-  test('a loader with no runtime cannot back an experimental row', () => {
-    assert.match(errorsOf(docWith((m) => { row(m, 'webgpu-whistle').status = 'experimental'; })), /no runtime/);
+  test('a loader with no runtime cannot back an unproven row', () => {
+    assert.match(errorsOf(docWith((m) => { const r = row(m, 'webgpu-whistle'); r.loader = 'earshot'; r.status = 'unproven'; })), /no runtime/);
   });
   test('shortReason is optional text of at most 30 characters', () => {
     assert.strictEqual(errorsOf(docWith((m) => { row(m, 'local-whistle').shortReason = 'needs the Cactus engine'; })), '');
@@ -208,8 +238,8 @@ describe('validator rejects bad rows', () => {
   test('invalid status', () => {
     assert.match(errorsOf(docWith((m) => { row(m, 'local-fast').status = 'beta'; })), /invalid status/);
   });
-  test('unavailable and experimental rows need a reason', () => {
-    assert.match(errorsOf(docWith((m) => { row(m, 'local-cohere-nano').statusReason = null; })), /need a statusReason/);
+  test('unavailable and unproven rows need a reason', () => {
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-phonon-2.5-en').statusReason = null; })), /need a statusReason/);
   });
   test('non-numeric, zero and fractional sizes', () => {
     for (const bad of ['12', 0, -5, 1.5, undefined]) {
@@ -240,7 +270,7 @@ describe('validator rejects bad rows', () => {
   });
   test('file without key, arg or sidecarOf; missing variants on an installable row', () => {
     assert.match(errorsOf(docWith((m) => { delete row(m, 'local-fast').variants.int8.files[0].arg; })), /needs key, arg or sidecarOf/);
-    assert.match(errorsOf(docWith((m) => { row(m, 'local-fluid-speech-pro').variants = {}; })), /has no variants/);
+    assert.match(errorsOf(docWith((m) => { row(m, 'local-whistle').variants = {}; })), /has no variants/);
   });
   test('a sidecar must sit in the same folder as its parent file (R1)', () => {
     const files = (m) => row(m, 'local-fluid-speech-pro').variants.int8.files;
@@ -271,12 +301,13 @@ describe('compact names and pinned sources (picker v2)', () => {
       'local-fluid-speech-pro': 'Fluid Pro', 'webgpu-fluid-speech-pro': 'Fluid Pro',
       'local-parakeet-redux': 'Redux', 'webgpu-parakeet-redux': 'Redux',
       'local-phonon-2.5-en': 'Phonon 2.5', 'webgpu-phonon-2.5-en': 'Phonon 2.5',
-      'local-whistle': 'Whistle', 'webgpu-whistle': 'Whistle',
+      'local-whistle': 'Whistle', 'webgpu-whistle': 'Whistle', 'webgpu-whistle-gpu': 'Whistle', 'local-parakeet-v2': 'Parakeet v2',
+      'webgpu-fluid-speech-mini': 'Fluid Mini', 'local-fluid-speech-mini': 'Fluid Mini',
     });
   });
 
   test('every installable row is pinned: a 40-hex revision, exact bytes and a sha256 for every file', () => {
-    for (const r of reg.list().filter((x) => ['ready', 'experimental'].includes(x.status) && !x.bundled && !x.mirror)) {
+    for (const r of reg.list().filter((x) => ['ready', 'unproven'].includes(x.status) && !x.bundled && !x.mirror)) {
       assert.match(r.upstream.revision, /^[0-9a-f]{40}$/, `${r.id} revision`);
       for (const [v, spec] of Object.entries(r.variants)) {
         for (const f of spec.files) {
@@ -288,10 +319,11 @@ describe('compact names and pinned sources (picker v2)', () => {
   });
 
   test('a row with no usable files stays unavailable, with its real reason and its source', () => {
-    for (const id of ['local-phonon-2.5-en', 'webgpu-parakeet-redux', 'local-cohere-nano', 'webgpu-cohere-nano']) {
+    for (const id of ['local-phonon-2.5-en', 'webgpu-fluid-speech-pro']) {
       const r = reg.get(id);
       assert.strictEqual(r.status, 'unavailable', id);
-      assert.deepStrictEqual(r.variants, {}, id);
+      // Demoted rows keep their pinned files (rows are never deleted); the others never had files.
+      if (!['webgpu-fluid-speech-pro'].includes(id)) assert.deepStrictEqual(r.variants, {}, id);
       assert.strictEqual(r.blocked, true, id);
       assert.match(r.blockerSource, /^https:\/\//, id);
     }

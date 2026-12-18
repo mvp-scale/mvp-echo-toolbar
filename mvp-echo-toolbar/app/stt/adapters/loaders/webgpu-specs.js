@@ -39,6 +39,48 @@ const parakeetJs = {
   },
 };
 
+const whistleJs = {
+  name: 'whistle-js',
+  runtime: true,
+  build(row, variant, files, urlFor) {
+    const urls = {};
+    for (const f of files) if (f && f.key) urls[f.key] = urlFor(f);
+    if (!urls.packUrl || !urls.encoderUrl || !urls.decoderUrl) {
+      return { ok: false, code: 'not-installed', error: 'model files missing for: pack, encoder or decoder' };
+    }
+    return { ok: true, spec: { modelId: row.id, loader: 'whistle-js', variant, urls, loaderOptions: row.loaderOptions || {} } };
+  },
+};
+
+const FLUID_MINI_KEYS = ['frontendUrl', 'encoderUrl', 'encoderDataUrl', 'decoderUrl', 'jointUrl', 'tokenizerUrl', 'configUrl', 'melFiltersUrl'];
+const fluidMini = {
+  name: 'fluid-mini',
+  runtime: true,
+  build(row, variant, files, urlFor) {
+    const urls = {};
+    for (const f of files) if (f && f.key) urls[f.key] = urlFor(f);
+    const missing = FLUID_MINI_KEYS.filter((k) => !urls[k]);
+    if (missing.length) return { ok: false, code: 'not-installed', error: `model files missing for: ${missing.join(', ')}` };
+    // ORT resolves an external-data file by the name its graph records, which is the registry file name (last segment).
+    const filenames = {};
+    for (const f of files) if (f && f.key) filenames[f.key] = String(f.name).split('/').pop();
+    return { ok: true, spec: { modelId: row.id, loader: 'fluid-mini', variant, urls, filenames, loaderOptions: row.loaderOptions || {} } };
+  },
+};
+
+const cohere = {
+  name: 'cohere',
+  runtime: true,
+  build(row, variant, files, urlFor) {
+    const urls = {};
+    for (const f of files) if (f && f.key) urls[f.key] = urlFor(f);
+    if (!urls.encoderUrl || !urls.decoderUrl || !urls.tokenizerUrl) {
+      return { ok: false, code: 'not-installed', error: 'model files missing for: encoder, decoder or tokenizer' };
+    }
+    return { ok: true, spec: { modelId: row.id, loader: 'cohere', variant, urls, loaderOptions: row.loaderOptions || {} } };
+  },
+};
+
 function stub(name, reason) {
   const base = makeUnavailableLoader(name, reason);
   return { ...base, build: (row) => refusal(row, reason) };
@@ -47,7 +89,9 @@ function stub(name, reason) {
 const SPEC_LOADERS = {
   'parakeet-js': parakeetJs,
   earshot: stub('earshot', 'Needs the Earshot WebGPU decoder, which this version does not include.'),
-  'whistle-js': stub('whistle-js', 'Needs the Whistle WebGPU runtime, which this version does not include.'),
+  'whistle-js': whistleJs,
+  'fluid-mini': fluidMini,
+  cohere,
 };
 
 /**

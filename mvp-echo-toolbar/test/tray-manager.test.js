@@ -185,3 +185,25 @@ describe('retry last recording menu item', () => {
     assert.doesNotThrow(() => new Fresh().setRetryAvailable(true));
   });
 });
+
+describe('3.2.7: live typing tooltip', () => {
+  test('says "MVP-Echo: live typing ON" while live typing runs on the recording state, and goes back afterwards; icon untouched', () => {
+    const { mgr, calls, tooltip } = fakeTray();
+    mgr.setState('recording', 'Live transcribe: press the live hotkey again to stop');
+    const icons = calls.image.length;
+    mgr.setLiveTyping(true);
+    assert.strictEqual(tooltip(), 'MVP-Echo: live typing ON');
+    assert.strictEqual(calls.image.length, icons, 'no icon change: the existing recording icon is already showing');
+    mgr.setLiveTyping(false);
+    assert.match(tooltip(), /press the live hotkey again to stop/);
+  });
+
+  test('it never claims ON over a non-recording state (error, processing)', () => {
+    const { mgr, tooltip } = fakeTray();
+    mgr.setLiveTyping(true);
+    mgr.setState('error', 'Mic lost');
+    assert.doesNotMatch(tooltip(), /live typing ON/);
+    mgr.setState('processing');
+    assert.doesNotMatch(tooltip(), /live typing ON/);
+  });
+});

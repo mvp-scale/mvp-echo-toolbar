@@ -65,6 +65,10 @@ const SWITCHES = Object.freeze({
     flag: '--no-quit-abort-downloads', env: 'MVP_NO_QUIT_ABORT_DOWNLOADS',
     off: 'Quit does not abort downloads or remove their .part files.',
   },
+  forceHighPerformanceGpu: {
+    flag: '--no-force-high-performance-gpu', env: 'MVP_NO_FORCE_HIGH_PERFORMANCE_GPU',
+    off: "Chromium's own GPU choice stands; on a hybrid laptop the integrated GPU may be picked (documented switch, untested for WebGPU in Electron 43).",
+  },
   pressWarning: {
     flag: '--no-press-warning', env: 'MVP_NO_PRESS_WARNING',
     off: 'No warning when the capture window does not confirm a hotkey press (MP-05).',

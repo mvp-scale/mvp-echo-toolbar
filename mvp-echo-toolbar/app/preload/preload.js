@@ -13,6 +13,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /** Automatic behaviour switched off, as resolved by main (app/main/switches.js). */
   switchesOff: (process.argv.find((a) => a.startsWith('--mvp-switches-off=')) || '')
     .split('=').slice(1).join('').split(',').filter(Boolean),
+  /** Test flag only: lets the GPU gate accept a software adapter (SwiftShader). Set by main from --allow-software-gpu. */
+  allowSoftwareGpu: process.argv.includes('--mvp-allow-software-gpu'),
+  /** GPU gate (wave 4): sentinel + per-machine record live in main (app/main/gpu-record.js). */
+  gpuGate: {
+    begin: (info) => ipcRenderer.invoke('gpu-gate:begin', info),
+    finish: (r) => ipcRenderer.invoke('gpu-gate:finish', r),
+    decide: (a) => ipcRenderer.invoke('gpu-gate:decide', a),
+  },
   // Audio processing
   startRecording: (source) => ipcRenderer.invoke('start-recording', source),
   stopRecording: (source) => ipcRenderer.invoke('stop-recording', source),
@@ -46,6 +54,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     });
     return () => ipcRenderer.removeAllListeners('live-shortcut-toggle');
   },
+  // Main -> capture window: end the live session now (the live hotkey always means stop). No receipt: it is idempotent.
+  onLiveShortcutStop: (callback) => {
+    ipcRenderer.removeAllListeners('live-shortcut-stop');
+    ipcRenderer.on('live-shortcut-stop', (event) => callback(event));
+    return () => ipcRenderer.removeAllListeners('live-shortcut-stop');
+  },
   // Capture -> main: one chunk of 16 kHz float PCM (CPU sidecar or remote models).
   liveTranscribeChunk: (buf, opts) => ipcRenderer.invoke('live:transcribe-chunk', buf, opts),
   // Capture -> main: can this model do live chunks over IPC?
@@ -60,6 +74,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   // Popup: is the live key registered?
   getLiveHotkeyStatus: () => ipcRenderer.invoke('hotkey:get-live-status'),
+  // Settings: live hotkey, marker style, typing on/off.
+  getLiveSettings: () => ipcRenderer.invoke('live:get-settings'),
+  setLiveSettings: (updates) => ipcRenderer.invoke('live:set-settings', updates),
 
   // Countdown: hidden window sends updates to main, which forwards to popup
   sendCountdownUpdate: (data) => ipcRenderer.invoke('countdown:update', data),
@@ -188,6 +205,7 @@ contextBridge.exposeInMainWorld('electron', {
         'webgpu:model-failed', 'webgpu:model-loaded', 'webgpu:backend',
         'diag:enabled', 'diag:record', 'diag:save-audio',
         'app-config:get', 'app-config:set', 'hotkey:get-status', 'hotkey:get-live-status',
+        'live:get-settings', 'live:set-settings',
       ];
       if (validChannels.includes(channel)) {
         return ipcRenderer.invoke(channel, ...args);

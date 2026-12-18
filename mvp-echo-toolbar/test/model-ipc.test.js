@@ -52,9 +52,9 @@ const gpuFiles = () => [
 const FIXTURE = {
   models: [
     row({ id: 'local-bundled-fx', engine: 'local', label: 'Bundled', storeKey: '', bundled: true, variants: { int8: { files: [{ name: 'm.onnx', arg: '--m', bytes: 1, sha256: null }] } } }),
-    row({ id: 'local-dl-fx', engine: 'local', label: 'CPU download', storeKey: 'cpufx', status: 'experimental', statusReason: 'Not tested.', variants: { int8: { files: [{ name: 'enc.onnx', arg: '--encoder', bytes: 30, sha256: null }] } } }),
+    row({ id: 'local-dl-fx', engine: 'local', label: 'CPU download', storeKey: 'cpufx', status: 'unproven', statusReason: 'Not tested.', variants: { int8: { files: [{ name: 'enc.onnx', arg: '--encoder', bytes: 30, sha256: null }] } } }),
     row({ id: 'webgpu-fx', engine: 'webgpu', label: 'GPU one', storeKey: 'fx', defaultVariant: 'fp16', variants: { fp16: { files: gpuFiles() }, fp32: { files: gpuFiles().map((f) => ({ ...f, name: `big-${f.name}` })) } } }),
-    row({ id: 'webgpu-other-fx', engine: 'webgpu', label: 'GPU two', storeKey: 'fx2', status: 'experimental', statusReason: 'Experimental.', defaultVariant: 'fp16', variants: { fp16: { files: gpuFiles() } } }),
+    row({ id: 'webgpu-other-fx', engine: 'webgpu', label: 'GPU two', storeKey: 'fx2', status: 'unproven', statusReason: 'Unproven.', defaultVariant: 'fp16', variants: { fp16: { files: gpuFiles() } } }),
     row({ id: 'webgpu-legacy-fx', engine: 'webgpu', label: 'Legacy', storeKey: '', legacyNames: true, defaultVariant: 'fp16', variants: { fp16: { files: gpuFiles().map((f) => ({ ...f, name: `old-${f.name}` })) } } }),
     row({ id: 'webgpu-gone-fx', engine: 'webgpu', label: 'Gone', storeKey: 'gone', status: 'unavailable', statusReason: 'Needs a runtime we do not ship.', variants: {} }),
   ],
@@ -121,7 +121,7 @@ describe('model:catalog', () => {
     assert.deepStrictEqual(e.variants.map((v) => v.variant), ['fp16', 'fp32']);
   });
 
-  test('chips: bundled is installed, others not-installed, experimental flagged, unavailable has no action', async () => {
+  test('chips: bundled is installed, others not-installed, unproven flagged, unavailable has no action', async () => {
     const { data } = await harness({ selected: { engine: 'webgpu', modelId: 'webgpu-fx' } }).call('model:catalog');
     assert.strictEqual(entry(data, 'local-bundled-fx').state, 'installed');
     assert.deepStrictEqual(entry(data, 'local-bundled-fx').actions, ['use']);
@@ -130,8 +130,8 @@ describe('model:catalog', () => {
     assert.strictEqual(entry(data, 'webgpu-fx').state, 'not-installed');
     assert.deepStrictEqual(entry(data, 'webgpu-fx').actions, ['install']);
     const exp = entry(data, 'webgpu-other-fx');
-    assert.strictEqual(exp.experimental, true);
-    assert.ok(!('confirm' in exp), 'no Experimental confirm any more');
+    assert.strictEqual(exp.unproven, true);
+    assert.ok(!('confirm' in exp), 'no Unproven confirm any more');
     assert.ok(!('confirm' in entry(data, 'webgpu-fx')));
     const gone = entry(data, 'webgpu-gone-fx');
     assert.strictEqual(gone.state, 'unavailable');
@@ -572,14 +572,14 @@ const STATE_FILE = path.join(userData, 'engine-state.json');
 const writeState = (s) => fs.writeFileSync(STATE_FILE, JSON.stringify(s));
 
 /** A relaunch: a NEW engine manager restoring from disk, a NEW model-ipc over the same root. */
-async function relaunch({ root, remote = [] }) {
+async function relaunch({ root, remote = [], registry = shipped }) {
   const engine = new EngineManager();
   engine.webgpuAdapter.probeGpuCapability = async () => 'available';
   const fetches = [];
   const downloads = [];
   await engine.initializeAndSignalReady();
   const m = createModelIpc({
-    root, engine, registry: shipped,
+    root, engine, registry,
     fetchImpl: () => { fetches.push(1); throw new Error('relaunch must not touch the network'); },
     startServer: async () => ({ port: 1 }),
     urlFor: (n) => `http://127.0.0.1:1/${n}`,
@@ -662,7 +662,7 @@ describe('persistence: a relaunch with the files on disk and a saved choice make
 
   test('the saved choice survives a restart for the webgpu group, including a non-default GPU model', async () => {
     const root = tmp();
-    const others = shipped.forEngine('webgpu').filter((x) => x.status === 'experimental');
+    const others = shipped.forEngine('webgpu').filter((x) => x.status === 'unproven');
     assert.ok(others.length > 0);
     for (const id of [legacyRow(shipped).id, others[0].id]) {
       writeState({ rev: 2, engine: 'webgpu', modelId: id, gpu: 'usable' });
@@ -678,7 +678,7 @@ describe('persistence: a relaunch with the files on disk and a saved choice make
   });
 
   test('a non-default GPU model with every file on disk: ensure() (what the renderer calls on every launch) makes zero fetches', async () => {
-    for (const row of shipped.forEngine('webgpu').filter((x) => x.status === 'experimental')) {
+    for (const row of shipped.forEngine('webgpu').filter((x) => x.status === 'unproven')) {
       const root = tmp();
       const variant = Object.keys(row.variants)[0];
       // Every file, exactly sized when the registry knows the size, sparse otherwise.
@@ -699,8 +699,14 @@ describe('persistence: a relaunch with the files on disk and a saved choice make
   });
 
   test('S1: an fp32-only GPU row asked for fp16 answers with its own variant, spec and loader options', async () => {
-    const row = shipped.forEngine('webgpu').find((x) => !x.legacyNames && Object.keys(x.variants || {}).join() === 'fp32' && x.loaderOptions && x.loaderOptions.encoderQuant);
-    assert.ok(row, 'the shipped Fluid GPU row publishes fp32 only');
+    // The Fluid Pro GPU row (fp32 only) is unavailable in 3.2.3, so this test makes it selectable in its own copy of the registry.
+    const doc = JSON.parse(JSON.stringify(require('../app/stt/model-registry.json')));
+    const src = doc.models.find((x) => x.id === 'webgpu-fluid-speech-pro');
+    Object.assign(src, { status: 'unproven', statusReason: 'Fixture: selectable for this test.' });
+    for (const k of ['shortReason', 'blocked', 'blockerSource']) delete src[k];
+    const fixtureReg = createRegistry(doc);
+    const row = fixtureReg.forEngine('webgpu').find((x) => !x.legacyNames && Object.keys(x.variants || {}).join() === 'fp32' && x.loaderOptions && x.loaderOptions.encoderQuant);
+    assert.ok(row, 'the Fluid GPU row publishes fp32 only');
     const root = tmp();
     for (const f of manifestFromRow(row).fp32) {
       const p = storePath(root, f.name);
@@ -709,7 +715,7 @@ describe('persistence: a relaunch with the files on disk and a saved choice make
       fs.truncateSync(p, f.bytes ?? 4096);
     }
     writeState({ rev: 2, engine: 'webgpu', modelId: row.id, gpu: 'usable' });
-    const r = await relaunch({ root });
+    const r = await relaunch({ root, registry: fixtureReg });
     r.m.launchCheck();
     const ensured = await r.m.ensure('fp16', row.id);
     assert.strictEqual(ensured.success, true, ensured.error);
@@ -739,7 +745,7 @@ describe('persistence: a relaunch with the files on disk and a saved choice make
   });
 });
 
-// ── Picker v2: compact names, details, no experimental gate, re-download, log lines ──
+// ── Picker v2: compact names, details, no unproven gate, re-download, log lines ──
 
 describe('picker v2: short names and details', () => {
   test('every catalog entry carries `short` and a `details` object with the agreed keys', async () => {
@@ -789,8 +795,8 @@ describe('picker v2: short names and details', () => {
   });
 });
 
-describe('picker v2: experimental rows behave like ready rows', () => {
-  test('install of an experimental row needs no confirm and succeeds like a ready one', async () => {
+describe('picker v2: unproven rows behave like ready rows', () => {
+  test('install of an unproven row needs no confirm and succeeds like a ready one', async () => {
     const h = harness();
     const r = await h.call('model:install', 'webgpu-other-fx', 'fp16', { wait: true });
     assert.strictEqual(r.success, true, r.error);
@@ -800,7 +806,7 @@ describe('picker v2: experimental rows behave like ready rows', () => {
     assert.ok(!('confirm' in e));
   });
 
-  test('ensure of an installed experimental row serves it without a request, like a ready row', async () => {
+  test('ensure of an installed unproven row serves it without a request, like a ready row', async () => {
     const h = harness({ selected: { engine: 'webgpu', modelId: 'webgpu-other-fx' } });
     await h.call('model:install', 'webgpu-other-fx', 'fp16', { wait: true });
     h.downloads.length = 0;
@@ -819,9 +825,9 @@ describe('picker v2: experimental rows behave like ready rows', () => {
     assert.match(via.error, /Needs a runtime we do not ship/);
   });
 
-  test('a row with no source is refused with NOT_MIRRORED, experimental or not', async () => {
+  test('a row with no source is refused with NOT_MIRRORED, unproven or not', async () => {
     const reg = createRegistry({ models: [row({
-      id: 'webgpu-nosrc-fx', engine: 'webgpu', label: 'No source', storeKey: 'ns', status: 'experimental', statusReason: 'x', mirror: null,
+      id: 'webgpu-nosrc-fx', engine: 'webgpu', label: 'No source', storeKey: 'ns', status: 'unproven', statusReason: 'x', mirror: null,
       upstream: { repo: 'a/b', revision: null }, defaultVariant: 'fp16', variants: { fp16: { files: gpuFiles() } },
     })] });
     const h = harness({ registry: reg });

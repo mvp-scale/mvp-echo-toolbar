@@ -37,7 +37,7 @@ export interface WireCatalogEntry {
   /** 'cpu' | 'webgpu' | 'server' (older spellings 'local' / 'gpu' / 'remote' are mapped). */
   group?: string;
   engine?: string;
-  /** Registry status: ready | experimental | unavailable | retired. */
+  /** Registry status: ready | unproven | unavailable | retired. */
   status?: string;
   statusReason?: string | null;
   /** Hand-written short reason (<=30 chars) for an unavailable row. */

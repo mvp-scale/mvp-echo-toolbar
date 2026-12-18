@@ -34,8 +34,8 @@ const SECRET = 'zebra quartz'; // a fixture phrase: it must never reach the log
 const f32 = (n, v = 0.25) => new Float32Array(n).fill(v);
 const buf = (n, v) => f32(n, v).buffer;
 const localId = shipped.list().find((r) => r.engine === 'local' && r.bundled).id;
-// A CPU row whose loader has no runtime in this build (the cactus loader is real now).
-const localStubId = shipped.list().find((r) => r.engine === 'local' && !shipped.LOADERS[r.loader].runtime).id;
+// A CPU row that cannot run in this build: unavailable, or on a loader with no runtime.
+const localStubId = shipped.list().find((r) => r.engine === 'local' && (r.status === 'unavailable' || !shipped.LOADERS[r.loader].runtime)).id;
 const gpuId = shipped.list().find((r) => r.engine === 'webgpu').id;
 assert.strictEqual(path.resolve(os.tmpdir()), path.resolve(ownTmp), 'the private temp dir is the one the engine uses');
 const liveTmp = () => fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('mvp-echo-audio-live-'));

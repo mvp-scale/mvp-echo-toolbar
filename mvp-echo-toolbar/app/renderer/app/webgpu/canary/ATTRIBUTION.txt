@@ -1,0 +1,1 @@
+ref.wav / ref.txt: one utterance from the LibriSpeech corpus (CC-BY-4.0, Panayotov et al. 2015, openslr.org/12), as shipped in the sherpa-onnx NeMo CTC test wavs. 16 kHz mono 16-bit. Used only by scripts/wine-check.mjs.

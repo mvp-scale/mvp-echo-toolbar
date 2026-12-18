@@ -40,8 +40,12 @@ export interface LoadedModel {
     metrics?: Record<string, number>;
     processingTimeMs?: number;
   }>;
+  /** The execution providers the sessions really use, read after the load (not the ones asked for). */
+  eps?: { encoder: 'webgpu' | 'wasm'; decoder: 'wasm' };
   /** Drop per-utterance scratch state. Best effort. */
   reset?(): void;
+  /** Free the sessions and the GPU device this model holds (one GPU engine at a time). Loaders that create a device implement it. */
+  release?(): Promise<void>;
 }
 
 /** What the worker lends a loader. */

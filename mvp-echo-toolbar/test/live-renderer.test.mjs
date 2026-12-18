@@ -471,8 +471,8 @@ describe('live signals and banner', () => {
 
   test('the live banner shows only for a key that failed, not for one that is off on purpose', () => {
     assert.strictEqual(liveHotkeyBanner(null), null);
-    assert.strictEqual(liveHotkeyBanner({ label: 'Ctrl+Alt+Shift+Z', registered: true, reason: null }), null);
-    assert.strictEqual(liveHotkeyBanner({ label: 'Ctrl+Alt+Shift+Z', registered: false, reason: 'Off: same as the dictation hotkey' }), null);
-    assert.match(liveHotkeyBanner({ label: 'Ctrl+Alt+Shift+Z', registered: false, reason: null }), /Live hotkey Ctrl\+Alt\+Shift\+Z is not working/);
+    assert.strictEqual(liveHotkeyBanner({ label: 'Ctrl+Alt+X', registered: true, reason: null }), null);
+    assert.strictEqual(liveHotkeyBanner({ label: 'Ctrl+Alt+X', registered: false, reason: 'Off: same as the dictation hotkey' }), null);
+    assert.match(liveHotkeyBanner({ label: 'Ctrl+Alt+X', registered: false, reason: null }), /Live hotkey Ctrl\+Alt\+X is not working/);
   });
 });

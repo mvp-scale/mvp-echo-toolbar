@@ -18,7 +18,7 @@
 import type { WireCatalogEntry, WireJob, WireSelection } from './model-api';
 
 export type Group = 'cpu' | 'webgpu' | 'server';
-export type ModelStatus = 'ready' | 'experimental' | 'unavailable' | 'retired';
+export type ModelStatus = 'ready' | 'unproven' | 'unavailable' | 'retired';
 export type StateKind =
   | 'installed' | 'not-installed' | 'queued' | 'downloading' | 'damaged' | 'missing' | 'partial' | 'failed';
 
@@ -99,7 +99,7 @@ function groupOf(raw: WireCatalogEntry): Group {
 
 function statusOf(raw: WireCatalogEntry): ModelStatus {
   const s = String(raw.status ?? 'ready').toLowerCase();
-  return s === 'experimental' || s === 'unavailable' || s === 'retired' ? s : 'ready';
+  return s === 'unproven' || s === 'unavailable' || s === 'retired' ? s : 'ready';
 }
 
 const STATE_ALIASES: Record<string, StateKind> = {
@@ -327,10 +327,10 @@ export function licenceLine(l: Licence | null): string | null {
 export const NOT_MIRRORED_REASON = 'not published yet';
 const REASON_MAX = 30;
 
-/** One short red phrase from a long reason: first sentence, clipped. (Legacy "Experimental:" lead-ins are dropped.) */
+/** One short red phrase from a long reason: first sentence, clipped. (Legacy "Unproven:" lead-ins are dropped.) */
 export function shortReason(reason: string | null | undefined, fallback = 'unavailable'): string {
   const first = String(reason ?? '').trim().split(/(?<=[.!?])\s/)[0]
-    .replace(/^Experimental:\s*/i, '').replace(/[.!?]+$/, '').trim();
+    .replace(/^Unproven:\s*/i, '').replace(/[.!?]+$/, '').trim();
   if (!first) return fallback;
   // Lower-case the first word, but leave an acronym (GPU, WASM) alone.
   const text = /^[A-Z][A-Z]/.test(first) ? first : first.charAt(0).toLowerCase() + first.slice(1);

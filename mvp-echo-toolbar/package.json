@@ -1,6 +1,6 @@
 {
   "name": "mvp-echo-toolbar",
-  "version": "3.2.2",
+  "version": "3.2.7",
   "description": "MVP-Echo Toolbar - System Tray Voice-to-Text Transcription",
   "main": "app/main/main-simple.js",
   "scripts": {
@@ -19,7 +19,10 @@
     "wine-check": "node scripts/wine-check.mjs",
     "typecheck": "tsc --noEmit",
     "gate": "npm run typecheck && npm test && npm run build",
-    "test": "node --import ./testkit/register-ts.mjs --test \"test/*.test.js\" \"test/*.test.mjs\""
+    "test": "node --import ./testkit/register-ts.mjs --test \"test/*.test.js\" \"test/*.test.mjs\"",
+    "verify-rows": "node scripts/verify-rows.mjs",
+    "gpu-lab": "node scripts/gpu-lab.mjs",
+    "gpu-lab-check": "node scripts/gpu-lab-check.mjs"
   },
   "keywords": [
     "voice-to-text",
@@ -36,9 +39,12 @@
   },
   "dependencies": {
     "form-data": "^4.0.0",
+    "koffi": "3.5.1",
     "node-fetch": "^2.7.0",
+    "onnxruntime-web": "1.30.0",
     "react": "^18.2.0",
-    "react-dom": "^18.2.0"
+    "react-dom": "^18.2.0",
+    "sherpa-onnx-node": "2.0.4"
   },
   "devDependencies": {
     "@types/react": "^18.2.0",
@@ -55,7 +61,8 @@
     "vite": "^5.0.12"
   },
   "overrides": {
-    "@noble/hashes": "1.8.0"
+    "@noble/hashes": "1.8.0",
+    "onnxruntime-web": "1.30.0"
   },
   "engines": {
     "node": ">=18.0.0"
@@ -103,6 +110,11 @@
       ],
       "verifyUpdateCodeSignature": false,
       "forceCodeSigning": false
-    }
+    },
+    "asarUnpack": [
+      "node_modules/**",
+      "app/stt/persistent-host/**",
+      "app/stt/adapters/loaders/*.mjs"
+    ]
   }
 }

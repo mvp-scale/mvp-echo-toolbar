@@ -15,6 +15,7 @@ import {
 } from '../model-catalog-view';
 import ModelRow from './ModelRow';
 import ShortcutsRow from './ShortcutsRow';
+import LiveTypingSettings from './LiveTypingSettings';
 
 /** What a row says about the last click or menu action on it (cleared by the next one). */
 interface CardUi {
@@ -520,6 +521,7 @@ export default function SettingsPanel(_props: { engineState?: EngineStateRecord 
         )}
 
         <ShortcutsRow />
+        <LiveTypingSettings />
 
         {/* Microphone readiness */}
         <div>

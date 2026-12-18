@@ -25,11 +25,11 @@ const { EngineManager } = require('../app/stt/engine-manager');
 
 const f = (name, arg, bytes) => ({ name, ...(arg ? { arg } : {}), bytes, sha256: null });
 const ROWS = [
-  { id: 'local-fx-a', engine: 'local', loader: 'sherpa-nemo-ctc', status: 'experimental', storeKey: 'fxa', label: 'A',
+  { id: 'local-fx-a', engine: 'local', loader: 'sherpa-nemo-ctc', status: 'unproven', storeKey: 'fxa', label: 'A',
     defaultVariant: 'int8', variants: { int8: { files: [f('m.onnx', '--nemo-ctc-model', 3), f('t.txt', '--tokens', 2)] } } },
-  { id: 'local-fx-b', engine: 'local', loader: 'sherpa-nemo-ctc', status: 'experimental', storeKey: 'fxb', label: 'B',
+  { id: 'local-fx-b', engine: 'local', loader: 'sherpa-nemo-ctc', status: 'unproven', storeKey: 'fxb', label: 'B',
     defaultVariant: 'int8', variants: { int8: { files: [f('m.onnx', '--nemo-ctc-model', 3), f('t.txt', '--tokens', 2)] } } },
-  { id: 'local-fx-td', engine: 'local', loader: 'sherpa-transducer', status: 'experimental', storeKey: 'fxt', label: 'T',
+  { id: 'local-fx-td', engine: 'local', loader: 'sherpa-transducer', status: 'unproven', storeKey: 'fxt', label: 'T',
     defaultVariant: 'int8', loaderOptions: { numThreads: 2 },
     variants: { int8: { files: [
       f('enc.onnx', '--encoder', 4), { name: 'enc.onnx.data', sidecarOf: 'enc.onnx', bytes: null },
@@ -37,8 +37,8 @@ const ROWS = [
     ] } } },
   { id: 'local-fx-cohere', engine: 'local', loader: 'sherpa-cohere', status: 'unavailable', statusReason: 'Needs a newer sherpa.',
     storeKey: 'fxc', label: 'C', defaultVariant: 'int8', variants: { int8: { files: [] } } },
-  // Demoted-later case: status still says experimental but the loader is a stub (the cactus loader is real now).
-  { id: 'local-fx-cactus', engine: 'local', loader: 'sherpa-cohere', status: 'experimental', statusReason: null,
+  // Demoted-later case: status still says unproven but the loader is a stub (the cactus loader is real now).
+  { id: 'local-fx-cactus', engine: 'local', loader: 'sherpa-cohere', status: 'unproven', statusReason: null,
     storeKey: 'fxk', label: 'K', defaultVariant: 'int8', variants: { int8: { files: [] } } },
 ];
 const registry = createRegistry({ models: ROWS });
@@ -251,12 +251,12 @@ describe('LocalSidecarAdapter through the loaders', posix, () => {
     assert.strictEqual((await a.transcribe('/rec.wav')).model, 'local-fx-b');
   });
 
-  test('CTC command line through the adapter is exactly flags + 4 threads + audio', async () => {
+  test('CTC command line through the adapter is exactly flags + default threads + audio', async () => {
     const a = adapterWith(fakeSherpa(), { active: 'local-fx-a' });
     const { text } = await a.transcribe('/rec.wav');
     const dir = path.join(root, 'cpu', 'fxa');
     assert.strictEqual(text,
-      `--nemo-ctc-model=${path.join(dir, 'm.onnx')} --tokens=${path.join(dir, 't.txt')} --num-threads=4 /rec.wav`);
+      `--nemo-ctc-model=${path.join(dir, 'm.onnx')} --tokens=${path.join(dir, 't.txt')} --num-threads=${require('../app/stt/adapters/loaders/sherpa-process').defaultSherpaThreads(os.availableParallelism())} /rec.wav`);
   });
 
   test('the transducer loader runs with the row thread count and model type', async () => {

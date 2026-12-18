@@ -26,7 +26,7 @@ const STARTS = ['local-fast', 'webgpu-parakeet-0.6b', REMOTE_ID];
 const ROWS = REGISTRY.list();
 const TARGETS = [...ROWS.map((r) => r.id), REMOTE_ID];
 const isUnavailable = (id) => { const r = REGISTRY.get(id); return Boolean(r) && ['unavailable', 'retired'].includes(r.status); };
-const isDownloadable = (id) => { const r = REGISTRY.get(id); return Boolean(r) && !r.bundled && ['ready', 'experimental'].includes(r.status); };
+const isDownloadable = (id) => { const r = REGISTRY.get(id); return Boolean(r) && !r.bundled && ['ready', 'unproven'].includes(r.status); };
 const isGpu = (id) => engineOf(id) === 'webgpu';
 
 /** [from, to, fault] cells. */

@@ -8,11 +8,15 @@ export type { LoadResult, LoadSpec, LoadedModel, LoaderEnv, WebGpuLoader } from 
 import { parakeetJs } from './parakeet-js';
 import { earshot } from './earshot';
 import { whistleJs } from './whistle-js';
+import { fluidMini } from './fluid-mini';
+import { cohere } from './cohere';
 
 export const WEBGPU_LOADERS: Readonly<Record<string, WebGpuLoader>> = {
   'parakeet-js': parakeetJs,
   earshot,
   'whistle-js': whistleJs,
+  'fluid-mini': fluidMini,
+  cohere,
 };
 
 export function getLoader(name: unknown): WebGpuLoader | null {

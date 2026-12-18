@@ -74,7 +74,7 @@ describe('stubs and unknown loaders fail in a structured way', () => {
   const touched = [];
   const env = new Proxy({}, { get: (_t, k) => { touched.push(k); return () => { throw new Error('stub used env'); }; } });
 
-  for (const name of ['earshot', 'whistle-js']) {
+  for (const name of ['earshot']) {
     test(`${name} resolves {ok:false, code:'loader-unavailable'} and touches nothing`, async () => {
       const r = await loadWithSpec(spec({ loader: name }), env);
       assert.strictEqual(r.ok, false);
@@ -116,7 +116,7 @@ describe('stubs and unknown loaders fail in a structured way', () => {
     await quiet(async () => {
       fakeMachine();
       const orch = new InferenceOrchestrator(() => spawn());
-      const err = await orch.initialize('webgpu-hybrid', undefined, 'fp16', spec({ loader: 'whistle-js' })).catch((e) => e);
+      const err = await orch.initialize('webgpu-hybrid', undefined, 'fp16', spec({ loader: 'earshot' })).catch((e) => e);
       assert.strictEqual(err.phase, 'loader');
       assert.strictEqual(err.code, 'loader-unavailable');
       assert.strictEqual(describeFailure(err).kind, 'unknown');
@@ -155,7 +155,7 @@ describe('the parakeet-js loader', () => {
   test('a spec main built from a registry row loads end to end', async () => {
     await quiet(async () => {
       const m = fakeMachine();
-      const row = registry.list().find((r) => r.engine === 'webgpu' && r.loader === 'parakeet-js' && r.status === 'ready');
+      const row = registry.get('webgpu-parakeet-0.6b');
       const variant = Object.keys(row.variants)[0];
       const built = buildLoadSpec(row, variant, registry.filesFor(row.id, variant), (f) => `http://127.0.0.1:1/T/${f.name}`);
       assert.strictEqual(built.ok, true, JSON.stringify(built));
@@ -240,23 +240,41 @@ describe('ORT wasm path', () => {
       const m = fakeMachine();
       const ort = (await import('onnxruntime-web')).default;
       ort.env.wasm.wasmPaths = undefined;
+      const saved = globalThis.self.location;
       globalThis.self.location = { href: 'file:///C:/app/dist/renderer/assets/inference-worker-abc123.js' };
       let atCreate;
       m.createModel = async () => { atCreate = ort.env.wasm.wasmPaths; return { transcribe: async () => ({ utterance_text: '' }) }; };
-      await drive([init(spec())], 'ready');
-      assert.strictEqual(atCreate, 'file:///C:/app/dist/renderer/assets/ort/');
-      delete globalThis.self.location;
+      try {
+        await drive([init(spec())], 'ready');
+        assert.strictEqual(atCreate, 'file:///C:/app/dist/renderer/assets/ort/');
+      } finally { globalThis.self.location = saved; }
     });
   });
 
-  test('a failure to import ORT does not stop the load', async () => {
+  test('no worker location (cannot find the bundled runtime): the load FAILS loudly, no CDN fallback, no session created', async () => {
     await quiet(async () => {
       const m = fakeMachine();
+      const saved = globalThis.self.location;
       globalThis.self.location = undefined;
+      let created = 0;
+      m.createModel = async () => { created++; return { transcribe: async () => ({ utterance_text: '' }) }; };
+      try {
+        const { found } = await drive([init(spec())], 'error');
+        assert.strictEqual(found.type, 'error');
+        assert.match(found.message, /no CDN fallback/);
+        assert.strictEqual(created, 0);
+      } finally { globalThis.self.location = saved; }
+    });
+  });
+
+  test('a WebGPU row whose encoder ended on WASM (no GPU device) fails the load, through the real worker', async () => {
+    await quiet(async () => {
+      const m = fakeMachine();
+      m.webgpuDevice = false;
       m.createModel = async () => ({ transcribe: async () => ({ utterance_text: '' }) });
-      const { found } = await drive([init(spec())], 'ready');
-      assert.strictEqual(found.type, 'ready');
-      delete globalThis.self.location;
+      const { found } = await drive([init(spec())], 'error');
+      assert.match(found.message, /refusing to serve a GPU row from the CPU/);
+      assert.strictEqual(found.phase, 'session-create');
     });
   });
 });

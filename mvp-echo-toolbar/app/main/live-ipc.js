@@ -30,6 +30,9 @@
  *   getLiveHotkeyStatus()        popup -> main. Channel `hotkey:get-live-status`
  *       -> {label: string, registered: boolean, reason: string|null}
  *       (`hotkey:get-status` is unchanged.) Also on the `electron.ipcRenderer` allowlist.
+ *   onLiveShortcutStop(cb)       main -> capture window. Channel `live-shortcut-stop`, no payload, no receipt. End the live
+ *                                session now, from any phase, and release the mic. Idempotent. Sent by the live hotkey
+ *                                whenever a live session exists (one press always stops) and when typing cannot continue.
  * Clipboard on stop reuses `copy-to-clipboard` and `webgpu:store-transcription`: no new channel.
  * ───────────────────────────────────────────────────────────────────────────────
  *
@@ -58,6 +61,7 @@ const CHANNELS = Object.freeze({
   SUPPORT: 'live:support',
   PARTIAL: 'live:partial',
   TOGGLE: 'live-shortcut-toggle',
+  STOP: 'live-shortcut-stop',
   HOTKEY_STATUS: 'hotkey:get-live-status',
 });
 
@@ -119,6 +123,7 @@ function validateUpdate(data) {
  * @param {Function} deps.sendToPopup      (channel, payload)
  * @param {Function} [deps.setLiveActive]  (boolean) suspends / resumes the popup's hide-on-blur
  * @param {Function} [deps.isQuitting]
+ * @param {Function} [deps.onLiveUpdate]   (validatedUpdate) called after validation; errors swallowed, text never logged
  * @param {Function} [deps.log]
  */
 function createLiveIpc(deps) {
@@ -130,6 +135,7 @@ function createLiveIpc(deps) {
     sendToPopup,
     setLiveActive = () => {},
     isQuitting = () => false,
+    onLiveUpdate = null,
     log = () => {},
   } = deps;
   if (!engine) throw new Error('createLiveIpc: engine is required');
@@ -208,6 +214,9 @@ function createLiveIpc(deps) {
     if (isQuitting()) return { success: false, error: 'app is quitting' };
     const v = validateUpdate(data);
     if (!v) return { success: false, error: 'invalid live update' };
+    if (onLiveUpdate) {
+      try { Promise.resolve(onLiveUpdate(v)).catch(() => {}); } catch (_e) { /* typing is best-effort */ }
+    }
 
     if (v.active) {
       const first = !sessionOpen;

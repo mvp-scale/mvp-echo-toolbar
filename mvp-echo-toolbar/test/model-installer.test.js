@@ -41,7 +41,7 @@ const gpuRow = (over = {}) => ({
 });
 
 const cpuRow = () => ({
-  id: 'local-fx', engine: 'local', loader: 'fx', status: 'experimental', storeKey: 'fxcpu', version: '1',
+  id: 'local-fx', engine: 'local', loader: 'fx', status: 'unproven', storeKey: 'fxcpu', version: '1',
   mirror: { base: 'http://mirror.test/fxcpu' },
   variants: { int8: { files: [
     { name: 'enc.onnx', arg: '--encoder', bytes: BODIES['enc.onnx'].length, sha256: null },

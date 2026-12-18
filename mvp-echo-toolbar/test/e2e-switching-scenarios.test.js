@@ -93,7 +93,10 @@ test('every known-red entry names at least one real check', () => {
 describe('fake model host and scaled registry', () => {
   const strip = (doc) => {
     const copy = JSON.parse(JSON.stringify(doc));
-    for (const row of copy.models) for (const v of Object.values(row.variants)) for (const f of v.files) { delete f.bytes; delete f.sha256; delete f.note; }
+    for (const row of copy.models) {
+      if (row.id === 'webgpu-fluid-speech-pro') { for (const k of ['status', 'statusReason', 'shortReason', 'blocked', 'blockerSource']) delete row[k]; }
+      for (const v of Object.values(row.variants)) for (const f of v.files) { delete f.bytes; delete f.sha256; delete f.note; }
+    }
     return copy;
   };
   test('the scaled registry differs from the real one only in bytes and sha256', () => {

@@ -40,6 +40,8 @@ export interface LiveHotkeyStatus {
 
 export interface LiveApi {
   onLiveShortcutToggle(cb: (pressId?: number) => void): (() => void) | void;
+  /** Main -> here: end the live session now, from any phase, and release the mic (the live hotkey always means stop). */
+  onLiveShortcutStop(cb: () => void): (() => void) | void;
   /** f32 mono 16 kHz. CPU and remote models only; WebGPU runs in this window. */
   liveTranscribeChunk(buf: ArrayBuffer, opts: { model?: string; language?: string; seq?: number }): Promise<LiveChunkReply>;
   liveUpdate(view: LiveView): Promise<{ success?: boolean } | void>;

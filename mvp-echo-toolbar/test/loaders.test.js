@@ -25,12 +25,12 @@ const ROWS = [
       fp32: { files: [file('up-enc.onnx', 'encoderUrl'), file('up-enc.onnx.data', 'encoderDataUrl'),
         file('up-dec.onnx', 'decoderUrl'), file('v.txt', 'tokenizerUrl')] },
     } },
-  { id: 'webgpu-fx-plain', engine: 'webgpu', loader: 'parakeet-js', status: 'experimental', label: 'PL', storeKey: '',
+  { id: 'webgpu-fx-plain', engine: 'webgpu', loader: 'parakeet-js', status: 'unproven', label: 'PL', storeKey: '',
     defaultVariant: 'fp16', variants: { fp16: { files: [file('e.onnx', 'encoderUrl'), file('d.onnx', 'decoderUrl'), file('t.txt', 'tokenizerUrl')] } } },
   { id: 'webgpu-fx-earshot', engine: 'webgpu', loader: 'earshot', status: 'unavailable', statusReason: 'No decoder here.',
     label: 'ES', storeKey: 'es', defaultVariant: 'q4', variants: { q4: { files: [] } } },
   // status says runnable but the loader is a stub: the second line of defence.
-  { id: 'webgpu-fx-whistle', engine: 'webgpu', loader: 'whistle-js', status: 'experimental', statusReason: null,
+  { id: 'webgpu-fx-whistle', engine: 'webgpu', loader: 'whistle-js', status: 'unproven', statusReason: null,
     label: 'WH', storeKey: 'wh', defaultVariant: 'x', variants: { x: { files: [] } } },
   { id: 'local-fx-other', engine: 'local', loader: 'sherpa-nemo-ctc', status: 'ready', label: 'CPU', storeKey: 'c',
     defaultVariant: 'int8', variants: { int8: { files: [] } } },
@@ -71,7 +71,7 @@ describe('webgpu load-spec builders', () => {
     assert.strictEqual(r.code, 'not-installed');
   });
 
-  for (const [id, loader] of [['webgpu-fx-earshot', 'earshot'], ['webgpu-fx-whistle', 'whistle-js']]) {
+  for (const [id, loader] of [['webgpu-fx-earshot', 'earshot']]) {
     test(`${loader}: an honest unavailable stub that never asks for a URL`, () => {
       const asked = [];
       const r = new WebGpuModelManager({ registry }).buildLoadSpec(id, null, (x) => asked.push(x));

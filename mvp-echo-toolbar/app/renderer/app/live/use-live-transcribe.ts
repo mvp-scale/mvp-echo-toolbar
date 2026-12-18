@@ -63,6 +63,8 @@ export interface LiveDeps {
   getState(): EngineStateRecord | null;
   getLanguage(): string;
   signal(s: Signal): void;
+  /** The ONE ding for a live session, played the moment the stop takes effect (delivery plays none). */
+  stopCue?(): void;
   /** What a batch dictation is doing right now. */
   batch: { recording(): boolean; starting(): boolean; processing(): boolean };
   /** A dictation press lets a not-ready GPU model recover; a live press does the same. */
@@ -80,6 +82,12 @@ export interface LiveDeps {
 export interface LiveController {
   /** The live shortcut was pressed. */
   toggle(): Promise<void>;
+  /**
+   * End the session NOW from any phase (main sends this whenever the live key is pressed with a session open, and when
+   * live typing cannot continue). live: stop and deliver as usual; starting: abort and release the mic; finishing
+   * or idle: nothing to do. Idempotent.
+   */
+  stopNow(): Promise<void>;
   phase(): LivePhase;
   /** True from the press until it has fully ended: a batch press must be refused. */
   isBusy(): boolean;
@@ -316,6 +324,8 @@ export function createLiveController(d: LiveDeps): LiveController {
     const p = plan;
     const t0 = now();
     phase = 'finishing';
+    // The ding is the stop confirmation: immediate, once (stop() runs once per session). Delivery stays silent.
+    try { d.stopCue?.(); } catch { /* a cue must not break live */ }
     d.audio.onPcmProgress = undefined;
     d.signal(EVENT_SIGNALS.processing);
 
@@ -406,7 +416,7 @@ export function createLiveController(d: LiveDeps): LiveController {
     if (!copied) d.signal(EVENT_SIGNALS.copyFailed);
     else if (terminalReason) d.signal(liveStoppedSignal(terminalReason));
     else if (failed) d.signal(LIVE_SIGNALS.partlyFailed);
-    else d.signal(EVENT_SIGNALS.delivered);
+    else d.signal({ ...EVENT_SIGNALS.delivered, cue: null }); // the ding already played at stop
     finish();
   }
 
@@ -420,6 +430,15 @@ export function createLiveController(d: LiveDeps): LiveController {
       if (d.batch.starting()) { d.signal(EVENT_SIGNALS.busyStarting); return; }
       if (d.batch.recording()) { d.signal(LIVE_SIGNALS.blockedByDictation); return; }
       await start();
+    },
+    async stopNow() {
+      if (phase === 'live') { await stop(); return; }
+      if (phase !== 'starting') return; // finishing: already ending; idle: nothing to end
+      log('live: stopped while starting');
+      abortAll({ audio: true });
+      sendView({ active: false, committed: '', tentative: '', seq: 0 });
+      d.audio.cleanup();
+      finish();
     },
     phase: () => phase,
     isBusy: () => phase !== 'idle',
@@ -469,9 +488,12 @@ export function createLiveController(d: LiveDeps): LiveController {
 export function useLiveTranscribe(deps: LiveDeps): LiveController {
   const [controller] = useState(() => createLiveController(deps));
   useEffect(() => {
-    const unsubscribe = ((deps.api ? deps.api() : liveApi()) as Api).onLiveShortcutToggle?.(() => { void controller.toggle(); });
+    const api = (deps.api ? deps.api() : liveApi()) as Api;
+    const unsubscribe = api.onLiveShortcutToggle?.(() => { void controller.toggle(); });
+    const unsubscribeStop = api.onLiveShortcutStop?.(() => { void controller.stopNow(); });
     return () => {
       if (typeof unsubscribe === 'function') unsubscribe();
+      if (typeof unsubscribeStop === 'function') unsubscribeStop();
       controller.dispose();
     };
   }, []);

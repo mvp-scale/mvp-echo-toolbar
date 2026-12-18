@@ -19,6 +19,7 @@ const { spawn } = require('child_process');
 const { log } = require('../../../main/logger');
 const { trackChild } = require('../../../main/child-registry');
 const { diagnosticTail, describeExit } = require('./sherpa-process');
+const { gateSpeech, readWavPcm16, NO_SPEECH_REASON } = require('../../speech-gate');
 
 const NAME = 'cactus';
 const REQUIRED = ['model'];
@@ -166,6 +167,19 @@ module.exports = {
         files: ctx.files, audioPath, numThreads: ctx.numThreads, language: languageOf(ctx.row),
       });
       if (!built.ok) return { success: false, text: '', error: built.error, code: built.code };
+      // Whistle speaks on non-speech (lab: 4 words on synthetic noise through an RMS gate). Gate first: no frame of
+      // 100 ms above RMS 0.006 means no decode. The load proof passes ctx.loadProof so it still reads the model.
+      if (!ctx.loadProof) {
+        let wav = null;
+        try { wav = readWavPcm16(fs.readFileSync(audioPath)); } catch (_e) { wav = null; }
+        if (wav) {
+          const g = gateSpeech(wav.pcm, wav.sampleRate);
+          if (!g.speech) {
+            log(`CactusLoader: speech gate: ${NO_SPEECH_REASON} (frames=${g.frames}); decode skipped`);
+            return { success: true, text: '', reason: NO_SPEECH_REASON, processingTime: 0 };
+          }
+        }
+      }
       return await runCactus({
         binaryPath: runnerFor(ctx), args: built.args, timeoutMs: ctx.timeoutMs, spawnImpl: ctx.spawnImpl, cwd: ctx.cwd,
       });

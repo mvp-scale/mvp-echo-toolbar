@@ -14,6 +14,7 @@ import { logTiming } from '../timing';
 import { createProgressAggregator, type AggregateProgress } from './download-progress';
 import { LoadError, errorForLog, redactUrls } from './failure-kind';
 import type { LoadSpec } from './loaders';
+import { bridgeFromWindow, EngineSlot, gatedLoad } from './gpu-gate';
 
 export interface TranscriptionResult {
   text: string;
@@ -65,6 +66,9 @@ export class InferenceOrchestrator {
 
   private worker: Worker | null = null;
   private modelReady = false;
+  /** The GPU slot this orchestrator holds (gpu-gate.ts); released on every teardown path. */
+  private readonly gpuSlot = new EngineSlot();
+  private gpuHeld: string | null = null;
   /** The registry id of the loaded model (from the spec), or null. */
   private loadedModelId: string | null = null;
   private loading = false;
@@ -266,8 +270,9 @@ export class InferenceOrchestrator {
         });
       }
 
-      const ready = await this.sendMessage(
-        { type: 'init', backend, encoderQuant, ...(isLoadSpec(spec) ? { spec } : { urls: spec }) },
+      const allowSoftwareGpu = (globalThis as any).electronAPI?.allowSoftwareGpu === true;
+      const initMsg = () => this.sendMessage(
+        { type: 'init', backend, encoderQuant, ...(allowSoftwareGpu ? { allowSoftwareGpu } : {}), ...(isLoadSpec(spec) ? { spec } : { urls: spec }) },
         'ready',
         // 3 min WITHOUT PROGRESS. The old 900_000ms was not a timeout, it was a
         // hang: 15 minutes of `loading === true` with recovery disabled behind
@@ -275,6 +280,19 @@ export class InferenceOrchestrator {
         // first-run download impossible — see sendMessage().
         this.initStallMs
       );
+      // A GPU row runs between the sentinel (written in main BEFORE the first GPU session) and the record. The
+      // canary lives in the loader's load proof; `ready` only arrives when it passed, so an absent proof block is
+      // recorded as not measured (null), never as 0. A process that dies in here leaves the sentinel for main.
+      const gpuRow = backend.startsWith('webgpu') && isLoadSpec(spec);
+      const ready: any = gpuRow
+        ? await gatedLoad(bridgeFromWindow(), { model_id: (spec as LoadSpec).modelId, variant: (spec as LoadSpec).variant ?? encoderQuant },
+          Number.POSITIVE_INFINITY, async () => {
+            const t0 = performance.now();
+            const r: any = await initMsg();
+            return Object.assign({ canaryWer: r?.proof?.canaryWer ?? null, rtf: r?.proof?.rtf ?? null, differential: r?.proof?.differential ?? null, loadMs: Math.round(performance.now() - t0) }, { ready: r });
+          }, false, this.gpuSlot).then((o: any) => o.ready)
+        : await initMsg();
+      if (gpuRow) this.gpuHeld = (spec as LoadSpec).modelId;
 
       this.modelReady = true;
       this.loadedModelId = (isLoadSpec(spec) ? spec.modelId : null)
@@ -405,6 +423,7 @@ export class InferenceOrchestrator {
       this.worker.terminate();
       this.worker = null;
     }
+    if (this.gpuHeld) { this.gpuSlot.release(this.gpuHeld); this.gpuHeld = null; }
     this.modelReady = false;
     this.loadedModelId = null;
 

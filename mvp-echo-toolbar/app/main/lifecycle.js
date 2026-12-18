@@ -34,10 +34,48 @@ function createRebuildBudget({
   };
 }
 
+/** Inline marker: 'off' (default: nothing is typed but the words), or 'ascii' / 'braille'. 'auto' is a pre-3.2.5 value, read as 'off'. */
+const LIVE_MARKER_MODES = ['off', 'ascii', 'braille'];
+const LIVE_MARKER_MODES_STORED = [...LIVE_MARKER_MODES, 'auto'];
+/** How committed words reach the window: by class ('auto'), always typed, or always pasted. */
+const LIVE_INJECT_MODES = ['auto', 'type', 'paste'];
+const LIVE_MARKER_POLICIES = ['animate', 'static', 'none'];
+/** {window class or process name: 'animate'|'static'|'none'} */
+const validPolicyOverrides = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
+  && Object.entries(v).every(([k, p]) => typeof k === 'string' && k.length > 0 && k.length < 128 && LIVE_MARKER_POLICIES.includes(p));
+/** The live hotkey before 3.2.4. */
+const OLD_DEFAULT_LIVE_SHORTCUT = 'CommandOrControl+Alt+Shift+Z';
+
+/**
+ * Live-hotkey migration (3.2.4: default moved from Ctrl+Alt+Shift+Z to Ctrl+Alt+X).
+ * FACT: app-config.json is written in full (including `liveShortcut`) when the file is
+ * first created, so an untouched old default is stored and cannot be told apart from a
+ * deliberate choice of the same key. RULE: a stored value equal to the old default (any
+ * spelling, via sameAccelerator) is moved to the new default exactly once, unless
+ * `liveShortcutMigrated: true` is already recorded. Any other stored value is the user's
+ * and is never touched. Saving the live hotkey from Settings records the flag, so a user
+ * who really wants the old key can set it again and it stays. Pure.
+ * @returns {{liveShortcut: string, migrated: boolean}} migrated=true means the value changed
+ */
+function migrateLiveShortcut(config, newDefault) {
+  const stored = config && config.liveShortcut;
+  if (config && config.liveShortcutMigrated === true) return { liveShortcut: stored, migrated: false };
+  if (typeof stored === 'string' && sameAccelerator(stored, OLD_DEFAULT_LIVE_SHORTCUT)) {
+    return { liveShortcut: newDefault, migrated: true };
+  }
+  return { liveShortcut: stored, migrated: false };
+}
+
 /** What each known app-config.json key must look like. Other keys pass through. */
 const APP_CONFIG_RULES = {
   shortcut: (v) => typeof v === 'string' && v.trim() !== '',
   liveShortcut: (v) => typeof v === 'string' && v.trim() !== '',
+  liveTypingEnabled: (v) => typeof v === 'boolean',
+  liveMarkerMode: (v) => LIVE_MARKER_MODES_STORED.includes(v),
+  liveInjectMode: (v) => LIVE_INJECT_MODES.includes(v),
+  liveAbortOnInput: (v) => typeof v === 'boolean',
+  liveMarkerPolicyOverrides: validPolicyOverrides,
+  liveShortcutMigrated: (v) => typeof v === 'boolean',
   micReadinessMode: (v) => v === 'keep-ready' || v === 'release-each',
   micIdleReleaseMs: (v) => Number.isFinite(v) && v > 0,
 };
@@ -57,7 +95,24 @@ function sanitizeAppConfig(parsed, defaults) {
   for (const key of LEGACY_SOUND_KEYS) delete config[key];
   const invalid = invalidConfigKeys(config);
   for (const key of invalid) config[key] = defaults[key];
-  return { config, invalid };
+  // Typing keys are filled in even when the caller's defaults predate them.
+  if (config.liveTypingEnabled === undefined) config.liveTypingEnabled = true;
+  if (config.liveMarkerMode === undefined) config.liveMarkerMode = 'off';
+  if (config.liveInjectMode === undefined) config.liveInjectMode = 'auto';
+  if (config.liveAbortOnInput === undefined) config.liveAbortOnInput = false; // a click or key never pauses typing unless asked
+  if (config.liveMarkerPolicyOverrides === undefined) config.liveMarkerPolicyOverrides = {};
+  // Only when the caller names a new live default (main does); the migration is then
+  // recorded in the returned config so the next save persists it.
+  let liveShortcutMigrated = false;
+  if (typeof defaults.liveShortcut === 'string' && !invalid.includes('liveShortcut')) {
+    const m = migrateLiveShortcut(config, defaults.liveShortcut);
+    if (m.migrated && !sameAccelerator(defaults.liveShortcut, OLD_DEFAULT_LIVE_SHORTCUT)) {
+      config.liveShortcut = m.liveShortcut;
+      config.liveShortcutMigrated = true;
+      liveShortcutMigrated = true;
+    }
+  }
+  return { config, invalid, liveShortcutMigrated };
 }
 
 /**
@@ -133,4 +188,5 @@ module.exports = {
   MAX_REBUILDS_PER_WINDOW, REBUILD_WINDOW_MS, UNRESPONSIVE_RECOVERY_MS, QUIT_WATCHDOG_MS,
   createRebuildBudget, invalidConfigKeys, sanitizeAppConfig, registerShortcut, shortcutDisplayLabel,
   sameAccelerator, liveShortcutPlan, LIVE_SAME_AS_DICTATE,
+  migrateLiveShortcut, OLD_DEFAULT_LIVE_SHORTCUT, LIVE_MARKER_MODES, LIVE_INJECT_MODES, LIVE_MARKER_POLICIES, validPolicyOverrides,
 };

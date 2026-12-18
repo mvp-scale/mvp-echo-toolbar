@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Compact live indicators: 1 to 4 characters, brackets optional</title>
+<style>
+ body{margin:0;padding:22px;background:#0f1115;color:#e8eaf0;font:14px/1.45 system-ui,sans-serif}
+ h1{font-size:16px;margin:0 0 6px} p{color:#8b93a7;margin:0 0 12px;max-width:900px}
+ h2{font-size:12px;color:#7fb0ff;margin:18px 0 8px;text-transform:uppercase;letter-spacing:.06em}
+ .row{display:grid;grid-template-columns:230px 1fr 110px;gap:12px;align-items:center;margin:0 0 5px;max-width:940px}
+ .n{color:#c5cad6;font:12px ui-monospace,Consolas,monospace} .n i{color:#e6a23c;font-style:normal}
+ .l{background:#0c0c0c;color:#d7dae0;border:1px solid #2b303b;border-radius:6px;padding:6px 10px;font:14px ui-monospace,Consolas,"Courier New",monospace;white-space:pre}
+ .w{color:#8b93a7;font:12px ui-monospace,Consolas,monospace}
+</style></head><body>
+<h1>Compact live indicators: 1 to 4 characters inside, brackets optional (up to 6 total)</h1>
+<p>Spinners are back. Dots and period styles are grouped by width. The braille oscilloscope (the current leader) is shown at 2, 3 and 4 characters. The last group wraps the same animations in brackets so you can see where "listening" starts and ends. Right column: inside width / total width.</p>
+<div id="g"></div>
+<script>
+const PRE='corey@server:~$ hello there how are ';
+const slide=(p,w)=>{const r=p+p,o=[];for(let i=0;i<p.length;i++)o.push(r.slice(i,i+w));return o};
+const BR='\u2840\u2844\u2846\u2847\u28c7\u28e7\u28f7\u28ff\u28f7\u28e7\u28c7\u2847\u2846\u2844\u2840';
+const lvl=(set,n,k=0.6)=>Array.from({length:28},(_,t)=>Array.from({length:n},(_,i)=>set[Math.max(0,Math.min(set.length-1,Math.round((set.length-1)/2+(set.length-1)/2*Math.sin(t*k+i*1.3))))]).join(''));
+const DOTLV=Array.from(' .:!|');
+const wrap=a=>a.map(f=>'['+f+']');
+const groups=[
+ ['Spinners (1 character)',[
+  {n:'line',iv:130,f:['-','\\','|','/']},
+  {n:'dqpb',iv:100,f:['d','q','p','b']},
+  {n:'star',iv:80,f:['+','x','*']},
+  {n:'toggle',iv:80,f:['=','*','-']},
+  {n:'balloon (dot grows)',iv:140,f:[' ','.','o','O','@','*',' ']},
+ ]],
+ ['Dots and periods, 2 characters',[
+  {n:'bounce 2',iv:220,f:['. ',' .']},
+  {n:'grow 2',iv:220,f:['. ','..','  ']},
+  {n:'dot level 2',iv:110,f:lvl(DOTLV,2)},
+ ]],
+ ['Dots and periods, 3 characters',[
+  {n:'simpleDots',iv:300,f:['.  ','.. ','...','   ']},
+  {n:'scrolling dots',iv:180,f:['.  ','.. ','...',' ..','  .','   ']},
+  {n:'bounce 3',iv:160,f:['.  ',' . ','  .',' . ']},
+  {n:'dot wave 3',iv:150,f:['.  ','o. ','Oo.',' Oo','  O','   ']},
+  {n:'dot level 3',iv:110,f:lvl(DOTLV,3)},
+ ]],
+ ['Dots and periods, 4 characters',[
+  {n:'grow 4',iv:200,f:['.   ','..  ','... ','....','    ']},
+  {n:'scrolling 4',iv:130,f:slide('....    ',4)},
+  {n:'bounce 4',iv:130,f:['.   ',' .  ','  . ','   .','  . ',' .  ']},
+  {n:'dot level 4',iv:110,f:lvl(DOTLV,4)},
+ ]],
+ ['Braille oscilloscope (the leader), 2 to 4 characters',[
+  {n:'braille 2 <i>(Unicode)</i>',iv:80,f:slide(BR,2)},
+  {n:'braille 3 <i>(Unicode)</i>',iv:80,f:slide(BR,3)},
+  {n:'braille 4 <i>(Unicode, D)</i>',iv:80,f:slide(BR,4)},
+ ]],
+ ['Same animations in brackets (inside 2 to 4, total 4 to 6)',[
+  {n:'[bounce 2]',iv:220,f:wrap(['. ',' .'])},
+  {n:'[dots 3]',iv:300,f:wrap(['.  ','.. ','...','   '])},
+  {n:'[scrolling 3]',iv:180,f:wrap(['.  ','.. ','...',' ..','  .','   '])},
+  {n:'[grow 4]',iv:200,f:wrap(['.   ','..  ','... ','....','    '])},
+  {n:'[dot level 4]',iv:110,f:wrap(lvl(DOTLV,4))},
+  {n:'[braille 4] <i>(Unicode)</i>',iv:80,f:wrap(slide(BR,4))},
+  {n:'[bar 3] bouncing',iv:130,f:['[=  ]','[ = ]','[  =]','[ = ]']},
+ ]],
+];
+const g=document.getElementById('g');
+groups.forEach(([title,list])=>{
+  const h=document.createElement('h2');h.textContent=title;g.appendChild(h);
+  list.forEach(s=>{
+    const w=Math.max(...s.f.map(x=>x.length)), inner=s.f[0].startsWith('[')?w-2:w;
+    const r=document.createElement('div');r.className='row';
+    r.innerHTML='<div class="n">'+s.n+'</div><div class="l"></div><div class="w">'+inner+' inside / '+w+' total</div>';
+    g.appendChild(r);const b=r.querySelector('.l');let i=0;
+    const tick=()=>{b.textContent=PRE+s.f[i%s.f.length];i++};tick();setInterval(tick,s.iv);
+  });
+});
+</script></body></html>

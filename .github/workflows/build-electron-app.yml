@@ -51,6 +51,15 @@ jobs:
       with:
         node-version: '24'
 
+    # Engine binaries are pinned in engines.lock.json (official URL + size + sha256)
+    # and override whatever older sherpa the build-deps zip carried. The zip still
+    # supplies ffmpeg.exe, cargs.dll and the 110m model. A sha mismatch fails the build.
+    - name: Fetch pinned engines (sherpa-onnx, Cactus)
+      run: node scripts/fetch-engines.mjs
+
+    - name: Verify engines (summary)
+      run: node scripts/fetch-engines.mjs --check
+
     - name: Install Node dependencies
       run: npm install
 

@@ -14,13 +14,14 @@
 export const ORT_ASSET_DIR = 'assets/ort';
 
 /**
- * The runtime files the app's ORT bundle asks for. The default export of
- * onnxruntime-web (ort.bundle.min.mjs) names exactly this pair: the one build
- * serves both the WebGPU and the wasm-only backends.
+ * The runtime files the app's ORT bundle asks for. The `onnxruntime-web/webgpu`
+ * entry (ort.webgpu.bundle.min.mjs, native WebGPU EP, Asyncify build) names
+ * exactly this pair; the one build serves both the WebGPU and the wasm-only
+ * backends. (The JSEP pair of the default entry is no longer used.)
  */
 export const ORT_WASM_FILES: readonly string[] = [
-  'ort-wasm-simd-threaded.jsep.mjs',
-  'ort-wasm-simd-threaded.jsep.wasm',
+  'ort-wasm-simd-threaded.asyncify.mjs',
+  'ort-wasm-simd-threaded.asyncify.wasm',
 ];
 
 /**
@@ -51,4 +52,45 @@ export function applyOrtWasmPaths(
   if (!paths || !ort?.env?.wasm) return undefined;
   ort.env.wasm.wasmPaths = paths;
   return paths;
+}
+
+/** True for a URL that stays on this machine: file:, or http(s) on a loopback host. Never a CDN. */
+export function isLocalOrtUrl(href: unknown): boolean {
+  if (typeof href !== 'string' || !href) return false;
+  try {
+    const u = new URL(href);
+    if (u.protocol === 'file:') return true;
+    if (u.protocol === 'http:' || u.protocol === 'https:') {
+      return u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]' || u.hostname === '::1';
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The loud version of applyOrtWasmPaths: no folder, a non-local folder, or an ORT
+ * without `env.wasm` is an error, never a quiet carry-on. parakeet.js would
+ * otherwise fill in a cdn.jsdelivr.net path, and an offline machine would hang or 404.
+ */
+export function requireLocalOrtWasmPaths(
+  ort: { env?: { wasm?: { wasmPaths?: unknown } } } | null | undefined,
+  workerHref: string | undefined,
+): string {
+  const paths = ortWasmPaths(workerHref);
+  if (!paths) throw new Error('ORT wasm folder unknown: the worker has no location, so the bundled runtime cannot be found (no CDN fallback)');
+  if (!isLocalOrtUrl(paths)) throw new Error(`ORT wasm folder is not local (${paths}); refusing to use a network location`);
+  if (!applyOrtWasmPaths(ort, paths)) throw new Error('ONNX Runtime has no env.wasm to point at the bundled runtime');
+  return paths;
+}
+
+/** After a load: wasmPaths must still be a local folder (parakeet.js writes a CDN url when it is empty). */
+export function assertOrtWasmPathsLocal(
+  ort: { env?: { wasm?: { wasmPaths?: unknown } } } | null | undefined,
+): void {
+  const now = ort?.env?.wasm?.wasmPaths;
+  if (typeof now !== 'string' || !isLocalOrtUrl(now)) {
+    throw new Error(`ORT wasm folder is ${typeof now === 'string' ? now : 'unset'} after load; only the bundled local runtime is allowed`);
+  }
 }

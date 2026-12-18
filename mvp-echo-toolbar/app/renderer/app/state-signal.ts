@@ -13,7 +13,11 @@ export type TrayName =
   | 'ready' | 'starting' | 'recording' | 'processing' | 'done' | 'error'
   | 'downloading' | 'loading' | 'failed' | 'unavailable' | 'empty';
 
-/** Every cue always plays at its fixed level. */
+/**
+ * Every cue always plays at its fixed level. The dictation itself has exactly two
+ * sounds, the same in recorded and live mode: 'live' (the rising start chirp) and
+ * 'done' (the ding, at delivery). The rest are warnings and notices.
+ */
 export type CueName = 'live' | 'done' | 'countdown' | 'warn' | 'refused' | 'nothing';
 
 export interface Signal {

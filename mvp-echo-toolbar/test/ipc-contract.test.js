@@ -39,7 +39,7 @@ const matchAll = (src, re) => [...src.matchAll(re)].map((m) => m[1]);
 // ── The three lists ────────────────────────────────────────────────────────
 
 const HANDLER_SOURCES = [
-  'app/main/main-simple.js', 'app/main/model-ipc.js', 'app/main/model-selection.js', 'app/main/live-ipc.js', 'app/stt/engine-manager.js',
+  'app/main/main-simple.js', 'app/main/model-ipc.js', 'app/main/model-selection.js', 'app/main/live-ipc.js', 'app/main/live-settings-ipc.js', 'app/main/gpu-record.js', 'app/stt/engine-manager.js',
 ];
 
 const handlers = new Set(
@@ -259,5 +259,10 @@ describe('IPC contract - live transcribe', () => {
     assert.strictEqual(CHANNELS.TOGGLE, 'live-shortcut-toggle');
     assert.match(preloadSrc, /onLivePartial[\s\S]*?ipcRenderer\.on\('live:partial'/);
     assert.match(preloadSrc, /onLiveShortcutToggle[\s\S]*?ipcRenderer\.on\('live-shortcut-toggle'[\s\S]*?capture:toggle-received/);
+  });
+
+  test('the live stop push: main sends live-shortcut-stop, preload listens for exactly that channel', () => {
+    assert.strictEqual(CHANNELS.STOP, 'live-shortcut-stop');
+    assert.match(preloadSrc, /onLiveShortcutStop[\s\S]*?ipcRenderer\.on\('live-shortcut-stop'/);
   });
 });

@@ -142,7 +142,7 @@ describe('webgpu:model-ready names the model that loaded (WP3)', () => {
 
   test('a stale report for another model is ignored (S3)', async () => {
     const { m, invoke } = manager(); // the selected model is GPU, status loading
-    const OTHER = 'webgpu-fluid-speech-pro';
+    const OTHER = 'webgpu-whistle-gpu';
     const logged = [];
     const orig = console.log;
     console.log = (...a) => { logged.push(a.join(' ')); };
@@ -158,7 +158,7 @@ describe('webgpu:model-ready names the model that loaded (WP3)', () => {
   test('a stale ready:false for another model does not clear the selected model', async () => {
     const { m, invoke } = manager();
     await invoke('webgpu:model-ready', { ready: true, modelId: GPU });
-    await invoke('webgpu:model-ready', { ready: false, modelId: 'webgpu-fluid-speech-pro' });
+    await invoke('webgpu:model-ready', { ready: false, modelId: 'webgpu-whistle-gpu' });
     assert.strictEqual(m.state.status, 'ready');
     assert.strictEqual(m.webgpuAdapter.modelManager._readyId, GPU);
   });
@@ -166,7 +166,7 @@ describe('webgpu:model-ready names the model that loaded (WP3)', () => {
 
 describe('the selection controller seams', () => {
   const CPU_A = 'local-fast';
-  const CPU_B = 'local-fluid-speech-pro';
+  const CPU_B = 'local-whistle';
   function bare() {
     const { m, seen, invoke } = manager({ ...S.createState({ modelId: CPU_A }), status: 'ready' });
     m._saveEngineState = (s) => { m.saved = s; };
@@ -203,7 +203,7 @@ describe('the selection controller seams', () => {
     assert.deepStrictEqual([m.state.modelId, m.state.status], [CPU_B, 'ready']);
     assert.strictEqual(m.saved.modelId, CPU_B);
     assert.strictEqual(S.toPersisted(m.saved).status, 'unknown', 'ready is never persisted');
-    const gone = await m.commitModel('local-cohere-nano');
+    const gone = await m.commitModel('local-phonon-2.5-en');
     assert.deepStrictEqual([gone.success, gone.code], [false, 'model-unavailable']);
     assert.strictEqual(m.state.modelId, CPU_B);
   });
@@ -244,11 +244,11 @@ describe('the selection controller seams', () => {
     const { m, invoke } = bare();
     const got = [];
     const off = m.onGpuReport((r) => got.push([r.kind, r.modelId, r.ready ?? null]));
-    await invoke('webgpu:model-ready', { ready: true, modelId: 'webgpu-fluid-speech-pro' });
-    await invoke('webgpu:model-failed', { modelId: 'webgpu-fluid-speech-pro', kind: 'capability' });
+    await invoke('webgpu:model-ready', { ready: true, modelId: 'webgpu-whistle-gpu' });
+    await invoke('webgpu:model-failed', { modelId: 'webgpu-whistle-gpu', kind: 'capability' });
     off();
     await invoke('webgpu:model-ready', { ready: true, modelId: GPU });
-    assert.deepStrictEqual(got, [['ready', 'webgpu-fluid-speech-pro', true], ['failed', 'webgpu-fluid-speech-pro', null]]);
+    assert.deepStrictEqual(got, [['ready', 'webgpu-whistle-gpu', true], ['failed', 'webgpu-whistle-gpu', null]]);
   });
 
   test('a GPU result stored by the window and every CPU dictation tell the controller (probation)', async () => {
@@ -282,7 +282,7 @@ describe('the selection controller seams', () => {
     const { m, seen, invoke } = bare();
     m._applyState({ ...S.createState({ engine: 'webgpu', modelId: GPU, gpu: 'usable' }), status: 'ready' });
     seen.length = 0;
-    await invoke('webgpu:model-ready', { ready: false, modelId: 'webgpu-fluid-speech-pro' });
+    await invoke('webgpu:model-ready', { ready: false, modelId: 'webgpu-whistle-gpu' });
     assert.strictEqual(m.state.status, 'ready');
     assert.strictEqual(seen.length, 0);
   });

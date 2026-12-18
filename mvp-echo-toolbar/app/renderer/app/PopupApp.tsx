@@ -281,6 +281,8 @@ export default function PopupApp() {
               text={transcription.text}
               processingTime={transcription.processingTime}
               onCopy={handleCopy}
+              dictateKey={hotkeyStatus?.label}
+              liveKey={liveHotkey?.label}
             />
           )
         )}

@@ -31,6 +31,8 @@ const STATES = {
 };
 
 /** Reasons main itself puts on the error state. */
+const LIVE_TYPING_TOOLTIP = 'MVP-Echo: live typing ON';
+
 const DETAILS = {
   startupFailed: 'Startup failed: quit and start MVP-Echo again',
   captureLost: 'Recording unavailable: quit and start MVP-Echo again',
@@ -54,6 +56,10 @@ class TrayManager {
     this.hotkeyProblem = null;
     /** The label of a live-transcribe hotkey that could not be registered, or null. */
     this.liveHotkeyProblem = null;
+    /** True while live typing is typing into a window (tooltip only). */
+    this.liveTyping = false;
+    /** The live key's label, for the menu. */
+    this.liveShortcutLabel = null;
     this.doneTimeout = null;
     this.onTogglePopup = null;
     this.onQuit = null;
@@ -121,7 +127,7 @@ class TrayManager {
         ? [{ label: 'Retry last recording', click: () => this.onRetryLast() }]
         : []),
       ...(this.onToggleLive
-        ? [{ label: 'Start / stop live transcribe', click: () => this.onToggleLive() }]
+        ? [{ label: this.liveShortcutLabel ? `Start / stop live typing (${this.liveShortcutLabel})` : 'Start / stop live typing', click: () => this.onToggleLive() }]
         : []),
       { type: 'separator' },
       {
@@ -137,6 +143,12 @@ class TrayManager {
     const next = !!available;
     if (next === this.retryAvailable) return;
     this.retryAvailable = next;
+    if (this.tray) this.updateContextMenu();
+  }
+
+  /** The live key's label, shown in the menu item. */
+  setLiveShortcutLabel(label) {
+    this.liveShortcutLabel = label || null;
     if (this.tray) this.updateContextMenu();
   }
 
@@ -158,6 +170,17 @@ class TrayManager {
    */
   setLiveHotkeyProblem(label) {
     this.liveHotkeyProblem = label || null;
+    this._render();
+  }
+
+  /**
+   * Live typing is typing into a window right now (typer listening). The tooltip says so while the tray shows the
+   * recording state; the icon is the existing recording icon the renderer already sets for live. Nothing new drawn.
+   */
+  setLiveTyping(on) {
+    const next = !!on;
+    if (this.liveTyping === next) return;
+    this.liveTyping = next;
     this._render();
   }
 
@@ -222,6 +245,7 @@ class TrayManager {
       const suffix = ` · live hotkey ${this.liveHotkeyProblem} not working`;
       tooltip = tooltip.slice(0, Math.max(0, MAX_TOOLTIP - suffix.length)) + suffix;
     }
+    if (this.liveTyping && this.state === 'recording') tooltip = LIVE_TYPING_TOOLTIP;
     tooltip = tooltip.slice(0, MAX_TOOLTIP);
 
     // Only touch the OS when something visibly changed. setImage() on every
@@ -262,3 +286,4 @@ module.exports = TrayManager;
 // Exported for test/tray-manager.test.js — the state table is the contract.
 module.exports.STATES = STATES;
 module.exports.DETAILS = DETAILS;
+module.exports.LIVE_TYPING_TOOLTIP = LIVE_TYPING_TOOLTIP;

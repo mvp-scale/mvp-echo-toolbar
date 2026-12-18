@@ -98,7 +98,7 @@ describe('picker: one line per model', () => {
     clock(t);
     const { ui } = await render({ entries: [
       CUR,
-      row('exp', { status: 'experimental', statusReason: 'Experimental: not yet tested in this app.', source: 'mirror', measured: { wer: 4 } }),
+      row('exp', { status: 'unproven', statusReason: 'Unproven: not yet tested in this app.', source: 'mirror', measured: { wer: 4 } }),
       row('mid', { state: 'installed' }),
     ] });
     // The only button anywhere in the model rows is the hover menu's, and only on the downloaded non-selected row.
@@ -107,7 +107,7 @@ describe('picker: one line per model', () => {
     for (const id of ['cur', 'exp']) assert.deepStrictEqual(rowButtons(ui, id), [], id);
     assert.strictEqual(rowText(ui, 'exp'), 'Model exp0.21 GB');
     const pickerText = ui.text(ui.one((n) => n.props?.role === 'radiogroup', 'picker'));
-    assert.doesNotMatch(pickerText, /Install|Verify|Experimental|Acme|CC-BY|sherpa|Downloads from|Measured|Selected|Not installed|Use\b|licence/i);
+    assert.doesNotMatch(pickerText, /Install|Verify|Unproven|Acme|CC-BY|sherpa|Downloads from|Measured|Selected|Not installed|Use\b|licence/i);
   });
 
   test('the status on the right: size, "built in", dash when the size is unknown, nothing for a server model', async (t) => {
@@ -617,9 +617,9 @@ describe('model catalog view: pure logic', () => {
     assert.strictEqual(b.group, 'server');
   });
 
-  test('shortReason: first sentence, no "Experimental:", lower-cased, clipped, with a fallback', () => {
+  test('shortReason: first sentence, no "Unproven:", lower-cased, clipped, with a fallback', () => {
     assert.strictEqual(view.shortReason('Needs a newer runtime. And more.'), 'needs a newer runtime');
-    assert.strictEqual(view.shortReason('Experimental: not yet tested in this app.'), 'not yet tested in this app');
+    assert.strictEqual(view.shortReason('Unproven: not yet tested in this app.'), 'not yet tested in this app');
     assert.strictEqual(view.shortReason('x'.repeat(80)).length, 30);
     assert.ok(view.shortReason('x'.repeat(80)).endsWith('…'));
     assert.strictEqual(view.shortReason('GPU ran out of memory.'), 'GPU ran out of memory');
@@ -740,7 +740,7 @@ describe('picker: reads what main really sends', () => {
     assert.deepStrictEqual(inRows, [], 'no buttons: a fresh install has nothing downloaded, so no menu either');
     assert.strictEqual(status(ui, bundled.id).text, 'built in');
     assert.ok(isSelected(ui, bundled.id));
-    assert.doesNotMatch(ui.text(), /Install|Verify|Experimental|Not available in this version|0\.0 MB/);
+    assert.doesNotMatch(ui.text(), /Install|Verify|Unproven|Not available in this version|0\.0 MB/);
     for (const r of rows.filter((x) => x.status === 'unavailable')) {
       assert.strictEqual(status(ui, r.id).red, true, `${r.id}: reason in red`);
       assert.ok(status(ui, r.id).text.length <= 30, r.id);
@@ -749,7 +749,7 @@ describe('picker: reads what main really sends', () => {
   });
 });
 
-describe('evidence and blocker wording (never "experimental")', () => {
+describe('evidence and blocker wording (never "unproven")', () => {
   test('a ready row shows the real run; the line is in the log details', () => {
     const e = view.normalizeEntry({
       id: 'local-x', label: 'X', status: 'ready',

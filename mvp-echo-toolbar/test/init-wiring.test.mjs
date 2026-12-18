@@ -404,11 +404,11 @@ describe('a model loaded for a request is not "stale" until the selection moves 
 describe('the fp16 verdict is about one model', () => {
   const memory = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) }; };
 
-  test('an experimental model failing fp16 twice does not make the default fall back to fp32', () => {
+  test('an unproven model failing fp16 twice does not make the default fall back to fp32', () => {
     const verdicts = createModelVerdicts(memory());
-    assert.strictEqual(verdicts.for('experimental').noteFailure('fp16', 'capability'), false);
-    assert.strictEqual(verdicts.for('experimental').noteFailure('fp16', 'capability'), true);
-    assert.strictEqual(verdicts.for('experimental').isBroken(), true);
+    assert.strictEqual(verdicts.for('unproven').noteFailure('fp16', 'capability'), false);
+    assert.strictEqual(verdicts.for('unproven').noteFailure('fp16', 'capability'), true);
+    assert.strictEqual(verdicts.for('unproven').isBroken(), true);
     assert.strictEqual(verdicts.for('default').isBroken(), false);
     assert.strictEqual(verdicts.for('default').noteFailure('fp16', 'capability'), false, 'its own count starts at one');
   });

@@ -161,7 +161,7 @@ export default function CaptureApp() {
     ipc?.invoke('webgpu:model-failed', { modelId, ...failure })?.catch?.(() => {});
   }, []);
 
-  /** One fp16 verdict per model: a failed experimental model must not condemn fp16 for the default. */
+  /** One fp16 verdict per model: a failed unproven model must not condemn fp16 for the default. */
   const [fp16Verdicts] = useState(() => createModelVerdicts());
 
   /**
@@ -389,6 +389,7 @@ export default function CaptureApp() {
     getState: () => engineStateRef.current,
     getLanguage: () => selectedLanguageRef.current,
     signal: (s) => signalRef.current(s),
+    stopCue: () => playCue('done'),
     batch: {
       recording: () => isRecordingRef.current,
       starting: () => isStartingRef.current,

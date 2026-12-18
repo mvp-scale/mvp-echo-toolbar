@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Model picker v3: stars, live mode, hide with an eye</title>
+<style>
+ /* tokens copied from app/renderer/app/styles/globals.css and picker-v2.html */
+ :root{--bg:#fff;--fg:#252525;--muted:#f2f2f2;--mfg:#8e8e8e;--border:#e5e5e5;--primary:#1a43ff;--ok:#16a34a;--warn:#d97706;--bad:#ef4444;--slate:#e2e8f0;--slate-b:#cbd5e1;--slate-fg:#0f172a}
+ *{box-sizing:border-box} body{margin:0;padding:24px;background:#f7f7f7;color:var(--fg);font:12px/1.4 'Segoe UI',system-ui,-apple-system,sans-serif}
+ .wrap{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
+ .panel{width:400px;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:0 0 6px}
+ .top{display:flex;align-items:center;justify-content:space-between;height:30px;padding:0 10px;border-bottom:1px solid var(--border);font-size:12px}
+ .seg{display:inline-flex}
+ .seg button{background:transparent;color:var(--mfg);border:1px solid transparent;border-radius:4px;padding:2px 9px;margin-left:4px;cursor:pointer;font:inherit;font-size:10px;font-weight:500}
+ .seg button.on{background:var(--slate);color:var(--slate-fg);border-color:var(--slate-b)}
+ .hd{display:flex;align-items:center;padding:8px 10px 3px;color:var(--mfg);font-size:9px;text-transform:uppercase;letter-spacing:.06em}
+ .hd .sp{flex:1}.hd .c{width:52px;text-align:center}.hd .s{width:46px;text-align:right}.hd .x{width:44px}
+ .row{display:flex;align-items:center;padding:4px 10px}
+ .row:hover{background:var(--muted)}
+ .row.sel{background:#fff}
+ .row.dim .nm,.row.dim .st{opacity:.45}
+ .rad{width:12px;height:12px;border:1.5px solid #b5b5b5;border-radius:50%;margin-right:9px;flex:none;cursor:pointer;position:relative}
+ .row.sel .rad{border-color:var(--primary)} .row.sel .rad::after{content:"";position:absolute;inset:2px;border-radius:50%;background:var(--primary)}
+ .nm{flex:1;min-width:0;font-size:12px;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden}.nm .t{overflow:hidden;text-overflow:ellipsis}.nm small{display:block;color:var(--mfg);font-size:10px;line-height:1.2}
+ .badge{flex:none;font-size:8px;font-weight:600;letter-spacing:.04em;padding:1px 4px;border-radius:3px;background:#e8edff;color:var(--primary)}
+ .badge.no{background:#fff0f0;color:var(--bad)}
+ .badge.gr{background:#f2f2f2;color:var(--mfg)}
+ .c{width:52px;text-align:center;letter-spacing:0;font-size:10px}.st{color:var(--primary)} .st .e{color:#d4d4d4}
+ .s{width:46px;text-align:right;color:var(--mfg);font-size:10px;font-variant-numeric:tabular-nums}
+ .x{width:44px;display:flex;justify-content:flex-end;gap:0}
+ .ic{background:transparent;border:0;color:var(--mfg);cursor:pointer;padding:2px 3px;border-radius:4px;line-height:0}
+ .ic:hover{background:var(--muted);color:var(--fg)} .ic[disabled]{opacity:.3;cursor:not-allowed}
+ svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+ .det{display:none;margin:2px 10px 6px 31px;padding:7px 9px;background:#f7f7f7;border:1px solid var(--border);border-radius:5px}
+ .det.open{display:block}
+ .grid{display:grid;grid-template-columns:100px 1fr;gap:2px 8px;font-size:10px}.grid b{color:var(--mfg);font-weight:500}
+ .note{margin-top:5px;color:var(--mfg);font-size:10px}
+ .hidden-bar{display:flex;align-items:center;gap:5px;padding:5px 10px;color:var(--mfg);cursor:pointer;font-size:10px;margin-top:2px}
+ .hidden-bar:hover{color:var(--fg)} .hidden-bar .sp{flex:1}
+ .hrow{display:flex;align-items:center;padding:2px 10px 2px 31px;color:var(--mfg);font-size:11px}.hrow .s{width:46px}
+ .hrow .nm{color:#8e8e8e;font-size:11px} .hrow small{color:var(--mfg);font-size:10px}
+ .hrow a{color:var(--primary);cursor:pointer;margin-left:10px;font-size:10px;text-decoration:underline}
+ .side{max-width:420px;color:#555;font-size:12px} .side h3{color:var(--fg);font-size:13px;margin:0 0 8px}
+ .side li{margin:0 0 6px} code{background:var(--muted);padding:0 4px;border-radius:3px}
+</style></head><body>
+<div class="wrap">
+<div class="panel" id="panel"></div>
+<div class="side">
+ <h3>Mock-up, not in the app</h3>
+ <ul>
+  <li>Switch <b>Recorded | Live</b> to change the Speed stars.</li>
+  <li>Eye icon hides a row. The selected row can't be hidden.</li>
+  <li>"N hidden" opens the hidden rows: eye = show, trash = remove the download.</li>
+ </ul>
+</div>
+</div>
+<script>
+const R=(s,t)=>({s,t});            // stars, text
+const rows={
+ cpu:[
+  {id:'p110',n:'Parakeet 110M',size:'built in',acc:R(2,'3.15% WER'),rec:R(3,'~2-4 s'),live:R(2,'9% busy, 6.4% emitted WER'),all:{recC:'~2-4 s',recG:'not run',liveC:'9% busy, 6.4% emitted WER',liveG:'not run'},note:'Built in. Fastest. Lower accuracy than the others.'},
+  {id:'v2',n:'Parakeet v2',size:'0.62 GB',acc:R(3,'1.71% WER'),rec:R(2,'~7 s'),live:R(3,'38% busy, 234 ms'),all:{recC:'~7 s',recG:'CUDA 0.3 s, WebGPU ~6 s',liveC:'38% busy, 234 ms',liveG:'CUDA 14% busy; WebGPU not simulated'},note:'Best all-round. Robust on long recordings.'},
+  {id:'mini',n:'Fluid Mini',size:'0.28 GB',acc:R(3,'1.90% WER'),rec:R(2,'~8 s'),live:R(2,'72% busy, 430 ms'),all:{recC:'~8 s',recG:'WebGPU ~36 s',liveC:'72% busy, 430 ms',liveG:'from its speed'},note:'Small. Busy in live mode on CPU.'},
+  {id:'redux',n:'Redux',size:'0.62 GB',acc:R(3,'2.03% WER (packed build)'),rec:R(2,'~9 s'),live:R(3,'30% busy, 327 ms'),all:{recC:'~9 s',recG:'WebGPU ~33 s',liveC:'30% busy, 327 ms',liveG:'from its speed'},note:'Shipped CPU file is the int8 archive; accuracy measured on the packed build.'},
+  {id:'pro',n:'Fluid Pro',size:'0.75 GB',acc:R(3,'1.78% WER (FP32 build)'),rec:R(2,'~10 s'),live:R(2,'78% busy'),all:{recC:'~10 s',recG:'CUDA <1 s',liveC:'78% busy',liveG:'CUDA 14% busy'},note:'Large and slow to load. Shipped file is int8.'},
+  {id:'cohere',n:'Cohere Nano 2',size:'0.33 GB',acc:R(2,'with a VAD'),rec:R(2,'35 s limit per pass'),live:R(null,'not simulated'),all:{recC:'limited to 35 s per pass',recG:'WebGPU ~50 s',liveC:'not simulated',liveG:'from its speed'},note:'Hallucinates on silence without a VAD.'},
+  {id:'whistle',n:'Whistle',size:'16 MB',acc:R(1,'weakest'),rec:R(2,'~6 s, hallucinates'),live:R(1,'hallucinates'),all:{recC:'~6 s, hallucinates',recG:'WebGPU ~14 s',liveC:'hallucinates',liveG:'hallucinates'},note:'Tiny, but says words on silence.'},
+ ],
+ gpu:[
+  {id:'g_v2',n:'Parakeet v2',size:'1.16 GB',acc:R(2,'3.08% WER on the hard set'),rec:R(2,'~6 s'),live:R(null,'WebGPU not simulated'),all:{recC:'~7 s',recG:'WebGPU ~6 s (CUDA 0.3 s)',liveC:'38% busy, 234 ms',liveG:'WebGPU not simulated'},note:'fp16 hybrid: about 0.5 points worse than CPU. 59 s first load.'},
+  {id:'g_redux',n:'Redux',size:'0.34 GB',acc:R(3,'2.31% WER'),rec:R(1,'~33 s'),live:R(1,'from its speed'),all:{recC:'~9 s',recG:'WebGPU ~33 s',liveC:'30% busy, 327 ms',liveG:'from its speed'},note:'Accurate but slow on a 1650; the CPU row is faster.'},
+  {id:'g_mini',n:'Fluid Mini',size:'0.28 GB',acc:R(2,'2.89% WER'),rec:R(1,'~36 s'),live:R(1,'from its speed'),all:{recC:'~8 s',recG:'WebGPU ~36 s',liveC:'72% busy, 430 ms',liveG:'from its speed'},note:'Small. Slower than its CPU row on this GPU.'},
+  {id:'g_cohere',n:'Cohere Nano 2',size:'0.33 GB',acc:R(2,'2.31% WER, with a VAD'),rec:R(1,'~50 s'),live:R(1,'from its speed'),all:{recC:'limited to 35 s per pass',recG:'WebGPU ~50 s',liveC:'not simulated',liveG:'from its speed'},note:'Needs a VAD.'},
+  {id:'g_whistle',n:'Whistle',size:'17 MB',acc:R(1,'weakest'),rec:R(2,'~14 s'),live:R(1,'hallucinates'),all:{recC:'~6 s',recG:'WebGPU ~14 s',liveC:'hallucinates',liveG:'hallucinates'},note:'Tiny, but says words on silence.'},
+  {id:'g_phonon',n:'Phonon 2.5',size:'1.17 GB',acc:R(3,'~2.0% WER (CUDA)'),rec:R(null,'WebGPU not measured'),live:R(null,'WebGPU not measured'),all:{recC:'~7 s',recG:'CUDA ~1 s; WebGPU not measured',liveC:'42% busy, 297 ms',liveG:'CUDA 5% busy'},note:'Great on CUDA; the WebGPU build has no measurement yet.'},
+ ]};
+const st={mode:'rec',sel:'g_mini',hidden:new Set(['redux','pro','cohere','whistle','g_cohere','g_whistle','g_phonon']),open:new Set(),showHidden:{cpu:false,gpu:false}};
+const star=n=>n==null?'<span class="e">n/a</span>':'★'.repeat(n)+'<span class="e">'+'★'.repeat(3-n)+'</span>';
+const eye=h=>h?'<svg viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 6.2A10 10 0 0 1 12 6c5 0 9 6 9 6a15 15 0 0 1-3.2 3.7M6.6 7.6A15 15 0 0 0 3 12s4 6 9 6a9 9 0 0 0 3.2-.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>':'<svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const trash='<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>';
+const chev=o=>'<svg viewBox="0 0 24 24"><path d="'+(o?'M6 15l6-6 6 6':'M6 9l6 6 6-6')+'"/></svg>';
+function speedOf(r,sec){return st.mode==='rec'?r.rec:r.live}
+function sorted(list){return list.slice().sort((a,b)=>(b.acc.s-a.acc.s)||((speedOf(b).s||0)-(speedOf(a).s||0)))}
+function rowHtml(r,sec,i,top){
+  const sp=speedOf(r),dim=false,sel=st.sel===r.id,o=st.open.has(r.id);
+  const lbl=sec==='cpu'?['recC','liveC']:['recG','liveG'];
+  return `<div class="row ${sel?'sel':''} ${dim?'dim':''}" data-id="${r.id}">
+   <div class="rad" data-act="sel" data-id="${r.id}"></div>
+   <div class="nm"><span class="t">${r.n}</span>${top?'<span class="badge">Top pick</span>':''}</div>
+   <div class="c st" title="Accuracy: ${r.acc.t}">${star(r.acc.s)}</div>
+   <div class="c st" title="${sp.t}">${star(sp.s)}</div>
+   <div class="s">${r.size}</div>
+   <div class="x"><button class="ic" data-act="hide" data-id="${r.id}" title="${sel?'Selected: cannot hide':'Hide this model'}" ${sel?'disabled':''}>${eye(false)}</button><button class="ic" data-act="open" data-id="${r.id}" title="All scores">${chev(o)}</button></div>
+  </div>
+  <div class="det ${o?'open':''}"><div class="grid">
+   <b>Accuracy</b><span>${r.acc.s?'★'.repeat(r.acc.s):'n/a'} &nbsp;${r.acc.t}</span>
+   <b>Recorded, CPU</b><span>${r.all.recC}</span><b>Recorded, GPU</b><span>${r.all.recG}</span>
+   <b>Live, CPU</b><span>${r.all.liveC}</span><b>Live, GPU</b><span>${r.all.liveG}</span></div>
+   <div class="note">${r.note}</div></div>`;
+}
+function sectionHtml(sec,title){
+  const list=rows[sec], vis=sorted(list.filter(r=>!st.hidden.has(r.id))), hid=list.filter(r=>st.hidden.has(r.id));
+  let h=`<div class="hd"><span class="sp">${title}</span><span class="c">Accuracy</span><span class="c">${st.mode==='rec'?'Speed':'Live'}</span><span class="s">Size</span><span class="x"></span></div>`;
+  h+=vis.map((r,i)=>rowHtml(r,sec,i,i===0)).join('');
+  if(hid.length){
+    h+=`<div class="hidden-bar" data-act="toggleHidden" data-sec="${sec}"><span>${eye(true)}</span>&nbsp;${hid.length} hidden<span class="sp"></span>${chev(st.showHidden[sec])}</div>`;
+    if(st.showHidden[sec]) h+=hid.map(r=>`<div class="hrow"><span class="nm"><span class="t">${r.n}</span></span><span class="s">${r.size}</span><span class="x"><button class="ic" data-act="show" data-id="${r.id}" title="Show">${eye(false)}</button>${r.size==='built in'?'':`<button class="ic" data-act="remove" data-id="${r.id}" title="Remove download (frees ${r.size})">${trash}</button>`}</span></div>`).join('');
+  }
+  return h;
+}
+function render(){
+  document.getElementById('panel').innerHTML=`<div class="top"><b>Model</b><div class="seg"><button data-act="mode" data-m="rec" class="${st.mode==='rec'?'on':''}">Recorded</button><button data-act="mode" data-m="live" class="${st.mode==='live'?'on':''}">Live</button></div></div>`
+   +sectionHtml('cpu','CPU (this PC)')+sectionHtml('gpu','GPU (WebGPU)');
+}
+document.getElementById('panel').addEventListener('click',e=>{
+  const t=e.target.closest('[data-act]'); if(!t)return; const a=t.dataset.act,id=t.dataset.id;
+  if(a==='mode')st.mode=t.dataset.m;
+  else if(a==='sel')st.sel=id;
+  else if(a==='hide'&&id!==st.sel)st.hidden.add(id);
+  else if(a==='show')st.hidden.delete(id);
+  else if(a==='open')st.open.has(id)?st.open.delete(id):st.open.add(id);
+  else if(a==='toggleHidden')st.showHidden[t.dataset.sec]=!st.showHidden[t.dataset.sec];
+  else if(a==='remove'){st.hidden.delete(id);st.hidden.add(id);}
+  render();
+});
+render();
+</script></body></html>

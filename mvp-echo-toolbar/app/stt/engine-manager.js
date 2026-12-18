@@ -32,6 +32,7 @@ const { mark, sinceStart } = require('../main/timing');
 
 const RemoteAdapter = require('./adapters/remote-adapter');
 const LocalSidecarAdapter = require('./adapters/local-sidecar-adapter');
+const { PersistentHostPool } = require('./persistent-host');
 const WebGpuBridgeAdapter = require('./adapters/webgpu-bridge-adapter');
 const { resolveRegistry, rowFor, selectability } = require('./registry-handle');
 const { encodeWav16 } = require('./wav-encode');
@@ -59,6 +60,14 @@ class EngineManager {
 
     /** @type {LocalSidecarAdapter} */
     this.localSidecarAdapter = new LocalSidecarAdapter({ registry });
+
+    /**
+     * Keeps one sherpa model resident between dictations. Optional by design:
+     * it declines (and the spawn-per-call path runs) whenever the server exe is
+     * not installed, the loader has no audio server, or a call fails.
+     */
+    this.persistentHost = new PersistentHostPool();
+    this.localSidecarAdapter.persistentState = (id) => this.getPersistentState(id);
 
     /** @type {WebGpuBridgeAdapter} */
     this.webgpuAdapter = new WebGpuBridgeAdapter({ registry });
@@ -347,6 +356,76 @@ class EngineManager {
   }
 
   /**
+   * The CPU engine's arguments for one model, as the one-shot loader builds them.
+   * @returns {{modelId, loaderName, binaryPath, args, cwd, spawnImpl, row}|null} null = not a sherpa-style row we can host
+   */
+  _persistentContext(audioPath, modelId) {
+    const a = this.localSidecarAdapter;
+    if (typeof a._target !== 'function' || typeof a._filesFor !== 'function') return null;
+    if (typeof a._ensureActiveModel === 'function') a._ensureActiveModel();
+    const id = modelId || a.activeModelId;
+    if (!id) return null;
+    const target = a._target(id);
+    if (target.failure || !target.loader || !target.loader.runtime || typeof target.loader.buildArgs !== 'function') return null;
+    const binaryPath = a.modelManager.getBinaryPath();
+    if (!binaryPath || !a.modelManager.isModelDownloaded(id)) return null;
+    const built = target.loader.buildArgs({
+      files: a._filesFor(id, target.row), audioPath, numThreads: a._threadsFor(target.row),
+    });
+    if (!built || !built.ok) return null;
+    return {
+      modelId: id, loaderName: target.loader.name, binaryPath, args: built.args,
+      cwd: a._runDir(id), spawnImpl: a._spawnImpl, row: target.row,
+    };
+  }
+
+  /**
+   * Try the resident host. Returns the adapter-shaped result, or null to mean
+   * "run the ordinary spawn-per-call path". Never throws.
+   */
+  async _tryPersistentHost(audioPath, modelId) {
+    try {
+      const ctx = this._persistentContext(audioPath, modelId);
+      if (!ctx) return null;
+      const r = await this.persistentHost.transcribe(audioPath, ctx);
+      if (!r.success) {
+        // Loud, not silent: the row state and the result both carry the reason.
+        log(`EngineManager: persistent=false model=${ctx.modelId} reason=${r.error || 'unknown'}; spawn-per-call`);
+        this._lastPersistentRoute = { modelId: ctx.modelId, persistent: false, reason: r.error || 'unknown' };
+        return null;
+      }
+      log(`EngineManager: persistent=true model=${ctx.modelId}`);
+      this._lastPersistentRoute = { modelId: ctx.modelId, persistent: true, reason: null };
+      return {
+        text: r.text, language: 'en', duration: 0, processingTime: r.processingTime,
+        engine: `local-cpu (${ctx.modelId})`, model: ctx.modelId, persistent: true,
+      };
+    } catch (err) {
+      log('EngineManager: persistent=false (host threw):', err.message);
+      this._lastPersistentRoute = { modelId, persistent: false, reason: err.message };
+      return null;
+    }
+  }
+
+  /** Row state for the resident CPU host: persistent, the reason it is not, and any cooldown. */
+  getPersistentState(modelId) {
+    try { return this.persistentHost.stateFor(modelId); } catch (_e) { return null; }
+  }
+
+  /** Start the resident CPU server for a model before its first dictation. Never throws. */
+  async prewarmCpu(modelId) {
+    try {
+      const ctx = this._persistentContext('', modelId);
+      return ctx ? await this.persistentHost.prewarm(ctx) : false;
+    } catch (_e) { return false; }
+  }
+
+  /** Stop the resident CPU server (app quit). */
+  async disposePersistentHost() {
+    try { await this.persistentHost.dispose(); } catch (_e) { /* quitting */ }
+  }
+
+  /**
    * Does this dispatch need WebM transcoded to WAV first?
    *
    * The sidecar reads WAV only. This has to follow the SAME resolution as
@@ -585,10 +664,20 @@ class EngineManager {
       // still WebGPU; dispatching on activeAdapter in that case sent the audio
       // to the main-process WebGPU adapter, which throws, and lost it.
       const adapter = this._adapterForModel(options.model);
-      const result = await adapter.transcribe(transcribePath, {
-        model: options.model,
-        language: options.language,
-      });
+      let result = null;
+      if (adapter === this.localSidecarAdapter) {
+        result = await this._tryPersistentHost(transcribePath, options.model);
+      }
+      if (!result) {
+        result = await adapter.transcribe(transcribePath, {
+          model: options.model,
+          language: options.language,
+        });
+        if (adapter === this.localSidecarAdapter) {
+          const route = this._lastPersistentRoute;
+          result = { ...result, persistent: false, ...(route && route.modelId === options.model && route.reason ? { persistentFallback: route.reason } : {}) };
+        }
+      }
 
       // "Nothing heard" leaves the previous result recallable, like the clipboard.
       if (result.text?.trim()) {
@@ -598,6 +687,8 @@ class EngineManager {
           engine: result.engine,
           language: result.language,
           model: result.model,
+          ...(typeof result.persistent === 'boolean' ? { persistent: result.persistent } : {}),
+          ...(result.persistentFallback ? { persistentFallback: result.persistentFallback } : {}),
         };
         this._notifyPopup();
       }
@@ -1086,7 +1177,11 @@ class EngineManager {
     // so a window that opens later needs to be able to ask once.
     ipcMain.handle('engine:get-state', async () => {
       await this._readyPromise;
-      return this.state || null;
+      if (!this.state) return null;
+      // The CPU row also says whether the resident host serves it, and why not when it does not.
+      return this.state.engine === 'local'
+        ? { ...this.state, persistentHost: this.getPersistentState(this.state.modelId) }
+        : this.state;
     });
 
     // ── Audio processing (used by CaptureApp via preload) ──
