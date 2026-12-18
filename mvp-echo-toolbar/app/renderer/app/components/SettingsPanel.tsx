@@ -9,18 +9,14 @@ import {
 import { ilog } from '../diag';
 import { callModel, callSelect, getModelBridge, type InstallProgressEvent } from '../model-api';
 import {
-  GROUP_TITLES, blockedReason, canManage, detailLogLines, groupCatalog, jobBusy, jobFailed, needsDownload,
-  normalizeCatalog, normalizeSelection, replyCancelled, replyError, rowStatus, settledJobs,
-  type ModelEntry, type Selection,
+  GROUP_TITLES, blockedReason, detailLogLines, displayName, hiddenIds, jobFailed, needsDownload,
+  normalizeCatalog, normalizeSelection, pickerSection, replyError, rowStatus, settledJobs,
+  type Mode, type ModelEntry, type Selection,
 } from '../model-catalog-view';
-import ModelRow from './ModelRow';
-import ShortcutsRow from './ShortcutsRow';
-import LiveTypingSettings from './LiveTypingSettings';
+import ModelSection from './ModelSection';
 
-/** What a row says about the last click or menu action on it (cleared by the next one). */
+/** What a row says about the last click or removal on it (cleared by the next one). */
 interface CardUi {
-  /** A re-download started from this window is running. */
-  installing?: boolean;
   removing?: boolean;
   /** Why the last action on this row was refused, as main wrote it. */
   error?: string;
@@ -28,20 +24,38 @@ interface CardUi {
 
 type MicReadinessMode = 'keep-ready' | 'release-each';
 
+const MODES: ReadonlyArray<[Mode, string]> = [['recorded', 'Recorded'], ['live', 'Live']];
+
+/** The "Microphone standby" choices: how long the stream is held, or not at all. */
+const HOLDS_MS = [30000, 60000, 120000, 300000, 600000, 1800000, 3600000];
+const RELEASE = 'release';
+export function holdLabel(ms: number): string {
+  if (ms >= 3600000 && ms % 3600000 === 0) return `Keep ready · ${ms / 3600000} hour`;
+  if (ms >= 60000 && ms % 60000 === 0) return `Keep ready · ${ms / 60000} min`;
+  return `Keep ready · ${Math.round(ms / 1000)} sec`;
+}
+
+/** The models main said were chosen before this push, and the ones it says now. */
+const chosenIds = (s: Selection): string[] => [...new Set(
+  [s.choices?.recorded, s.choices?.live, s.choices ? null : s.active?.modelId].filter(Boolean) as string[],
+)];
+
 /** Long enough to cover normal typing, short enough to feel like autosave. */
 const SAVE_DEBOUNCE_MS = 700;
 
+type State = EngineStateRecord & { recordedModelId?: string; liveModelId?: string };
+
 /**
- * The model picker is a PURE VIEW of main's selection controller. One click is
- * one `model:select`; main downloads, verifies and loads, and pushes
- * `model:selection` {rev, active, pending, jobs}. The radio is `active`; a row's
- * phase, percent or red reason is its job. The job lives in main, so closing and
- * reopening this panel mid-download shows it again.
+ * The toolbar card: the model picker, the external server and the options.
  *
- * `engineState` (PopupApp passes it for StatusIndicator) is no longer read here:
- * the selection push is the one observable state.
+ * The picker is a PURE VIEW of main's selection controller. One click is one
+ * `model:select(id, mode)`; main downloads, verifies and loads, and pushes
+ * `model:selection` {rev, active, choices, pending, jobs}. The radio is the
+ * mode's choice; a row's phase, percent or red reason is its job. The job lives
+ * in main, so closing and reopening this panel mid-download shows it again.
+ * `engineState` carries the choices until the first push.
  */
-export default function SettingsPanel(_props: { engineState?: EngineStateRecord | null } = {}) {
+export default function SettingsPanel({ engineState = null }: { engineState?: State | null } = {}) {
   // Starts EMPTY. It used to be seeded with a real LAN address, so the field
   // displayed a URL that had never been saved — the endpoint looked configured
   // while the adapter had none, and selecting a hosted model failed with
@@ -55,13 +69,19 @@ export default function SettingsPanel(_props: { engineState?: EngineStateRecord 
   const [catalogError, setCatalogError] = useState<string | null>(null);
   /** main's selection state (newest `rev`); null until a push or snapshot arrives. */
   const [selection, setSelection] = useState<Selection | null>(null);
+  /** Which hotkey's model the rows are choosing. */
+  const [mode, setMode] = useState<Mode>('recorded');
+  /** The user's own hidden list (app-config); null: the registry's default. */
+  const [savedHidden, setSavedHidden] = useState<string[] | null>(null);
+  const [showHidden, setShowHidden] = useState<Record<string, boolean>>({});
+  const [livePreview, setLivePreview] = useState(true);
+  /** app-config has answered: only then may the hidden list be written. */
+  const appConfigRef = useRef(false);
   /** Only a fallback for which model is chosen, before main has said. */
   const [configModelId, setConfigModelId] = useState('');
   const [cardUi, setCardUi] = useState<Record<string, CardUi>>({});
-  /** Download percent per model for a re-download, from `model:install-progress`. */
+  /** Download percent per model, from `model:install-progress`. */
   const [progress, setProgress] = useState<Record<string, number>>({});
-  /** The row whose hover menu is open. */
-  const [menuId, setMenuId] = useState<string | null>(null);
   // What the last Test Connection actually observed. `null` means never tested,
   // which is a different thing from "not working" and is now shown as such.
   const [endpointProbe, setEndpointProbe] = useState<EndpointProbe | null>(null);
@@ -102,17 +122,23 @@ export default function SettingsPanel(_props: { engineState?: EngineStateRecord 
    * never appears. Clicking a server card, or "Server URL", opens it.
    */
   const [showEndpointForm, setShowEndpointForm] = useState(false);
-  // main's active model; before it has said, the catalog's, then the saved config's.
+  // main's resident model; before it has said, the catalog's, then the saved config's.
   const activeId = selection?.active?.modelId
+    || engineState?.modelId
     || catalog?.find((e) => e.selected)?.id
     || configModelId;
+  /** The model one hotkey uses. An old main with no choices has one model for both. */
+  const chosen = (m: Mode): string => selection?.choices?.[m]
+    || (m === 'recorded' ? engineState?.recordedModelId : engineState?.liveModelId)
+    || activeId;
+  const inUse = new Set([chosen('recorded'), chosen('live')]);
   // The catalog knows which group the chosen model is in; the id prefix is only the
   // fallback for the moment before it has answered.
-  const selectedGroup = catalog?.find((e) => e.id === activeId)?.group;
-  const isLocalMode = !activeId
-    || (selectedGroup ? selectedGroup !== 'server'
-      : activeId.startsWith('local-') || activeId.startsWith('webgpu-'));
-  const endpointFieldsVisible = !isLocalMode || showEndpointForm;
+  const isServer = (id: string) => {
+    const group = catalog?.find((e) => e.id === id)?.group;
+    return group ? group === 'server' : !!id && !id.startsWith('local-') && !id.startsWith('webgpu-');
+  };
+  const endpointFieldsVisible = [...inUse].some(isServer) || showEndpointForm;
 
   /** The facts about a model go to the app log (what the Debug button shows), never the list. */
   const logDetails = useCallback((entry: ModelEntry, event: 'selected' | 'installed') => {
@@ -151,17 +177,16 @@ export default function SettingsPanel(_props: { engineState?: EngineStateRecord 
       if (next.jobs[id].phase === 'ready' && downloadedRef.current.has(id) && entry) logDetails(entry, 'installed');
       downloadedRef.current.delete(id);
     }
-    // What was active before: the last selection, or (first one) the catalog's choice.
-    const was = prev ? (prev.active?.modelId ?? null)
-      : catalogRef.current.length ? (catalogRef.current.find((e) => e.selected)?.id ?? null) : undefined;
-    const now = next.active?.modelId ?? null;
-    const becameActive = was !== undefined && now !== null && now !== was;
-    if (becameActive) {
-      const entry = catalogRef.current.find((e) => e.id === now);
+    // What was chosen before: the last selection, or (first one) the catalog's choice.
+    const was = prev ? chosenIds(prev)
+      : catalogRef.current.length ? catalogRef.current.filter((e) => e.selected).map((e) => e.id) : null;
+    const fresh = was ? chosenIds(next).filter((id) => !was.includes(id)) : [];
+    for (const id of fresh) {
+      const entry = catalogRef.current.find((e) => e.id === id);
       if (entry) logDetails(entry, 'selected');
     }
-    // The files on disk or the chosen row changed: ask the catalog again.
-    if (becameActive || settled.length) void refreshCatalog();
+    // The files on disk or a chosen row changed: ask the catalog again.
+    if (fresh.length || settled.length) void refreshCatalog();
   }, [logDetails, refreshCatalog]);
 
   // The picker lives off main's pushes: one refetch per catalog change, progress
@@ -203,50 +228,28 @@ export default function SettingsPanel(_props: { engineState?: EngineStateRecord 
     void refreshCatalog();
   }, [patchUi, refreshCatalog]);
 
-  /** Every file is fetched again by main (`force`); the working copy stays until the new one is in place. Never selects. */
-  const runRedownload = useCallback(async (entry: ModelEntry) => {
-    setMenuId(null);
-    const bridge = getModelBridge();
-    if (!bridge) return;
-    const id = entry.id;
-    patchUi(id, { installing: true, error: undefined });
-    const reply = await callModel(() => bridge.install(id, entry.variant, { force: true }));
-    if (!aliveRef.current) return;
-    setProgress((prev) => { const { [id]: _gone, ...rest } = prev; return rest; });
-    patchUi(id, { installing: false, error: reply.success || replyCancelled(reply) ? undefined : replyError(reply, 'Install failed') });
-    await refreshCatalog();
-    if (aliveRef.current && reply.success) {
-      const fresh = catalogRef.current.find((x) => x.id === id);
-      if (fresh) logDetails(fresh, 'installed');
-    }
-  }, [patchUi, refreshCatalog, logDetails]);
-
-  const handleMenuRemove = useCallback((entry: ModelEntry) => { setMenuId(null); void runRemove(entry); }, [runRemove]);
-
   /**
-   * One click is one `model:select`. Main does the rest (download, verify, load,
-   * switch) and a newer select supersedes an older one. Nothing is queued or
-   * remembered here. A click does nothing only when it would say nothing new:
-   * a row that cannot run (its reason is already on it), the row main is already
-   * bringing up, or the active model with nothing wrong.
+   * One click is one `model:select` for the mode on screen. Main does the rest
+   * (download, verify, load, switch) and a newer select supersedes an older one.
+   * A click does nothing only when it would say nothing new: a row that cannot
+   * run, the row main is already bringing up, or the mode's model with nothing wrong.
    */
-  const handleSelect = useCallback(async (entry: ModelEntry) => {
-    setMenuId(null);
+  const handleSelect = async (entry: ModelEntry) => {
     // Clicking a server model always opens the endpoint fields, whether or not
     // the selection then works: a refusal is the most likely reason someone needs them.
     if (entry.group === 'server') setShowEndpointForm(true);
     if (blockedReason(entry)) return;
     const sel = selectionRef.current;
-    if (sel?.pending?.modelId === entry.id) return;
+    if (sel?.pending?.modelId === entry.id && (!sel.pending.mode || sel.pending.mode === mode)) return;
     const job = sel ? sel.jobs[entry.id] ?? null : entry.job;
-    if (entry.group !== 'server' && entry.selected && !jobFailed(job) && !needsDownload(entry)) return;
+    if (entry.group !== 'server' && chosen(mode) === entry.id && !jobFailed(job) && !needsDownload(entry)) return;
     const bridge = getModelBridge();
     if (!bridge) return;
     patchUi(entry.id, { error: undefined });
-    const reply = await callSelect(() => withDeadline(bridge.select(entry.id), IPC_REPLY_DEADLINE_MS, 'model:select'));
+    const reply = await callSelect(() => withDeadline(bridge.select(entry.id, mode), IPC_REPLY_DEADLINE_MS, 'model:select'));
     if (!aliveRef.current || reply.accepted) return;
     patchUi(entry.id, { error: reply.reason || 'Selection rejected' });
-  }, [patchUi]);
+  };
 
   // Detect WebGPU on mount
   useEffect(() => {
@@ -297,13 +300,17 @@ export default function SettingsPanel(_props: { engineState?: EngineStateRecord 
     void loadConfig();
   }, []);
 
-  // Load mic readiness from app-config on mount
+  // The options and the hidden list live in app-config.
   useEffect(() => {
     const bridge = (window as any).electron?.ipcRenderer;
     if (!bridge) return;
     boundedIpc(bridge).invoke('app-config:get').then((cfg: any) => {
-      if (cfg?.micReadinessMode) setMicReadinessMode(cfg.micReadinessMode as MicReadinessMode);
-      if (typeof cfg?.micIdleReleaseMs === 'number') setMicIdleReleaseMs(cfg.micIdleReleaseMs);
+      if (!aliveRef.current || !cfg) return;
+      appConfigRef.current = true;
+      if (cfg.micReadinessMode) setMicReadinessMode(cfg.micReadinessMode as MicReadinessMode);
+      if (typeof cfg.micIdleReleaseMs === 'number') setMicIdleReleaseMs(cfg.micIdleReleaseMs);
+      if (typeof cfg.livePreviewWindow === 'boolean') setLivePreview(cfg.livePreviewWindow);
+      if (Array.isArray(cfg.hiddenModels)) setSavedHidden(cfg.hiddenModels.filter((x: unknown) => typeof x === 'string'));
     }).catch(() => {});
   }, []);
 
@@ -372,222 +379,167 @@ export default function SettingsPanel(_props: { engineState?: EngineStateRecord 
     setSettingSaveError(refused);
   }, []);
 
-  const handleMicReadinessMode = useCallback((mode: MicReadinessMode) => {
-    setMicReadinessMode(mode);
-    void saveSetting({ micReadinessMode: mode });
-  }, []);
-
-  const handleMicIdleReleaseMs = useCallback((ms: number) => {
-    setMicIdleReleaseMs(ms);
-    void saveSetting({ micIdleReleaseMs: ms });
-  }, []);
-
-  // --- the picker's view of the catalog ---
-  const viewEntry = (e: ModelEntry): ModelEntry => {
-    const ui = cardUi[e.id];
-    const pct = progress[e.id];
-    const live = (e.state === 'queued' || e.state === 'downloading' || ui?.installing) && Number.isFinite(pct);
-    return {
-      ...e,
-      // The dot is filled for main's active model and nothing else.
-      selected: e.id === activeId,
-      state: live ? 'downloading' : e.state,
-      pct: live ? pct : e.pct,
-    };
+  const setStandby = (value: string) => {
+    const release = value === RELEASE;
+    const readiness: MicReadinessMode = release ? 'release-each' : 'keep-ready';
+    setMicReadinessMode(readiness);
+    if (!release) setMicIdleReleaseMs(Number(value));
+    void saveSetting({ micReadinessMode: readiness, ...(release ? {} : { micIdleReleaseMs: Number(value) }) });
   };
-  const groups = groupCatalog((catalog ?? []).map(viewEntry));
-  const renderRow = (e: ModelEntry) => {
+
+  const toggleLivePreview = () => {
+    setLivePreview(!livePreview);
+    void saveSetting({ livePreviewWindow: !livePreview });
+  };
+
+  // --- the card's view of the catalog ---
+  const viewEntry = (e: ModelEntry): ModelEntry => {
+    const pct = progress[e.id];
+    const live = (e.state === 'queued' || e.state === 'downloading') && Number.isFinite(pct);
+    return { ...e, state: live ? 'downloading' : e.state, pct: live ? pct : e.pct };
+  };
+  const entries = (catalog ?? []).map(viewEntry);
+  const hidden = hiddenIds(entries, savedHidden);
+  const statusOf = (e: ModelEntry) => {
     const ui = cardUi[e.id] ?? {};
-    const job = jobOf(e);
-    const status = rowStatus(e, { job, installing: ui.installing, removing: ui.removing, error: ui.error ?? null });
+    return rowStatus(e, { job: jobOf(e), removing: ui.removing, error: ui.error ?? null });
+  };
+  const setHidden = (next: string[]) => {
+    setSavedHidden(next);
+    if (appConfigRef.current) void saveSetting({ hiddenModels: next });
+  };
+  const hide = (e: ModelEntry) => setHidden([...hidden, e.id]);
+  const show = (e: ModelEntry) => setHidden([...hidden].filter((id) => id !== e.id));
+
+  const gpuMissing = gpuInfo && !gpuInfo.available && !gpuInfo.indeterminate;
+  const section = (group: 'cpu' | 'webgpu', suffix: string | null = null) => (
+    <ModelSection
+      group={group}
+      title={<>{GROUP_TITLES[group]}{suffix && <span className="suffix"> · {suffix}</span>}</>}
+      mode={mode}
+      section={pickerSection(entries, group, mode, hidden, inUse)}
+      statusOf={statusOf}
+      chosenId={chosen(mode)}
+      inUse={inUse}
+      open={!!showHidden[group]}
+      onToggle={() => setShowHidden({ ...showHidden, [group]: !showHidden[group] })}
+      onSelect={handleSelect}
+      onHide={hide}
+      onShow={show}
+      onRemove={runRemove}
+    />
+  );
+  const serverRow = (e: ModelEntry) => {
+    const status = statusOf(e);
+    const picked = e.id === chosen(mode);
     return (
-      <ModelRow
+      <div
         key={e.id}
-        entry={e}
-        status={status}
-        manageable={canManage(e) && !ui.removing && !ui.installing && !jobBusy(job)}
-        menuOpen={menuId === e.id}
-        onSelect={handleSelect}
-        onToggleMenu={(row) => setMenuId((open) => (open === row.id ? null : row.id))}
-        onCloseMenu={() => setMenuId(null)}
-        onRedownload={runRedownload}
-        onRemove={handleMenuRemove}
-      />
+        className={`sv${picked ? ' sel' : ''}${status.pending ? ' pending' : ''}`}
+        role="radio"
+        aria-checked={picked}
+        data-model-id={e.id}
+        data-pending={status.pending ? 'true' : 'false'}
+        onClick={() => handleSelect(e)}
+      >
+        <span className="rad" />
+        <span className="nm"><span className="t">{displayName(e)}</span></span>
+        {status.text && (
+          <span className={`sst ${status.tone}`} data-status="" title={status.title ?? status.text}>{status.text}</span>
+        )}
+      </div>
     );
   };
-  const groupTitle = (text: string, suffix: string | null = null) => (
-    <div className="px-3 pt-2 pb-0.5 text-[9px] font-medium uppercase tracking-wider text-muted-foreground">
-      {text}{suffix && <span className="normal-case tracking-normal"> · {suffix}</span>}
-    </div>
-  );
-  const gpuMissing = gpuInfo && !gpuInfo.available && !gpuInfo.indeterminate;
+  const holds = HOLDS_MS.includes(micIdleReleaseMs) ? HOLDS_MS : [...HOLDS_MS, micIdleReleaseMs].sort((a, b) => a - b);
 
   return (
-    <div className="border-t border-border pb-2">
-      {/* Engine & model: one line per model. Click = pick it (download first if needed). */}
+    <div>
+      <div className="top">
+        <b>Model</b>
+        <div className="seg">
+          {MODES.map(([m, name]) => (
+            <button type="button" key={m} data-mode={m} className={mode === m ? 'on' : ''} aria-pressed={mode === m} onClick={() => setMode(m)}>{name}</button>
+          ))}
+        </div>
+      </div>
+
       <div role="radiogroup" aria-label="Engine and model">
-        {catalog === null && !catalogError && <div className="px-3 pt-2 text-[10px] text-muted-foreground">Loading models...</div>}
-        {catalogError && <p className="px-3 pt-2 text-[10px] text-red-500">{catalogError}</p>}
+        {catalog === null && !catalogError && <div className="hd">Loading models...</div>}
+        {catalogError && <p className="note or-note">{catalogError}</p>}
+        {section('cpu')}
+        {section('webgpu', gpuMissing ? 'not available' : null)}
 
-        {groups.cpu.length > 0 && groupTitle(GROUP_TITLES.cpu)}
-        {groups.cpu.map(renderRow)}
-
-        {groups.webgpu.length > 0 && groupTitle(GROUP_TITLES.webgpu, gpuMissing ? 'not available' : null)}
-        {groups.webgpu.map(renderRow)}
-
-        {groupTitle(GROUP_TITLES.server)}
-        {groups.server.map(renderRow)}
+        <div className="hd">External server</div>
+        {entries.filter((e) => e.group === 'server').map(serverRow)}
         <div
+          className="sv"
           data-model-id="server-url"
           role="button"
           aria-expanded={endpointFieldsVisible}
           onClick={() => setShowEndpointForm((open) => !open)}
-          className="flex items-center gap-2.5 h-[26px] px-3 cursor-pointer hover:bg-muted/50"
         >
-          <span className="w-3 h-3 rounded-full shrink-0 border border-muted-foreground/50" />
-          <span className="flex-1 min-w-0 truncate text-[12px] text-foreground">Server URL…</span>
-          {serverState === 'checking' && <span className="shrink-0 text-[10px] text-muted-foreground">checking…</span>}
+          <span className="rad" />
+          <span className="nm">Server URL…</span>
+          {serverState === 'checking' && <span className="sst">checking…</span>}
         </div>
       </div>
 
-      <div className="space-y-2 px-3 pt-2">
-        {/* Endpoint URL, API key, test: opened by the Server URL row or by a server model */}
-        {endpointFieldsVisible && (
-          <div>
-            <label className="text-[9px] font-medium text-muted-foreground block mb-0.5">
-              Endpoint URL
-            </label>
+      {endpointFieldsVisible && (
+        <div className="form">
+          <label>
+            Endpoint URL
             <input
               type="text"
+              className="mono"
               value={endpointUrl}
               onChange={(e) => { dirtyRef.current = true; setEndpointUrl(e.target.value); }}
               placeholder="http://192.168.1.10:20300/v1/audio/transcriptions"
-              className="w-full px-2 py-1 text-[10px] bg-background border border-border rounded font-mono"
             />
-            {endpointSaveError && (
-              <p className="text-[9px] text-red-500 mt-0.5">Not saved. {endpointSaveError}</p>
-            )}
-          </div>
-        )}
-
-        {endpointFieldsVisible && (
-          <div>
-            <label className="text-[9px] font-medium text-muted-foreground block mb-0.5">
-              API Key
-            </label>
+          </label>
+          {endpointSaveError && <p className="note">Not saved. {endpointSaveError}</p>}
+          <label>
+            API Key
             <input
               type="password"
               value={apiKey}
               onChange={(e) => { dirtyRef.current = true; setApiKey(e.target.value); }}
               placeholder="sk-..."
-              className="w-full px-2 py-1 text-[10px] bg-background border border-border rounded"
             />
-          </div>
-        )}
-
-        {endpointFieldsVisible && (
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                endpointStatus.tone === 'ok' ? 'bg-green-500' :
-                endpointStatus.tone === 'busy' ? 'bg-yellow-500 animate-pulse' :
-                endpointStatus.tone === 'error' ? 'bg-red-500' :
-                'bg-gray-400'
-              }`} />
-              <span className={`text-[9px] font-medium truncate ${
-                endpointStatus.tone === 'ok' ? 'text-green-600' :
-                endpointStatus.tone === 'busy' ? 'text-yellow-600' :
-                endpointStatus.tone === 'error' ? 'text-red-500' :
-                'text-gray-500'
-              }`} title={endpointStatus.label}>
-                {endpointStatus.label}
-              </span>
-              {endpointStatus.detail && (
-                <span className="text-[8px] text-muted-foreground shrink-0">{endpointStatus.detail}</span>
-              )}
-            </div>
-            <button
-              onClick={handleTestConnection}
-              disabled={testingEndpoint}
-              className="px-2 py-0.5 bg-primary text-primary-foreground text-[9px] font-semibold rounded hover:bg-primary/90 disabled:opacity-50"
-            >
-              Test Connection
-            </button>
-          </div>
-        )}
-
-        {settingSaveError && (
-          <p className="text-[9px] text-red-500">Not saved. {settingSaveError}</p>
-        )}
-
-        <ShortcutsRow />
-        <LiveTypingSettings />
-
-        {/* Microphone readiness */}
-        <div>
-          <label className="text-[9px] font-medium text-muted-foreground block mb-0.5">
-            Microphone Readiness
           </label>
-          <button
-            onClick={() => handleMicReadinessMode('keep-ready')}
-            className={`w-full flex items-center px-2 py-1 rounded transition-colors text-left mb-0.5 ${
-              micReadinessMode === 'keep-ready' ? 'bg-primary/10' : 'hover:bg-muted/50'
-            }`}
-          >
-            <div className="flex-1 flex items-center gap-1.5 min-w-0">
-              {micReadinessMode === 'keep-ready'
-                ? <span className="w-1.5 h-1.5 rounded-full bg-green-400 shrink-0" />
-                : <span className="w-1.5 h-1.5 rounded-full border border-muted-foreground/40 shrink-0" />}
-              <span className="text-[10px] text-foreground">Keep ready</span>
-              <span className="text-[8px] text-muted-foreground ml-1">— warm stream, instant repeats, auto-releases after idle</span>
-            </div>
-          </button>
-          <button
-            onClick={() => handleMicReadinessMode('release-each')}
-            className={`w-full flex items-center px-2 py-1 rounded transition-colors text-left ${
-              micReadinessMode === 'release-each' ? 'bg-primary/10' : 'hover:bg-muted/50'
-            }`}
-          >
-            <div className="flex-1 flex items-center gap-1.5 min-w-0">
-              {micReadinessMode === 'release-each'
-                ? <span className="w-1.5 h-1.5 rounded-full bg-green-400 shrink-0" />
-                : <span className="w-1.5 h-1.5 rounded-full border border-muted-foreground/40 shrink-0" />}
-              <span className="text-[10px] text-foreground">Release after each use</span>
-              <span className="text-[8px] text-muted-foreground ml-1">— OS mic indicator off between recordings</span>
-            </div>
-          </button>
-          {micReadinessMode === 'keep-ready' && (
-            <div className="flex flex-wrap items-center gap-1.5 mt-1 px-2">
-              <span className="text-[9px] text-muted-foreground shrink-0">Hold for</span>
-              {([
-                { label: '30s', ms: 30000 },
-                { label: '1m',  ms: 60000 },
-                { label: '2m',  ms: 120000 },
-                { label: '5m',  ms: 300000 },
-                { label: '10m', ms: 600000 },
-                { label: '30m', ms: 1800000 },
-                { label: '1h',  ms: 3600000 },
-              ] as const).map(({ label, ms }) => (
-                <button
-                  key={ms}
-                  onClick={() => handleMicIdleReleaseMs(ms)}
-                  className={`px-1.5 py-0.5 rounded text-[9px] transition-colors ${
-                    micIdleReleaseMs === ms
-                      ? 'bg-primary/10 text-foreground'
-                      : 'hover:bg-muted/50 text-muted-foreground'
-                  }`}
-                >
-                  {micIdleReleaseMs === ms && (
-                    <span className="inline-block w-1 h-1 rounded-full bg-green-400 mr-0.5 align-middle" />
-                  )}
-                  {label}
-                </button>
-              ))}
-            </div>
-          )}
+          <div className="test">
+            <span className={`dot${endpointStatus.tone === 'ok' ? '' : endpointStatus.tone === 'idle' ? ' off' : ` ${endpointStatus.tone}`}`} />
+            <span className={`tiny ${endpointStatus.tone}`} title={endpointStatus.label}>{endpointStatus.label}</span>
+            {endpointStatus.detail && <span className="tiny">{endpointStatus.detail}</span>}
+            <button type="button" className="primary" onClick={handleTestConnection} disabled={testingEndpoint}>Test Connection</button>
+          </div>
         </div>
+      )}
 
+      <div className="hd">Options</div>
+      <div className="or">
+        <span>Live preview window</span>
+        <button
+          type="button"
+          className={`sw${livePreview ? ' on' : ''}`}
+          role="switch"
+          aria-checked={livePreview}
+          aria-label="Live preview window"
+          onClick={toggleLivePreview}
+        />
       </div>
+      <div className="or">
+        <span>Microphone standby</span>
+        <select
+          className="field"
+          data-field="standby"
+          value={micReadinessMode === 'release-each' ? RELEASE : String(micIdleReleaseMs)}
+          onChange={(e) => setStandby(e.target.value)}
+        >
+          {holds.map((ms) => <option key={ms} value={String(ms)}>{holdLabel(ms)}</option>)}
+          <option value={RELEASE}>Release after each use</option>
+        </select>
+      </div>
+      {settingSaveError && <p className="note or-note">Not saved. {settingSaveError}</p>}
     </div>
   );
 }

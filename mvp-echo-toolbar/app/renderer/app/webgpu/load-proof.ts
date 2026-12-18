@@ -19,6 +19,10 @@ import type { LoadResult, LoadSpec, LoaderEnv, LoadedModel } from './loaders/typ
 import type { CanaryClip } from './canary-clip';
 
 export const DEVICE_LOADERS = new Set(['whistle-js', 'fluid-mini', 'cohere']);
+/** Loaders proven on their one production load: canary and silence, no differential run. */
+export const CANARY_ONLY_LOADERS: Readonly<Record<string, string>> = {
+  'nemotron-stream': 'the streaming model is loaded once: default limits were never measured for it',
+};
 /** Loaders whose row can also run on the WASM provider with the same files. */
 export const WASM_REFERENCE_LOADERS = new Set(['whistle-js']);
 export const DEFAULT_CANARY_MAX_WER = 0.15;
@@ -35,8 +39,9 @@ export interface Proof {
 /** Explicit test flag: set by the worker harness. Nothing in the app sets it. */
 export function skipLoadProof(): boolean { return (globalThis as any).__mvpSkipLoadProof === true; }
 
-export function proofKind(loader: string, backend: string): 'none' | 'device' | 'parakeet' {
+export function proofKind(loader: string, backend: string): 'none' | 'device' | 'parakeet' | 'canary' {
   if (!backend.startsWith('webgpu')) return 'none';
+  if (CANARY_ONLY_LOADERS[loader]) return 'canary';
   return DEVICE_LOADERS.has(loader) ? 'device' : loader === 'parakeet-js' ? 'parakeet' : 'none';
 }
 
@@ -68,7 +73,7 @@ export async function runPreProbes(load: Loader, spec: LoadSpec, env: LoaderEnv,
 }
 
 /** After the production load: decode the canary and silence, check WER, silence and the differential. Throws loudly. */
-export async function finishProof(kind: 'device' | 'parakeet', model: LoadedModel, canary: CanaryClip, pre: PreRun[], maxWer = DEFAULT_CANARY_MAX_WER): Promise<Proof> {
+export async function finishProof(kind: 'device' | 'parakeet' | 'canary', model: LoadedModel, canary: CanaryClip, pre: PreRun[], maxWer = DEFAULT_CANARY_MAX_WER, loader = ''): Promise<Proof> {
   const a = await decodeOnce(model, canary);
   const words = normalizeText(a.text);
   const canaryWer = wordErrorRate(normalizeText(canary.reference), words);
@@ -82,6 +87,8 @@ export async function finishProof(kind: 'device' | 'parakeet', model: LoadedMode
   let differential: Differential;
   if (kind === 'parakeet') {
     differential = { state: 'not-possible', reason: 'parakeet.js takes no device, so default-limits vs adapter-max cannot be run; its WASM reference needs a different (int8) encoder file this row does not install' };
+  } else if (kind === 'canary') {
+    differential = { state: 'not-possible', reason: CANARY_ONLY_LOADERS[loader] ?? 'one load only' };
   } else {
     const rep = compareCanaryTexts([{ label: 'adapter-max', text: a.text, ms: a.ms }, ...pre.map((p) => ({ label: p.label, text: p.text, ms: p.ms }))]);
     differential = { state: 'ran', runs: rep.runs, maxWer: rep.maxWer, referenceRan: rep.referenceRan };

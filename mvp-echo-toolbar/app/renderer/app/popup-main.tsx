@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import PopupApp from './PopupApp';
 import './styles/globals.css';
+import './styles/toolbar.css';
 
 console.log('MVP-Echo Toolbar: Popup window starting...');
 

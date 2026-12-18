@@ -144,8 +144,12 @@ describe('9 - a kept recording retries on the model now in use', () => {
     assert.strictEqual(routeRetry(pcm('webgpu-a'), now('webgpu', 'webgpu-a'), 'webgpu-a').rerouted, false);
   });
 
-  test('audio that the current engine cannot take is not rerouted (raw PCM stays off the CPU path, webm stays off the GPU)', () => {
-    assert.strictEqual(routeRetry(pcm('webgpu-a'), now('local', 'local-fast')).rerouted, false);
+  test('raw PCM goes to the CPU model now in use (it takes raw PCM)', () => {
+    assert.strictEqual(routeRetry(pcm('webgpu-a'), now('local', 'local-fast')).modelId, 'local-fast');
+  });
+
+  test('audio that the current engine cannot take is not rerouted (raw PCM stays off a server, webm stays off the GPU)', () => {
+    assert.strictEqual(routeRetry(pcm('webgpu-a'), now('remote', 'srv-b')).rerouted, false);
     assert.strictEqual(routeRetry(webm('local-x'), now('webgpu', 'webgpu-a'), 'webgpu-a').rerouted, false);
   });
 

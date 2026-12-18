@@ -348,14 +348,36 @@ export class InferenceOrchestrator {
     // 600s cap that is 38.4MB copied per transcription for no reason. Transfer
     // detaches `pcm` in this thread — safe because CaptureApp passes a trimmed
     // copy and retains the original separately for the diagnostics WAV.
+    const result = await this.run(
+      { type: 'transcribe', audio: pcm, sampleRate, ...(options?.words ? { words: true } : {}) },
+      'transcription-result',
+      [pcm.buffer],
+    );
+
+    return {
+      text: result.text as string,
+      processingTime: result.processingTime as number,
+      confidence: result.confidence as number | undefined,
+      metrics: result.metrics as Record<string, number> | undefined,
+      ...(Array.isArray(result.words) ? { words: result.words as Array<Record<string, unknown>> } : {}),
+    };
+  }
+
+  /**
+   * A native streaming model: feed it new 16 kHz audio and get everything it has
+   * said since the last `start`. Same health rule as transcribe().
+   */
+  async stream(pcm: Float32Array, o: { start: boolean; end: boolean }): Promise<{ text: string }> {
+    if (!this.worker || !this.modelReady) throw new Error('Model not loaded');
+    const result = await this.run({ type: 'stream', audio: pcm, start: o.start, end: o.end }, 'stream-result', [pcm.buffer]);
+    return { text: String(result.text ?? '') };
+  }
+
+  /** One decode request, counted against the worker's health. */
+  private async run(message: Record<string, unknown>, responseType: string, transfer: Transferable[]): Promise<Record<string, unknown>> {
     let result: Record<string, unknown>;
     try {
-      result = await this.sendMessage(
-        { type: 'transcribe', audio: pcm, sampleRate, ...(options?.words ? { words: true } : {}) },
-        'transcription-result',
-        120000,
-        [pcm.buffer],
-      );
+      result = await this.sendMessage(message, responseType, 120000, transfer);
     } catch (error) {
       // A dead device or a hung worker can leave this still saying ready. A bad
       // input must not cost the loaded model. (A teardown has already cleared
@@ -369,14 +391,7 @@ export class InferenceOrchestrator {
       throw error;
     }
     this.transcribeErrors = 0;
-
-    return {
-      text: result.text as string,
-      processingTime: result.processingTime as number,
-      confidence: result.confidence as number | undefined,
-      metrics: result.metrics as Record<string, number> | undefined,
-      ...(Array.isArray(result.words) ? { words: result.words as Array<Record<string, unknown>> } : {}),
-    };
+    return result;
   }
 
   dispose(): void {

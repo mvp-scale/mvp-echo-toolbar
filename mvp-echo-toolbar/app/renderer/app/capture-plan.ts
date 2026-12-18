@@ -49,6 +49,26 @@ export interface EngineStateRecord {
   userSelectSeq?: number;
   /** Bytes in flight for `modelId`. Non-null only while status is 'downloading'. */
   progress?: { loaded: number; total: number; pct: number; at?: number } | null;
+  /**
+   * The user's two choices. `modelId` above is the RESIDENT model (the one GPU
+   * slot). Absent (older record): both are `modelId`.
+   */
+  recordedModelId?: string;
+  liveModelId?: string;
+}
+
+export type CaptureMode = 'recorded' | 'live';
+
+/** The id namespace is the routing table; mirrors engineForModel in stt/engine-state.js (asserted by test). */
+export function engineOf(modelId: string): EngineStateRecord['engine'] {
+  if (modelId.startsWith('webgpu-')) return 'webgpu';
+  if (modelId.startsWith('local-')) return 'local';
+  return 'remote';
+}
+
+/** The model the user chose for this mode. */
+export function choiceFor(state: EngineStateRecord, mode: CaptureMode): string {
+  return (mode === 'live' ? state.liveModelId : state.recordedModelId) || state.modelId;
 }
 
 export interface CapturePlan {
@@ -75,13 +95,16 @@ export interface CapturePlan {
    * A wait is not an error and must not be dressed as one.
    */
   readonly blockedKind: 'error' | 'wait' | null;
+  /** Blocked only because this GPU model is not the resident one: ask main to swap it in. */
+  readonly swapTo?: string;
 }
 
 export function planCapture(
   state: EngineStateRecord,
-  { orchestratorReady = false }: { orchestratorReady?: boolean } = {},
+  { orchestratorReady = false, mode = 'recorded' }: { orchestratorReady?: boolean; mode?: CaptureMode } = {},
 ): CapturePlan {
-  const selectedModelId = state.modelId;
+  const selectedModelId = choiceFor(state, mode);
+  const engine = selectedModelId === state.modelId ? state.engine : engineOf(selectedModelId);
 
   // The WebGPU path needs its worker warm, because inference runs in the
   // renderer against raw PCM. If it is not warm, the recording does NOT happen.
@@ -95,16 +118,21 @@ export function planCapture(
   //
   // Waiting is the honest behaviour. If the user wants the CPU engine, that is
   // one click, and it is their click to make.
-  if (state.engine === 'webgpu' && !(orchestratorReady && state.status === 'ready')) {
+  const resident = selectedModelId === state.modelId;
+  if (engine === 'webgpu' && !(resident && orchestratorReady && state.status === 'ready')) {
     // One message used to cover all of these, and it said "ready shortly" —
     // true for a 20s warm start, a lie during a 90s download, and simply wrong
     // when the GPU cannot run at all. Each state now says what is actually
     // happening and what the user can do about it.
     const unusable = state.gpu === 'unusable';
+    // Another model holds the GPU slot: this one has to be swapped in first.
+    const swapTo = !resident && !unusable ? selectedModelId : undefined;
     const pct = state.progress?.pct;
     let reason: string;
     if (unusable) {
       reason = 'GPU unavailable — select the CPU engine in Settings to record';
+    } else if (swapTo) {
+      reason = 'Switching GPU model: not recording yet, press again shortly';
     } else if (state.status === 'failed') {
       const what = state.failure?.kind === 'transport' ? 'Could not get the GPU model' : 'GPU model failed to load';
       reason = `${what}. Press again in a few seconds to retry, or choose CPU in Settings.`;
@@ -117,22 +145,23 @@ export function planCapture(
     }
 
     return Object.freeze({
-      engine: state.engine,
-      modelId: state.modelId,
+      engine,
+      modelId: selectedModelId,
       mode: 'raw-pcm' as const,
       selectedModelId,
       blocked: true,
       reason,
-      blockedKind: (unusable || state.status === 'failed' ? 'error' : 'wait') as 'error' | 'wait',
+      blockedKind: (unusable || (!swapTo && state.status === 'failed') ? 'error' : 'wait') as 'error' | 'wait',
+      ...(swapTo ? { swapTo } : {}),
     });
   }
 
   return Object.freeze({
-    engine: state.engine,
-    modelId: state.modelId,
-    // Raw PCM only for in-renderer inference; everything dispatched to the main
-    // process goes as webm, which is what those adapters accept.
-    mode: (state.engine === 'webgpu' ? 'raw-pcm' : 'webm') as 'raw-pcm' | 'webm',
+    engine,
+    modelId: selectedModelId,
+    // Raw PCM for every engine that runs here (GPU in this window, CPU fed by
+    // PCM windows); only a server takes the recorder's webm.
+    mode: (engine === 'remote' ? 'webm' : 'raw-pcm') as 'raw-pcm' | 'webm',
     selectedModelId,
     blocked: false,
     reason: null,
@@ -153,27 +182,31 @@ export interface RetryRoute {
  * Where "Retry last recording" goes. A kept recording freezes its plan at record
  * start, which is right for a switch mid-recording but wrong for a retry minutes
  * later: after the user moved off a model that failed, retrying on it fails
- * again. The retry runs on the model now in use when the audio can go there.
+ * again. While its model is still one of the two choices it stays there;
+ * otherwise the retry runs on the Recorded choice when the audio can go there.
  *
- *   engine audio (webm)  -> the selected CPU or server model
- *   raw PCM              -> the GPU model that is loaded (else the selected one)
+ *   raw PCM              -> a CPU or GPU model (the loaded one, when it is the resident choice)
+ *   webm                 -> a CPU or server model
  *
- * Audio the current engine cannot take (raw PCM on the CPU path, webm on the
- * GPU) keeps its plan: it is never converted or silently moved across engines.
+ * Audio the target cannot take (raw PCM for a server, webm for the GPU) keeps
+ * its plan: it is never converted or silently moved.
  */
 export function routeRetry(
   job: { plan: { modelId: string }; pcm?: unknown; webm?: unknown },
-  state: Pick<EngineStateRecord, 'engine' | 'modelId'> | null,
+  state: Pick<EngineStateRecord, 'engine' | 'modelId' | 'recordedModelId' | 'liveModelId'> | null,
   loadedGpuModelId?: string | null,
 ): RetryRoute {
   const from = job.plan.modelId;
   const same: RetryRoute = { modelId: from, rerouted: false, from };
-  if (!state) return same;
+  if (!state || from === state.recordedModelId || from === state.liveModelId) return same;
+  const want = state.recordedModelId || state.modelId;
+  const kind = engineOf(want);
   let target: string | null = null;
   if (job.pcm) {
-    if (state.engine === 'webgpu') target = loadedGpuModelId || state.modelId;
-  } else if (state.engine === 'local' || state.engine === 'remote') {
-    target = state.modelId;
+    if (kind === 'local') target = want;
+    else if (kind === 'webgpu') target = want === state.modelId && loadedGpuModelId ? loadedGpuModelId : want;
+  } else if (kind === 'local' || kind === 'remote') {
+    target = want;
   }
   if (!target || target === from) return same;
   return { modelId: target, rerouted: true, from };

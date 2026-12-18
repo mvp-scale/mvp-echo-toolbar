@@ -25,9 +25,21 @@ import * as L from '../../scripts/app-check-lib.mjs';
 const require = createRequire(import.meta.url);
 const { createFakeRemote } = require('../../testkit/fake-remote.js');
 const REGISTRY = require('../../app/stt/model-registry.json');
-const ROWS = REGISTRY.models.map((m) => m.id); // the 12 registry rows
+const ROWS = REGISTRY.models.map((m) => m.id);
 // Rows that ship a runtime but no way to get a working model here must fail with one line and change nothing.
 const BLOCKED = REGISTRY.models.filter((m) => ['unavailable', 'retired'].includes(m.status)).map((m) => m.id);
+// The picker (approved mock-up picker-v3) lists a row in a mode only when it can run there, and
+// tucks these under "N hidden" until the user shows them. Blocked rows are not listed at all.
+const HIDDEN_DEFAULT = ['local-cohere-nano', 'local-fluid-speech-pro', 'local-parakeet-redux', 'local-whistle',
+  'webgpu-cohere-nano', 'webgpu-phonon-2.5-en', 'webgpu-whistle-gpu'];
+const SELECTABLE = ROWS.filter((id) => !BLOCKED.includes(id));
+const inMode = (id, mode) => REGISTRY.models.find((m) => m.id === id).ratings?.[mode]?.speed?.stars !== null;
+const listedIn = (mode) => SELECTABLE.filter((id) => inMode(id, mode));
+/** The mode a row's click is tested in: Recorded, unless it is a Live-only model. */
+const modeFor = (id) => (inMode(id, 'recorded') ? 'recorded' : 'live');
+/** Rows on a fresh card: the visible Recorded models and "Server URL…". */
+const FRESH_ROWS = listedIn('recorded').filter((id) => !HIDDEN_DEFAULT.includes(id)).length + 1;
+const sorted = (a) => [...a].sort();
 // The only rows whose load proof can pass on this box: Whistle through the (fake) Cactus runner.
 // Redux installs from its (fake) official archive, but its scaled files are not ONNX, so sherpa
 // refuses them: that is the clean-failure path, like Fluid Pro. GPU rows end the same way.
@@ -54,10 +66,11 @@ const shot = async (app, name, rowId) => {
 /** The picker as the user sees it, plus main's own view of the selection. */
 async function snapshot(app) {
   const rows = await L.readRows(app);
+  const mode = await app.popup.eval(`document.querySelector('button[data-mode][aria-pressed="true"]')?.dataset.mode ?? 'recorded'`);
   const sel = await app.popup.eval('window.electron.model.selection()');
   let saved = null;
   try { saved = JSON.parse(fs.readFileSync(path.join(app.userData, 'engine-state.json'), 'utf8')); } catch { /* not written yet */ }
-  return { rows, sel, saved };
+  return { rows, mode, sel, saved };
 }
 
 /** Wait until main has no pending job and every row is settled; return the snapshot. */
@@ -77,8 +90,11 @@ async function settle(app, { timeout = 45000 } = {}) {
 function invariants(s, where) {
   const checked = s.rows.filter((r) => r.checked && r.id !== 'server-url');
   assert.strictEqual(checked.length, 1, `${where}: exactly one radio dot, got [${checked.map((r) => r.id)}]`);
-  assert.strictEqual(checked[0].id, s.sel.active.modelId, `${where}: radio dot (${checked[0].id}) must equal the active model (${s.sel.active.modelId})`);
-  if (s.saved) assert.strictEqual(s.saved.modelId, s.sel.active.modelId, `${where}: saved selection must equal the active model`);
+  assert.strictEqual(checked[0].id, s.sel.choices[s.mode], `${where}: radio dot (${checked[0].id}) must equal the ${s.mode} choice (${s.sel.choices[s.mode]})`);
+  if (s.saved) {
+    assert.strictEqual(s.saved.modelId, s.sel.active.modelId, `${where}: saved resident model must equal the active model`);
+    assert.deepStrictEqual({ recorded: s.saved.recordedModelId, live: s.saved.liveModelId }, s.sel.choices, `${where}: saved choices must equal main's`);
+  }
   assert.ok(!s.rows.some((r) => r.pending), `${where}: no row may stay pending`);
   assert.ok(!s.sel.pending, `${where}: no pending selection may remain`);
   for (const r of s.rows) assert.ok(r.status.length <= 80, `${where}: ${r.id} status is one short line (${r.status.length} chars)`);
@@ -95,12 +111,16 @@ async function noStrayState(app, fh, where) {
 
 /** Click a row, wait for the outcome, return what happened. */
 async function clickAndSettle(app, id) {
-  const before = (await snapshot(app)).sel.active.modelId;
+  const start = await snapshot(app);
+  const { mode } = start;
+  const other = mode === 'recorded' ? 'live' : 'recorded';
+  const before = start.sel.choices[mode];
   const t0 = Date.now();
   assert.ok(await L.clickRow(app, id), `row ${id} exists`);
   await L.sleep(60);
   const s = await settle(app);
-  const after = s.sel.active.modelId;
+  const after = s.sel.choices[mode];
+  assert.strictEqual(s.sel.choices[other], start.sel.choices[other], `clicking ${id} in ${mode} must not move the ${other} choice`);
   const row = s.rows.find((r) => r.id === id);
   const job = s.sel.jobs?.[id];
   const outcome = after === id && before !== id ? 'became-active' : before === id ? 'already-active' : 'unchanged';
@@ -174,7 +194,7 @@ launchSuite('app check (CPU start): real Electron app, real popup DOM', { remote
     const probeBefore = probes();
     for (let i = 0; i < 3; i++) {
       await app.popup.eval(`window.__t0 = performance.now(); window.__done = null; window.__mo?.disconnect();
-        window.__mo = new MutationObserver(() => { if (!window.__done && document.querySelectorAll('[data-model-id]').length >= 12 && !/Loading models/.test(document.body.innerText)) window.__done = performance.now() - window.__t0; });
+        window.__mo = new MutationObserver(() => { if (!window.__done && document.querySelectorAll('[data-model-id]').length >= ${FRESH_ROWS} && !/Loading models/.test(document.body.innerText)) window.__done = performance.now() - window.__t0; });
         window.__mo.observe(document.body, { subtree: true, childList: true, characterData: true }); 0`);
       await L.clickButton(app, 'Settings');
       await L.waitFor(() => app.popup.eval('window.__done'), { timeout: 20000, what: 'the full model list' });
@@ -190,15 +210,29 @@ launchSuite('app check (CPU start): real Electron app, real popup DOM', { remote
     await shot(app, 'settings-gpu-group', 'webgpu-whistle');
   });
 
-  test('the list shows the 12 registry rows, the radio dot is the active model, one line per row', async () => {
+  test('the fresh list: default rows visible, the rest under "N hidden", radio dot on the Recorded choice, one line per row', async () => {
     const { app } = ctx;
     const s = await settle(app);
-    for (const id of ROWS) assert.ok(s.rows.some((r) => r.id === id), `row ${id} is listed`);
+    const ids = s.rows.map((r) => r.id);
+    assert.deepStrictEqual(sorted(ids), sorted([...listedIn('recorded').filter((id) => !HIDDEN_DEFAULT.includes(id)), 'server-url']));
+    assert.deepStrictEqual(sorted(await L.readHidden(app)), sorted(listedIn('recorded').filter((id) => HIDDEN_DEFAULT.includes(id))));
     assert.strictEqual(s.sel.active.modelId, 'local-fast');
+    assert.deepStrictEqual(s.sel.choices, { recorded: 'local-fast', live: 'local-fast' });
     invariants(s, 'initial');
     for (const r of s.rows) assert.ok(r.name.length > 0 && r.name.length <= 28, `${r.id}: compact name "${r.name}"`);
-    const buttons = await app.popup.eval(`[...document.querySelectorAll('[data-model-id]')].flatMap((r) => [...r.querySelectorAll('button')].map((b) => b.textContent.trim()))`);
-    assert.ok(!buttons.some((t) => /Install|Verify/i.test(t)), 'no Install / Verify buttons in the list');
+    const buttons = await app.popup.eval(`[...document.querySelectorAll('[data-model-id], [data-hidden-id]')].flatMap((r) => [...r.querySelectorAll('button')].map((b) => (b.getAttribute('aria-label') || b.textContent).trim()))`);
+    assert.ok(buttons.length > 0 && !buttons.some((t) => /Install|Verify/i.test(t)), 'no Install / Verify buttons in the list');
+  });
+
+  test('every hidden row can be shown again; blocked rows are not listed in either mode', async () => {
+    const { app } = ctx;
+    await L.showAllHidden(app);
+    for (const mode of ['live', 'recorded']) {
+      assert.ok(await L.setMode(app, mode), `${mode} switch`);
+      const ids = (await L.readRows(app)).map((r) => r.id);
+      assert.deepStrictEqual(sorted(ids), sorted([...listedIn(mode), 'server-url']), `${mode}: the listed rows`);
+      assert.deepStrictEqual(await L.readHidden(app), [], `${mode}: nothing left hidden`);
+    }
   });
 
   test('real CPU transcription through the real app (ffmpeg + sherpa-onnx + Parakeet 110m)', async (t) => {
@@ -212,31 +246,42 @@ launchSuite('app check (CPU start): real Electron app, real popup DOM', { remote
     assert.ok(overlap >= 0.8, `transcript matches the reference (word overlap ${(overlap * 100).toFixed(0)}%)`);
   });
 
-  test('click each of the 12 rows: ready rows install and load, blocked rows fail with one line and change nothing', async () => {
+  test('click each listed row: ready rows install and load, others fail with one line and change nothing', async () => {
     const { app, fh } = ctx;
-    for (const id of ROWS) {
-      const getsBefore = fh.host.requestsFor(id).filter((q) => q.method === 'GET').length;
+    for (const id of SELECTABLE) {
+      assert.ok(await L.setMode(app, modeFor(id)));
       const r = await clickAndSettle(app, id);
       invariants(r.snapshot, `cpu-start click ${id}`);
       if (LOADS.includes(id)) {
         assert.strictEqual(r.outcome, 'became-active', `${id}: a ready CPU row installs, loads and becomes active (job ${r.jobPhase}: ${r.jobReason})`);
         assert.strictEqual(r.jobPhase, 'ready', `${id}: the load proof passed`);
       } else if (r.outcome === 'unchanged') {
-        assert.strictEqual(r.after, 'local-fast', `${id}: a failed switch must leave the previous model active`);
+        assert.strictEqual(r.after, 'local-fast', `${id}: a failed switch must leave the previous model chosen`);
         assert.ok(r.status.length > 0, `${id}: the row says why (one short line)`);
       }
-      if (BLOCKED.includes(id)) {
-        assert.strictEqual(r.outcome, 'unchanged', `${id}: a blocked row changes nothing`);
-        assert.strictEqual(fh.host.requestsFor(id).filter((q) => q.method === 'GET').length, getsBefore, `${id}: a blocked row downloads nothing`);
-      }
       report.matrix.push({ start: 'cpu', row: id, outcome: r.outcome, activeAfter: r.after, ms: r.ms, line: r.status, phase: r.jobPhase, reason: r.jobReason });
-      if (id === 'webgpu-fluid-speech-pro') await shot(app, 'row-failed-gpu', id);
+      if (id === 'webgpu-parakeet-0.6b') await shot(app, 'row-failed-gpu', id);
       if (id === 'local-fluid-speech-pro') await shot(app, 'row-failed-cpu', id);
       if (r.after !== 'local-fast') await clickAndSettle(app, 'local-fast');
     }
+    await L.setMode(app, 'recorded');
     const became = report.matrix.filter((m) => m.start === 'cpu' && m.row !== 'local-fast' && m.outcome === 'became-active').map((m) => m.row);
     assert.deepStrictEqual(became, LOADS, 'only the rows that can pass a real load proof here become active');
     await noStrayState(app, fh, 'after the cpu-start matrix');
+  });
+
+  test('blocked rows are refused by main too: one line, nothing downloaded, nothing changed', async () => {
+    const { app, fh } = ctx;
+    for (const id of BLOCKED) {
+      const before = (await snapshot(app)).sel.choices;
+      for (const mode of ['recorded', 'live']) {
+        const r = await app.popup.eval(`window.electron.model.select(${JSON.stringify(id)}, ${JSON.stringify(mode)})`);
+        assert.strictEqual(r.accepted, false, `${id}: a blocked row is refused`);
+        assert.ok(r.reason && !r.reason.includes('\n'), `${id}: says why`);
+      }
+      assert.deepStrictEqual((await settle(app)).sel.choices, before, `${id}: a blocked row changes nothing`);
+      assert.strictEqual(fh.host.requestsFor(id).filter((q) => q.method === 'GET').length, 0, `${id}: a blocked row downloads nothing`);
+    }
   });
 
   test('an archive row installs from its (generated) archive over loopback: listed files only, nothing else left', async () => {
@@ -304,26 +349,27 @@ launchSuite('app check (remote start): a saved server is the starting selection'
   test('the radio dot is the saved server model, and every row click ends in a consistent state', async () => {
     const { app } = ctx;
     await L.clickButton(app, 'Settings');
-    await L.waitFor(() => app.popup.eval(`document.querySelectorAll('[data-model-id]').length >= 13 && !/Loading models/.test(document.body.innerText)`), { timeout: 20000 });
+    await L.waitFor(() => app.popup.eval(`document.querySelectorAll('[data-model-id]').length >= ${FRESH_ROWS + 1} && !/Loading models/.test(document.body.innerText)`), { timeout: 20000 });
+    await L.showAllHidden(app);
     const s0 = await settle(app);
     assert.strictEqual(s0.sel.active.modelId, 'srv-a');
     invariants(s0, 'remote initial');
     await shot(app, 'remote-active', 'srv-a');
-    for (const id of ROWS) {
-      const getsBefore = ctx.fh.host.requestsFor(id).filter((q) => q.method === 'GET').length;
+    for (const id of SELECTABLE) {
+      // A Live-only model is clicked in Live, after the server is chosen for Live too.
+      const mode = modeFor(id);
+      assert.ok(await L.setMode(app, mode));
+      if ((await snapshot(app)).sel.choices[mode] !== 'srv-a') await clickAndSettle(app, 'srv-a');
       const r = await clickAndSettle(app, id);
       invariants(r.snapshot, `remote-start click ${id}`);
       if (LOADS.includes(id)) {
         assert.strictEqual(r.outcome, 'became-active', `${id}: a ready CPU row installs, loads and becomes active (job ${r.jobPhase}: ${r.jobReason})`);
         assert.strictEqual(r.jobPhase, 'ready', `${id}: the load proof passed`);
       } else if (r.outcome === 'unchanged') assert.strictEqual(r.after, 'srv-a', `${id}: a failed switch returns to the remote server`);
-      if (BLOCKED.includes(id)) {
-        assert.strictEqual(r.outcome, 'unchanged', `${id}: a blocked row changes nothing`);
-        assert.strictEqual(ctx.fh.host.requestsFor(id).filter((q) => q.method === 'GET').length, getsBefore, `${id}: a blocked row downloads nothing`);
-      }
       report.matrix.push({ start: 'remote', row: id, outcome: r.outcome, activeAfter: r.after, ms: r.ms, line: r.status, phase: r.jobPhase, reason: r.jobReason });
       if (r.after !== 'srv-a') await clickAndSettle(app, 'srv-a');
     }
+    await L.setMode(app, 'recorded');
     await noStrayState(app, ctx.fh, 'after the remote-start matrix');
   });
 
@@ -359,7 +405,7 @@ describe('app check: model list stays fast with an unresponsive configured serve
       const t0 = Date.now();
       await L.clickButton(app, 'Settings');
       await shot(app, 'loading-models');
-      await L.waitFor(() => app.popup.eval(`document.querySelectorAll('[data-model-id]').length >= 13 && !/Loading models/.test(document.body.innerText)`), { timeout: 5000, what: 'the full model list' });
+      await L.waitFor(() => app.popup.eval(`document.querySelectorAll('[data-model-id]').length >= ${FRESH_ROWS} && !/Loading models/.test(document.body.innerText)`), { timeout: 5000, what: 'the full model list' });
       const ms = Date.now() - t0;
       report.timings.listWithUnresponsiveServerMs = ms;
       assert.ok(ms < 500, `the list took ${ms} ms to appear behind an unresponsive server`);
@@ -379,7 +425,7 @@ describe('app check: no usable GPU at all', { skip: missing.length ? 'prerequisi
       await app.openPopup();
       await L.sleep(800);
       await L.clickButton(app, 'Settings');
-      await L.waitFor(() => app.popup.eval(`document.querySelectorAll('[data-model-id]').length >= 13`), { timeout: 15000 });
+      await L.waitFor(() => app.popup.eval(`document.querySelectorAll('[data-model-id]').length >= ${FRESH_ROWS}`), { timeout: 15000 });
       const r = await clickAndSettle(app, 'webgpu-parakeet-0.6b');
       invariants(r.snapshot, 'no-gpu click');
       assert.strictEqual(r.after, 'local-fast');
@@ -411,5 +457,167 @@ describe('app check: the network guard really blocks and records non-loopback re
     } finally {
       await app.quit(); await fh.close();
     }
+  });
+});
+
+// Chromium's fake microphone: the capture window's getUserMedia "hears" the sample, on a loop.
+const FAKE_MIC = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-audio-capture=${SAMPLE}`];
+/** Longer than the looped 6.6 s sample, so one whole pass is heard wherever the loop stood. */
+const SPEAK_MS = 8500;
+
+describe('app check: card views, per-mode choices across a restart, dictation from a fake microphone', { skip: missing.length ? `prerequisites missing: ${missing.join(', ')}` : false, timeout: 300000 }, () => {
+  const ctx = {};
+  const launch = async (reuseDir = null) => {
+    // Typing into the focused window is Windows-only: here a Live session ends on the clipboard.
+    const preseed = reuseDir ? undefined : ({ userData }) => fs.writeFileSync(path.join(userData, 'app-config.json'), JSON.stringify({ liveTypingEnabled: false }));
+    ctx.app = await L.launchApp({ modelBase: ctx.fh.base, binDir: ctx.res, electronArgs: FAKE_MIC, reuseDir, preseed });
+    await ctx.app.openPopup();
+    await L.sleep(800);
+    await ctx.app.popup.eval(`window.__errors = []; addEventListener('error', (e) => window.__errors.push(String(e.message))); addEventListener('unhandledrejection', (e) => window.__errors.push(String(e.reason))); 0`);
+  };
+  before(async () => {
+    ctx.fh = await L.startFakeHost();
+    ctx.res = L.makeResources();
+    await launch();
+  });
+  after(async () => {
+    if (ctx.app) await ctx.app.quit();
+    if (ctx.fh) await ctx.fh.close();
+    if (ctx.res) fs.rmSync(ctx.res, { recursive: true, force: true });
+  });
+
+  const inPopup = (expr) => ctx.app.popup.eval(expr);
+  const has = (selector) => inPopup(`!!document.querySelector(${JSON.stringify(selector)})`);
+  const popupHeightNow = async () => JSON.parse(await ctx.app.mainEval('JSON.stringify(globalThis.__appCheck.windows())')).find((w) => w.url.endsWith('/popup.html')).bounds.height;
+  const appConfig = () => JSON.parse(fs.readFileSync(path.join(ctx.app.userData, 'app-config.json'), 'utf8'));
+  const openSettings = async () => {
+    if (!(await has('[role=radiogroup]'))) await L.clickButton(ctx.app, 'Settings');
+    await L.waitFor(() => inPopup(`document.querySelectorAll('[data-model-id]').length > 1 && !/Loading models/.test(document.body.innerText)`), { what: 'the model list' });
+  };
+  const checkedRow = async () => (await L.readRows(ctx.app)).find((r) => r.checked)?.id;
+
+  test('Settings, Help and Debug open (the popup grows) and close', async () => {
+    const { app } = ctx;
+    const small = await popupHeightNow();
+    await openSettings();
+    await L.waitFor(async () => (await popupHeightNow()) > small, { timeout: 5000, what: 'the popup to grow for Settings' });
+    assert.ok(await L.clickButton(app, '?'), 'the Help button');
+    await L.waitFor(() => has('[data-testid="help-view"]'), { what: 'Help' });
+    assert.ok(await inPopup(`document.querySelectorAll('[data-shortcut]').length >= 2`), 'Help lists the shortcuts');
+    await L.clickButton(app, '?');
+    await L.waitFor(() => has('[role=radiogroup]'), { what: 'Help to go back to Settings' });
+    await L.clickButton(app, 'Debug');
+    await L.waitFor(() => has('[data-testid="debug-view"]'), { what: 'Debug' });
+    await L.clickButton(app, 'Debug');
+    await L.waitFor(async () => !(await has('[data-testid="debug-view"]')), { what: 'Debug to close' });
+    await L.waitFor(async () => (await popupHeightNow()) === small, { timeout: 5000, what: 'the popup to shrink back' });
+    assert.deepStrictEqual(await inPopup('window.__errors'), [], 'no error in the popup');
+  });
+
+  test('Recorded and Live are two choices; a hidden row stays hidden until shown', async () => {
+    const { app } = ctx;
+    await openSettings();
+    // Show a row that is hidden by default, choose it for Recorded only.
+    await L.readHidden(app);
+    await inPopup(`document.querySelector('[data-hidden-id="local-whistle"] button[aria-label="Show"]').click()`);
+    await L.waitFor(() => has('[data-model-id="local-whistle"]'), { what: 'the shown row' });
+    const picked = await clickAndSettle(app, 'local-whistle');
+    assert.strictEqual(picked.outcome, 'became-active', `whistle loads (${picked.jobReason})`);
+    assert.strictEqual(await checkedRow(), 'local-whistle');
+    assert.ok(await L.setMode(app, 'live'));
+    assert.strictEqual(await checkedRow(), 'local-fast', 'Live keeps its own model');
+    assert.ok(await L.setMode(app, 'recorded'));
+    assert.strictEqual(await checkedRow(), 'local-whistle');
+    // Hide one that is visible by default.
+    await inPopup(`document.querySelector('[data-model-id="local-parakeet-v2"] button[aria-label="Hide this model"]').click()`);
+    await L.waitFor(() => appConfig().hiddenModels?.includes('local-parakeet-v2'), { what: 'the hidden list to be saved' });
+    assert.ok(!appConfig().hiddenModels.includes('local-whistle'), 'the shown row left the saved hidden list');
+    assert.ok(!(await has('[data-model-id="local-parakeet-v2"]')));
+    assert.ok((await L.readHidden(app)).includes('local-parakeet-v2'));
+  });
+
+  test('both choices and the hidden list survive a restart', async () => {
+    await ctx.app.quit({ keep: true });
+    await launch(ctx.app.dir);
+    await openSettings();
+    const sel = await inPopup('window.electron.model.selection()');
+    assert.deepStrictEqual(sel.choices, { recorded: 'local-whistle', live: 'local-fast' });
+    assert.strictEqual(await checkedRow(), 'local-whistle');
+    assert.ok(await has('[data-model-id="local-whistle"]'), 'the shown row is still shown');
+    assert.ok(!(await has('[data-model-id="local-parakeet-v2"]')), 'the hidden row is still hidden');
+    await L.setMode(ctx.app, 'live');
+    assert.strictEqual(await checkedRow(), 'local-fast');
+    await L.setMode(ctx.app, 'recorded');
+  });
+
+  test('CPU recorded dictation: hotkey, fake microphone, raw PCM to sherpa-onnx, clipboard', async (t) => {
+    if (!ctx.res) return t.skip('no Linux sherpa-onnx / ffmpeg');
+    const { app } = ctx;
+    await openSettings();
+    const back = await clickAndSettle(app, 'local-fast'); // Whistle here is a fake runner: dictate on the real engine
+    assert.strictEqual(back.after, 'local-fast');
+    const mark = app.log().length;
+    assert.ok(await app.mainEval(`globalThis.__appCheck.press('Z')`), 'the dictation hotkey is registered');
+    await L.sleep(SPEAK_MS);
+    await app.mainEval(`globalThis.__appCheck.press('Z')`);
+    // "✓ N chars · rec …" is written only for a raw-PCM recording (the webm path says nothing).
+    const line = await L.waitFor(() => app.log().slice(mark).match(/✓ \d+ chars · rec [\d.]+s .*copied/)?.[0], { timeout: 60000, what: 'the dictation to finish' });
+    report.timings.dictationLine = line;
+    const last = await inPopup('window.electronAPI.getLastTranscription()');
+    assert.ok(wordOverlap(last.text) >= 0.8, `the dictated text matches the sample (${(wordOverlap(last.text) * 100).toFixed(0)}%)`);
+    assert.strictEqual(await app.mainEval('globalThis.__appCheck.clipboard()'), last.text, 'the text is on the clipboard');
+  });
+
+  test('CPU live session from the same microphone: Silero VAD loads and runs under onnxruntime-web', async (t) => {
+    if (!ctx.res) return t.skip('no Linux sherpa-onnx / ffmpeg');
+    const { app } = ctx;
+    await app.capture.eval(`window.__fetched = []; { const f = window.fetch.bind(window); window.fetch = async (u, ...a) => { const r = await f(u, ...a); window.__fetched.push({ url: String(u), ok: r.ok }); return r; }; } 0`);
+    const mark = app.log().length;
+    assert.ok(await app.mainEval(`globalThis.__appCheck.press('X')`), 'the live hotkey is registered');
+    await L.sleep(SPEAK_MS);
+    await app.mainEval(`globalThis.__appCheck.press('X')`);
+    const done = await L.waitFor(() => app.log().slice(mark).match(/live: (\d+) chars · (\d+) chunks · (\d+) failed · copied/), { timeout: 60000, what: 'the live session to finish' });
+    report.timings.liveLine = done[0];
+    assert.ok(Number(done[1]) > 0, 'the live session produced text');
+    assert.strictEqual(done[3], '0', 'no live chunk failed');
+    assert.ok(!/Silero VAD unavailable/.test(app.log().slice(mark)), `Silero fell back to the energy gate: ${app.log().slice(mark).match(/.*Silero.*/)?.[0]}`);
+    const fetched = await app.capture.eval('window.__fetched');
+    assert.ok(fetched.some((f) => /silero_vad[^/]*\.onnx$/.test(f.url) && f.ok), `the VAD model was read from the build: ${JSON.stringify(fetched)}`);
+    // The session swallows a failing VAD run (it counts as speech), so run the built model once here too.
+    const assets = fs.readdirSync(path.join(L.ROOT, 'dist/renderer/assets'));
+    const ortFile = assets.find((f) => /^ort\..*\.js$/.test(f));
+    const onnx = assets.find((f) => /^silero_vad.*\.onnx$/.test(f));
+    const vad = await app.capture.eval(`(async () => {
+      const m = await import(new URL('./assets/${ortFile}', location.href).href);
+      const ort = [m, m.default, ...Object.values(m)].find((x) => x?.InferenceSession);
+      const session = await ort.InferenceSession.create(new Uint8Array(await (await fetch('./assets/${onnx}')).arrayBuffer()), { executionProviders: ['wasm'] });
+      const wav = Uint8Array.from(atob(${JSON.stringify(fs.readFileSync(SAMPLE).toString('base64'))}), (c) => c.charCodeAt(0));
+      const view = new DataView(wav.buffer);
+      let state = new Float32Array(256); let context = new Float32Array(64); let speech = 0; let frames = 0;
+      for (let at = 44; at + 1024 <= wav.length; at += 1024) {
+        const input = new Float32Array(576); input.set(context);
+        for (let i = 0; i < 512; i++) input[64 + i] = view.getInt16(at + i * 2, true) / 32768;
+        const out = await session.run({ input: new ort.Tensor('float32', input, [1, 576]), state: new ort.Tensor('float32', state, [2, 1, 128]), sr: new ort.Tensor('int64', BigInt64Array.from([16000n]), []) });
+        state = Float32Array.from(out.stateN.data); context = input.slice(512);
+        frames++; if (out.output.data[0] >= 0.5) speech++;
+      }
+      return { speech, frames };
+    })()`);
+    report.timings.sileroSpeechFrames = vad;
+    assert.ok(vad.speech > vad.frames * 0.3, `Silero hears the speech in the sample: ${JSON.stringify(vad)}`);
+  });
+
+  test('closing the popup and opening it again keeps the card usable', async () => {
+    const { app } = ctx;
+    const visible = async () => JSON.parse(await app.mainEval('JSON.stringify(globalThis.__appCheck.windows())')).find((w) => w.url.endsWith('/popup.html')).visible;
+    await inPopup(`document.querySelector('button[aria-label="Close"]').click()`);
+    await L.waitFor(async () => !(await visible()), { what: 'the popup to hide' });
+    await app.mainEval('globalThis.__appCheck.trayClick()');
+    await L.waitFor(visible, { what: 'the popup to show again' });
+    await openSettings();
+    assert.ok(!(await has('[data-model-id="local-parakeet-v2"]')));
+    assert.deepStrictEqual(await app.violations(), [], 'no request may leave loopback');
+    assert.ok(!/UNCAUGHT EXCEPTION|UNHANDLED REJECTION/.test(app.log()));
+    assert.ok(!/nightfall|squalid|brothels/i.test(app.log()), 'no dictated text in the app log');
   });
 });

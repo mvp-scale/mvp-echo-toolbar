@@ -29,6 +29,11 @@ export interface LoadSpec {
 
 export type UnavailableCode = 'loader-unavailable' | 'model-unavailable' | 'not-installed' | 'damaged';
 
+/** A native stream: feed new 16 kHz audio, get everything the model has said since the stream opened. */
+export interface ModelStream {
+  feed(audio: Float32Array, o?: { final: boolean }): Promise<string>;
+}
+
 /** What a loaded model looks like to the worker. */
 export interface LoadedModel {
   transcribe(
@@ -44,6 +49,8 @@ export interface LoadedModel {
   }>;
   /** The execution providers the sessions really use, read after the load (not the ones asked for). */
   eps?: { encoder: 'webgpu' | 'wasm'; decoder: 'wasm' };
+  /** Only models that stream natively. */
+  openStream?(): ModelStream;
   /** Drop per-utterance scratch state. Best effort. */
   reset?(): void;
   /** Free the sessions and the GPU device this model holds (one GPU engine at a time). Loaders that create a device implement it. */

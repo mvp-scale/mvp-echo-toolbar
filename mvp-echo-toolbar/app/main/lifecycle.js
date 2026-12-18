@@ -6,7 +6,7 @@
 /** Capture-window rebuilds allowed per window of time. */
 const MAX_REBUILDS_PER_WINDOW = 3;
 const REBUILD_WINDOW_MS = 10 * 60_000;
-/** How long a hung capture window may stay hung before --recover-unresponsive acts. */
+/** How long a hung capture window may stay hung before it is rebuilt. */
 const UNRESPONSIVE_RECOVERY_MS = 60_000;
 /** A quit still running after this is forced. A normal quit takes well under it. */
 const QUIT_WATCHDOG_MS = 8000;
@@ -26,6 +26,8 @@ function createRebuildBudget({
   };
   return {
     hasRoom,
+    /** How long until there is room again (0 when there is now). */
+    retryInMs: () => (hasRoom() ? 0 : taken[0] + windowMs - now()),
     take() {
       if (!hasRoom()) return false;
       taken.push(now());
@@ -78,6 +80,8 @@ const APP_CONFIG_RULES = {
   liveShortcutMigrated: (v) => typeof v === 'boolean',
   micReadinessMode: (v) => v === 'keep-ready' || v === 'release-each',
   micIdleReleaseMs: (v) => Number.isFinite(v) && v > 0,
+  livePreviewWindow: (v) => typeof v === 'boolean',
+  hiddenModels: (v) => v === null || (Array.isArray(v) && v.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 200)),
 };
 
 /** @returns {string[]} the known keys in `config` whose values are unusable. */
@@ -100,6 +104,7 @@ function sanitizeAppConfig(parsed, defaults) {
   if (config.liveMarkerMode === undefined) config.liveMarkerMode = 'off';
   if (config.liveInjectMode === undefined) config.liveInjectMode = 'auto';
   if (config.liveAbortOnInput === undefined) config.liveAbortOnInput = false; // a click or key never pauses typing unless asked
+  if (config.livePreviewWindow === undefined) config.livePreviewWindow = true;
   if (config.liveMarkerPolicyOverrides === undefined) config.liveMarkerPolicyOverrides = {};
   // Only when the caller names a new live default (main does); the migration is then
   // recorded in the returned config so the next save persists it.

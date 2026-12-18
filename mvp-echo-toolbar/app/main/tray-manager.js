@@ -36,6 +36,7 @@ const LIVE_TYPING_TOOLTIP = 'MVP-Echo: live typing ON';
 const DETAILS = {
   startupFailed: 'Startup failed: quit and start MVP-Echo again',
   captureLost: 'Recording unavailable: quit and start MVP-Echo again',
+  captureRetry: 'Recording unavailable: will retry, or quit and start MVP-Echo again',
   pressUnconfirmed: 'Hotkey press not confirmed: check the recording icon before pressing again',
 };
 

@@ -43,6 +43,7 @@
  */
 
 const { engineForModel } = require('../stt/engine-state');
+const { emitFor } = require('./live-type/terminals');
 
 const SAMPLE_RATE = 16000;
 /** Same ceiling as batch dictation (590 s auto-stop) plus slack. */
@@ -125,6 +126,8 @@ function validateUpdate(data) {
  * @param {Function} [deps.setLiveActive]  (boolean) suspends / resumes the popup's hide-on-blur
  * @param {Function} [deps.isQuitting]
  * @param {Function} [deps.onLiveUpdate]   (validatedUpdate) called after validation; errors swallowed, text never logged
+ * @param {Function} [deps.foreground]       () -> the foreground window info (the injector's), may be async
+ * @param {Function} [deps.previewEnabled]   () -> false: the popup does not show itself during live typing
  * @param {Function} [deps.log]
  */
 function createLiveIpc(deps) {
@@ -137,6 +140,8 @@ function createLiveIpc(deps) {
     setLiveActive = () => {},
     isQuitting = () => false,
     onLiveUpdate = null,
+    foreground = () => null,
+    previewEnabled = () => true,
     log = () => {},
   } = deps;
   if (!engine) throw new Error('createLiveIpc: engine is required');
@@ -148,6 +153,8 @@ function createLiveIpc(deps) {
   });
 
   let sessionOpen = false;
+  /** Whether this live session may show the popup (read once, at its start); null between sessions. */
+  let preview = null;
   let chunksInFlight = 0;
 
   /**
@@ -222,7 +229,9 @@ function createLiveIpc(deps) {
       try { Promise.resolve(onLiveUpdate(v)).catch(() => {}); } catch (_e) { /* typing is best-effort */ }
     }
 
-    if (v.active) {
+    if (v.active && preview === null) preview = previewEnabled() !== false;
+    if (!v.active) preview = null;
+    if (v.active && preview) {
       const first = !sessionOpen;
       if (first) {
         sessionOpen = true;
@@ -240,7 +249,7 @@ function createLiveIpc(deps) {
       if (first || ready.created) {
         try { showPopupInactive(); } catch (e) { log(`Live: could not show the popup: ${errText(e)}`); }
       }
-    } else if (sessionOpen) {
+    } else if (!v.active && sessionOpen) {
       sessionOpen = false;
       setLiveActive(false);
       log('Live: session ended');
@@ -254,11 +263,24 @@ function createLiveIpc(deps) {
     if (modelId !== undefined && modelId !== null && (typeof modelId !== 'string' || modelId.length > MAX_ID_LENGTH)) {
       return { success: false, error: 'invalid model id' };
     }
-    return { success: true, ...support(modelId || undefined) };
+    const can = support(modelId || undefined);
+    const id = modelId || (engine.state && engine.state.modelId) || null;
+    const row = id && typeof registry.get === 'function' ? registry.get(id) : null;
+    let emit = 'balanced';
+    try { emit = emitFor(await foreground()); } catch (_e) { /* unreadable: not known to be a terminal */ }
+    const loaders = require('../stt/model-registry').LOADERS;
+    return {
+      success: true,
+      ...can,
+      recorded: require('../stt/model-registry').recordedLimitsFor(id),
+      emit,
+      streaming: Boolean(row && loaders[row.loader] && loaders[row.loader].streaming),
+    };
   }
 
   /** The capture window was lost: whatever session it held is over. */
   function reset() {
+    preview = null;
     if (sessionOpen) { sessionOpen = false; setLiveActive(false); }
   }
 

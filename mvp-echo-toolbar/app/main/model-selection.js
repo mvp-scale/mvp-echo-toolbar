@@ -29,7 +29,7 @@
  * and a short, URL- and path-free reason. Never dictated text.
  */
 
-const { engineForModel } = require('../stt/engine-state');
+const { engineForModel, choicesOf, MODES } = require('../stt/engine-state');
 const { resolveRegistry, rowFor, selectability } = require('../stt/registry-handle');
 
 /** The capture window gets this long to load a GPU model (a cold 2.6 GB model is minutes on a slow disk). */
@@ -88,7 +88,10 @@ function createModelSelection(deps) {
   let run = null;
   /** modelId -> {phase, pct, reason, code, failedPhase, jobId, at}. Kept after the job ends. */
   const jobs = new Map();
-  /** {modelId, previousId} while the newest commit has not yet had a good dictation. */
+  /** {modelId, at} of the last GPU swap a press asked for; `activating` while it is being committed. */
+  let swap = null;
+  let activating = false;
+  /** {modelId, previousId, mode} while the newest commit has not yet had a good dictation. */
   let probation = null;
   /** The GPU model this controller last asked the capture window to load (null = nothing asked). */
   let windowModel = null;
@@ -100,13 +103,20 @@ function createModelSelection(deps) {
     return s ? { modelId: s.modelId, engine: s.engine } : null;
   };
 
+  const choices = () => (engine.state ? choicesOf(engine.state) : null);
+  const modesOf = (id) => {
+    const row = rowFor(reg, id);
+    return row && Array.isArray(row.modes) ? row.modes : MODES;
+  };
+
   function snapshot() {
     const out = {};
     for (const [id, j] of jobs) out[id] = { ...j };
     return {
       rev,
       active: activeOf(),
-      pending: run ? { modelId: run.modelId, jobId: run.jobId } : null,
+      choices: choices(),
+      pending: run ? { modelId: run.modelId, jobId: run.jobId, ...(run.mode ? { mode: run.mode } : {}) } : null,
       jobs: out,
     };
   }
@@ -250,6 +260,7 @@ function createModelSelection(deps) {
     const id = job.modelId;
     const kind = engineForModel(id);
     const previous = activeOf() || { modelId: null, engine: null };
+    const before = choices();
     const plan = modelIpc.installPlan(id);
     try {
       if (plan.known && !plan.bundled) {
@@ -281,17 +292,23 @@ function createModelSelection(deps) {
       await tick();
       if (!alive(job)) return;
 
-      const c = await engine.commitModel(id, { ready: true });
+      const c = await engine.commitModel(id, { ready: true, ...(job.mode ? { mode: job.mode } : {}) });
       if (!alive(job)) return;
       if (!c.success) return fail(job, 'loading', c.code || 'commit-failed', c.error);
 
       if (kind === 'webgpu') windowModel = id;
       else if (windowModel) {
-        // A GPU load this job (or a superseded one) asked for is not wanted any more.
-        if (previous.engine !== 'webgpu') engine.releaseGpu();
-        windowModel = null;
+        // A GPU load this job (or a superseded one) asked for is not wanted any more: the other
+        // mode's GPU model comes back if it is still resident, else the GPU is released.
+        const now2 = activeOf();
+        if (now2 && now2.engine === 'webgpu') restoreGpu(now2.modelId);
+        else {
+          if (previous.engine !== 'webgpu') engine.releaseGpu();
+          windowModel = null;
+        }
       }
-      probation = kind === 'remote' || !previous.modelId ? null : { modelId: id, previousId: previous.modelId };
+      const previousId = job.mode && before ? before[job.mode] : previous.modelId;
+      probation = kind === 'remote' || !previousId ? null : { modelId: id, previousId, mode: job.mode };
       setJob(id, job.jobId, { phase: 'ready' });
       log(`ModelSelect: ${id} job ${job.jobId} ready (active)`);
       run = null;
@@ -317,9 +334,12 @@ function createModelSelection(deps) {
    * Start (or supersede with) a select job.
    * @returns {{accepted: true, jobId: number, done: Promise<void>} | {accepted: false, code: string, reason: string}}
    */
-  function startJob(modelId, { viaWrapper = false } = {}) {
+  function startJob(modelId, { viaWrapper = false, mode } = {}) {
     if (typeof modelId !== 'string' || !modelId || modelId.length > 200) {
       return { accepted: false, code: 'BAD_INPUT', reason: 'A model id is required.' };
+    }
+    if (mode !== undefined && mode !== null && !MODES.includes(mode)) {
+      return { accepted: false, code: 'BAD_INPUT', reason: 'The mode must be recorded or live.' };
     }
     const row = rowFor(reg, modelId);
     const sel = selectability(row);
@@ -327,9 +347,12 @@ function createModelSelection(deps) {
       log(`ModelSelect: ${modelId} refused (${sel.code})`);
       return { accepted: false, code: sel.code, reason: sel.reason };
     }
+    if (mode && !modesOf(modelId).includes(mode)) {
+      return { accepted: false, code: 'mode-unsupported', reason: `${(row && row.short) || modelId} cannot be used for that mode.` };
+    }
 
     const old = run;
-    const job = { modelId, jobId: ++seq, viaWrapper, abort: null, done: null };
+    const job = { modelId, jobId: ++seq, mode: mode || undefined, viaWrapper, abort: null, done: null };
     if (old) {
       // The older job is abandoned: its late replies change nothing. A download
       // it started may finish and stays installed; it is cancelled only to let
@@ -373,6 +396,46 @@ function createModelSelection(deps) {
     return { success: true, modelId, superseded: true };
   }
 
+  // ── The GPU swap a press asks for ──
+
+  const busy = (reason) => ({ accepted: false, code: 'busy', reason });
+
+  /**
+   * `model:activate`: a press needs a GPU choice that is not resident. Only the resident model moves (status
+   * 'loading'); the capture window disposes the old one and loads the new one off `engine:state`. Refused while
+   * a select runs or a GPU model is still loading, so a load in flight is never superseded.
+   */
+  async function activate(modelId) {
+    const sel = selectability(rowFor(reg, modelId));
+    if (typeof modelId !== 'string' || !modelId || engineForModel(modelId) !== 'webgpu') {
+      return { accepted: false, code: 'BAD_INPUT', reason: 'A GPU model id is required.' };
+    }
+    if (!sel.ok) return { accepted: false, code: sel.code, reason: sel.reason };
+    const chosen = choices();
+    if (!chosen || (chosen.recorded !== modelId && chosen.live !== modelId)) {
+      return { accepted: false, code: 'not-chosen', reason: 'That model is not chosen for either mode.' };
+    }
+    if (run || activating) return busy('A model is being switched.');
+    const st = engine.state;
+    if (st.modelId === modelId) return { accepted: true };
+    const stuck = swap && swap.modelId === st.modelId && now() - swap.at > gpuLoadDeadlineMs;
+    if (st.engine === 'webgpu' && (st.status === 'loading' || st.status === 'downloading') && !stuck) {
+      return busy('The GPU is still loading a model.');
+    }
+    activating = true;
+    try {
+      const c = await engine.commitModel(modelId, { ready: false, resident: true });
+      if (!c.success) return { accepted: false, code: c.code || 'commit-failed', reason: shortText(c.error) };
+      windowModel = modelId;
+      swap = { modelId, at: now() };
+      log(`ModelSelect: ${modelId} swapped in for a press`);
+      setJob(modelId, ++seq, { phase: 'loading' });
+      return { accepted: true };
+    } finally {
+      activating = false;
+    }
+  }
+
   // ── Probation ──
 
   /**
@@ -394,11 +457,12 @@ function createModelSelection(deps) {
   function revert(why) {
     const p = probation;
     probation = null;
-    const act = activeOf();
-    if (!p || !act || act.modelId !== p.modelId || !p.previousId || p.previousId === p.modelId) return Promise.resolve();
+    const chosen = choices();
+    const inUse = p && (p.mode && chosen ? chosen[p.mode] : (activeOf() || {}).modelId);
+    if (!p || inUse !== p.modelId || !p.previousId || p.previousId === p.modelId) return Promise.resolve();
     log(`ModelSelect: ${p.modelId} ${why}; going back to ${p.previousId}`);
     const prevKind = engineForModel(p.previousId);
-    const work = engine.commitModel(p.previousId, { ready: prevKind !== 'webgpu' }).then((c) => {
+    const work = engine.commitModel(p.previousId, { ready: prevKind !== 'webgpu', ...(p.mode ? { mode: p.mode } : {}) }).then((c) => {
       if (!c.success) {
         log(`ModelSelect: could not go back to ${p.previousId} (${shortText(c.error)})`);
         return;
@@ -412,7 +476,8 @@ function createModelSelection(deps) {
         sendLoad(p.previousId, `restore-${jobId}`);
       } else {
         setJob(p.previousId, jobId, { phase: 'ready' });
-        if (windowModel) { engine.releaseGpu(); windowModel = null; }
+        const resident = activeOf();
+        if (windowModel && !(resident && resident.engine === 'webgpu')) { engine.releaseGpu(); windowModel = null; }
       }
     });
     background.add(work);
@@ -468,8 +533,13 @@ function createModelSelection(deps) {
   // ── IPC ──
 
   function register(ipcMain) {
-    ipcMain.handle('model:select', async (_event, modelId) => {
-      try { return select(modelId); } catch (error) {
+    ipcMain.handle('model:select', async (_event, modelId, mode) => {
+      try { return select(modelId, { mode }); } catch (error) {
+        return { accepted: false, code: 'INTERNAL', reason: shortText(error && error.message) };
+      }
+    });
+    ipcMain.handle('model:activate', async (_event, modelId) => {
+      try { return await activate(modelId); } catch (error) {
         return { accepted: false, code: 'INTERNAL', reason: shortText(error && error.message) };
       }
     });
@@ -479,6 +549,7 @@ function createModelSelection(deps) {
   const api = {
     register,
     select,
+    activate,
     switchAndWait,
     noteDictation,
     proveActive,

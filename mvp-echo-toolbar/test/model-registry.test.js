@@ -12,6 +12,7 @@ const row = (models, id) => models.find((m) => m.id === id);
 const errorsOf = (doc) => reg.validate(doc).errors.join('\n');
 
 const EXPECTED_IDS = [
+  'webgpu-nemotron-streaming',
   'local-fast', 'webgpu-parakeet-0.6b',
   'local-cohere-nano', 'webgpu-cohere-nano', 'local-fluid-speech-pro', 'webgpu-fluid-speech-pro',
   'local-parakeet-redux', 'webgpu-parakeet-redux', 'local-phonon-2.5-en', 'webgpu-phonon-2.5-en',
@@ -296,13 +297,14 @@ describe('compact names and pinned sources (picker v2)', () => {
   test('the compact names are the ones the picker shows', () => {
     const shorts = Object.fromEntries(reg.list().map((r) => [r.id, r.short]));
     assert.deepStrictEqual(shorts, {
-      'local-fast': 'Parakeet 110m', 'webgpu-parakeet-0.6b': 'Parakeet v2',
+      'local-fast': 'Parakeet 110M', 'webgpu-parakeet-0.6b': 'Parakeet v2',
       'local-cohere-nano': 'Cohere Nano 2', 'webgpu-cohere-nano': 'Cohere Nano 2',
       'local-fluid-speech-pro': 'Fluid Pro', 'webgpu-fluid-speech-pro': 'Fluid Pro',
       'local-parakeet-redux': 'Redux', 'webgpu-parakeet-redux': 'Redux',
       'local-phonon-2.5-en': 'Phonon 2.5', 'webgpu-phonon-2.5-en': 'Phonon 2.5',
       'local-whistle': 'Whistle', 'webgpu-whistle': 'Whistle', 'webgpu-whistle-gpu': 'Whistle', 'local-parakeet-v2': 'Parakeet v2',
       'webgpu-fluid-speech-mini': 'Fluid Mini', 'local-fluid-speech-mini': 'Fluid Mini',
+      'webgpu-nemotron-streaming': 'Nemotron',
     });
   });
 

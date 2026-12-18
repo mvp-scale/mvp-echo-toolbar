@@ -138,8 +138,9 @@ let nextPort = 9400 + (process.pid % 300) * 4;
  * @param {object} [o.env]
  * @param {string|null} [o.binDir]  directory to use as `process.resourcesPath` (holds sherpa-onnx-bin/)
  */
-export async function launchApp({ modelBase, electronArgs = [], env = {}, binDir = null, preseed, gpu = false, appArgs = [] } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-app-check-'));
+export async function launchApp({ modelBase, electronArgs = [], env = {}, binDir = null, preseed, gpu = false, appArgs = [], reuseDir = null } = {}) {
+  // `reuseDir` (a previous app's `.dir`, quit with `keep`) is a restart: same settings, same models.
+  const dir = reuseDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-app-check-'));
   const userData = path.join(dir, 'userData');
   const localAppData = path.join(dir, 'LocalAppData');
   const tmp = path.join(dir, 'tmp');
@@ -150,7 +151,8 @@ export async function launchApp({ modelBase, electronArgs = [], env = {}, binDir
   const cdp = nextPort++;
   const inspect = nextPort++;
   const proc = spawn(ELECTRON, [
-    '--ozone-platform=headless', '--no-sandbox', ...(gpu ? [] : ['--disable-gpu']), '--disable-dev-shm-usage',
+    // The headless display is 1x1 unless told otherwise, and the popup is capped to the work area.
+    '--ozone-platform=headless', '--ozone-override-screen-size=1920,1080', '--no-sandbox', ...(gpu ? [] : ['--disable-gpu']), '--disable-dev-shm-usage',
     `--remote-debugging-port=${cdp}`, `--inspect=${inspect}`, NO_NETWORK, ...electronArgs, MAIN, ...appArgs,
   ], {
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -205,11 +207,12 @@ export async function launchApp({ modelBase, electronArgs = [], env = {}, binDir
       if (file) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, buf); }
       return buf;
     },
-    async quit() {
+    dir,
+    async quit({ keep = false } = {}) {
       for (const c of [app.popup, app.capture, app.main]) c?.close();
       if (!exited) { proc.kill('SIGTERM'); await Promise.race([new Promise((r) => proc.once('exit', r)), sleep(4000)]); }
       if (!exited) proc.kill('SIGKILL');
-      fs.rmSync(dir, { recursive: true, force: true });
+      if (!keep) fs.rmSync(dir, { recursive: true, force: true });
     },
   };
 
@@ -258,9 +261,31 @@ export const clickButton = (app, text) => app.popup.eval(`(() => {
 /** The picker rows as the user sees them: id, checked, label, status text, bar. */
 export const readRows = (app) => app.popup.eval(`[...document.querySelectorAll('[data-model-id]')].map((r) => ({
   id: r.dataset.modelId, checked: r.getAttribute('aria-checked') === 'true', pending: r.dataset.pending === 'true',
-  name: r.children[1]?.textContent?.trim() ?? '', status: [...r.querySelectorAll('span')].slice(2).map((s) => s.textContent.trim()).join(' ').trim(),
+  name: (r.querySelector('.nm .t') ?? r.querySelector('.nm'))?.textContent?.trim() ?? '', status: r.querySelector('[data-status]')?.textContent?.trim() ?? '',
   bar: r.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow') ?? null }))`);
 
 export const clickRow = (app, id) => app.popup.eval(`(() => { const r = document.querySelector('[data-model-id=${JSON.stringify(id)}]'); if (!r) return false; r.click(); return true; })()`);
+
+/** Flip the card's Recorded | Live switch and wait for the rows to follow. */
+export const setMode = (app, mode) => app.popup.eval(`(async () => {
+  const b = document.querySelector('button[data-mode=${JSON.stringify(mode)}]');
+  if (!b) return false; b.click(); await new Promise((r) => setTimeout(r, 80));
+  return b.getAttribute('aria-pressed') === 'true'; })()`);
+
+/** Ids tucked under "N hidden" (opens every such bar first). */
+export const readHidden = (app) => app.popup.eval(`(async () => {
+  // One at a time, with a render between: two clicks in one tick is not something a user can do.
+  for (const bar of document.querySelectorAll('[data-hidden-bar][aria-expanded="false"]')) {
+    bar.click(); await new Promise((r) => setTimeout(r, 80));
+  }
+  return [...document.querySelectorAll('[data-hidden-id]')].map((r) => r.dataset.hiddenId); })()`);
+
+/** Press the eye on every hidden row, the way a user brings them back. */
+export async function showAllHidden(app) {
+  for (const id of await readHidden(app)) {
+    await app.popup.eval(`document.querySelector('[data-hidden-id=${JSON.stringify(id)}] button[aria-label="Show"]').click()`);
+    await sleep(80);
+  }
+}
 
 export { waitFor };

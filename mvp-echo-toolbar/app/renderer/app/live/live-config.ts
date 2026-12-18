@@ -1,60 +1,53 @@
 /**
- * Live transcribe constants (plan §3c). Pure data and one selector; no React,
- * DOM, Electron or I/O. All numbers are assumptions until the P4 timing run.
+ * Live transcribe constants. Pure data and one selector; no React, DOM, Electron or I/O.
+ * Timing is the lab's (segmenter.js / answers7.md): re-decode the open buffer every 300 ms,
+ * commit after 600 ms of quiet, soft cap 12 s (cut at the last quiet gap), hard cap 28 s.
  */
+import type { EmitPreset } from './local-agreement';
 
-/** `timestamps`: the engine returns timed words, so chunks overlap and are de-duplicated.
- *  `text`: plain text per chunk, no overlap.
- *  `none`: the model cannot do short offline calls usefully; record, transcribe once at stop. */
-export type LiveMode = 'timestamps' | 'text' | 'none';
+/** `buffered`: offline model, the open utterance is decoded again and again.
+ *  `stream`: the model streams natively and is fed only new audio.
+ *  `none`: the model cannot be called while recording; record, transcribe once at stop. */
+export type LiveMode = 'buffered' | 'stream' | 'none';
 
 export interface LiveConfig {
   mode: LiveMode;
-  /** New audio needed before a chunk is due (s). */
-  chunkS: number;
-  /** Audio re-sent from before the previous cut (s); timestamps mode only. */
-  overlapS: number;
-  /** Words ending within this of the cut stay tentative (s); timestamps mode only. */
-  holdbackS: number;
-  /** The cut may move back this far to land in the quietest frame (s). */
-  snapS: number;
-  /** A chunk never covers more than this (s); the cut is forced here. */
-  maxChunkS: number;
-  /** Timestamp jitter allowed when matching words across a seam (s). */
-  seamTolS: number;
+  emit: EmitPreset;
+  /** New audio needed before the next decode (s). */
+  stepS: number;
+  /** The open buffer is not decoded before it is this long (s). */
+  minDecodeS: number;
+  /** Quiet after speech that ends the utterance (s). */
+  silenceS: number;
+  /** From this length the buffer is cut at its last quiet gap (s). */
+  softCapS: number;
+  /** A buffer never grows past this (s). */
+  hardCapS: number;
+  /** Silence kept in front of the first speech (s). */
+  preRollS: number;
+  /** A VAD frame at or above this probability is speech. */
+  speechProb: number;
   /** A tail shorter than this at stop is not worth a call (s). */
   minFinalS: number;
-  /** Frame size for the quiet-gap search (ms). */
-  frameMs: number;
 }
 
 /** Same limits as batch dictation (CaptureApp): auto-stop and the warning cue before it. */
 export const LIVE_MAX_S = 590;
 export const LIVE_WARN_S = 540;
 
-const COMMON = { seamTolS: 0.25, minFinalS: 0.3, frameMs: 100 } as const;
+const COMMON = { minDecodeS: 0.4, silenceS: 0.6, softCapS: 12, hardCapS: 28, preRollS: 0.5, speechProb: 0.5, minFinalS: 0.3 } as const;
 
-const TIMESTAMPS: LiveConfig = {
-  mode: 'timestamps', chunkS: 3, overlapS: 1.0, holdbackS: 0.3, snapS: 0.8, maxChunkS: 20, ...COMMON,
-};
-const TEXT_LOCAL: LiveConfig = {
-  mode: 'text', chunkS: 8, overlapS: 0, holdbackS: 0, snapS: 1.5, maxChunkS: 20, ...COMMON,
-};
-const TEXT_REMOTE: LiveConfig = {
-  mode: 'text', chunkS: 6, overlapS: 0, holdbackS: 0, snapS: 1.5, maxChunkS: 20, ...COMMON,
-};
-/** No rolling chunks: the one call at stop covers the whole recording. */
-const NONE: LiveConfig = {
-  mode: 'none', chunkS: Infinity, overlapS: 0, holdbackS: 0, snapS: 0, maxChunkS: Infinity, ...COMMON,
-};
+const STEP_S = { webgpu: 0.3, local: 0.3, remote: 0.6 } as const;
+/** A streaming model's own text trails the audio by about a second. */
+const STREAM = { stepS: 0.56, silenceS: 1.0 } as const;
 
-/**
- * @param engine     which engine group runs the model
- * @param loaderMode what the loader declares it supports; overrides the engine default
- */
-export function liveConfigFor(engine: 'webgpu' | 'local' | 'remote', loaderMode?: LiveMode): LiveConfig {
-  const mode: LiveMode = loaderMode ?? (engine === 'webgpu' ? 'timestamps' : 'text');
-  if (mode === 'none') return { ...NONE };
-  if (mode === 'timestamps') return { ...TIMESTAMPS };
-  return { ...(engine === 'local' ? TEXT_LOCAL : TEXT_REMOTE) };
+export function liveConfigFor(
+  engine: 'webgpu' | 'local' | 'remote',
+  o: { none?: boolean; streaming?: boolean; emit?: string } = {},
+): LiveConfig {
+  const sentence = o.emit === 'sentence';
+  if (o.streaming) {
+    return { ...COMMON, ...STREAM, mode: 'stream', emit: sentence ? 'sentence' : 'raw' };
+  }
+  return { ...COMMON, mode: o.none ? 'none' : 'buffered', emit: sentence ? 'sentence' : 'balanced', stepS: STEP_S[engine] };
 }

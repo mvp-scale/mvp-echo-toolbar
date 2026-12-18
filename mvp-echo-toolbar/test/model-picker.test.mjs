@@ -1,11 +1,11 @@
 /**
- * The model picker, v2: ONE line per model (SettingsPanel + ModelRow +
+ * The model picker (mock-up picker-v3): ONE line per model (SettingsPanel + ModelRow +
  * model-catalog-view) against a fake `window.electron.model`.
  *
  * The picker is a PURE VIEW of main's selection controller: a click is exactly one
- * `model:select`; the radio is filled for `active.modelId` only; a row's phase,
- * percent or red reason is its job from the `model:selection` push. No buttons,
- * tags or prose on a row; the facts about a model go to the app log.
+ * `model:select(id, mode)`; the radio is filled for the mode's choice only; a row's
+ * phase, percent or red reason is its job from the `model:selection` push. A row
+ * is a name, stars, size and an eye; the facts about a model go to the app log.
  */
 import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert';
@@ -65,16 +65,21 @@ const isSelected = (ui, id) => rowNode(ui, id).props['aria-checked'] === true;
 /** The dot wears the pending ring: main is working on this row. */
 const isPending = (ui, id) => rowNode(ui, id).props['data-pending'] === 'true';
 const ACTIVE = (modelId, engine = 'cpu') => ({ modelId, engine });
-/** The right-hand status of a row: its text and whether it is red. */
+/** The size column of a row (or a server row's state): its text and whether it is red. */
 const status = (ui, id) => {
-  const [s] = ui.all((n) => n.tag === 'span' && String(n.props.className).includes('max-w-[55%]'), rowNode(ui, id));
-  return s ? { text: ui.text(s), red: String(s.props.className).includes('text-red-500') } : null;
+  const [s] = ui.all((n) => n.props?.['data-status'] !== undefined, rowNode(ui, id));
+  return s ? { text: ui.text(s), red: String(s.props.className).includes('error') } : null;
 };
+/** The elements of a row carrying the full message as their tooltip. */
+const titled = (ui, id, title) => ui.all((n) => n.props?.title === title, rowNode(ui, id));
 const bar = (ui, id) => ui.all((n) => n.props?.role === 'progressbar', rowNode(ui, id))[0]?.props['aria-valuenow'] ?? null;
 const logged = (page) => page.asked('debug:renderer-log').map(([line]) => line);
-const menuOf = (ui, id) => ui.all((n) => n.props?.role === 'menu', rowNode(ui, id))[0];
-const openMenu = async (ui, id) => ui.click(ui.all((n) => n.tag === 'button' && n.props['aria-label'] === 'More', rowNode(ui, id))[0]);
-const menuItem = (ui, id, label) => ui.all((n) => n.props?.role === 'menuitem' && ui.text(n) === label, rowNode(ui, id))[0];
+const eye = (ui, id) => rowButtons(ui, id).find((b) => b.props['aria-label'] === 'Hide this model');
+const picker = (ui) => ui.one((n) => n.props?.role === 'radiogroup', 'picker');
+const hiddenBar = (ui, group) => ui.all((n) => n.props?.['data-hidden-bar'] === group)[0];
+const hiddenRow = (ui, id) => ui.all((n) => n.props?.['data-hidden-id'] === id)[0];
+const inHidden = (ui, id, label) => ui.all((n) => n.tag === 'button' && n.props['aria-label'] === label, hiddenRow(ui, id))[0];
+const toMode = (ui, mode) => ui.click(ui.one((n) => n.props?.['data-mode'] === mode, mode));
 
 const CUR = row('cur', { label: 'Current One', short: 'Cur', state: 'installed', selected: true });
 
@@ -94,20 +99,16 @@ describe('picker: one line per model', () => {
     assert.doesNotMatch(text, /Model cpu-a/, 'the long label is not shown when there is a short name');
   });
 
-  test('a row is a name and one status: no buttons, tags or prose, nothing about publisher, licence, requirements, source', async (t) => {
+  test('a row is a name, its size and an eye: no tags or prose, nothing about publisher, licence, requirements, source', async (t) => {
     clock(t);
     const { ui } = await render({ entries: [
       CUR,
       row('exp', { status: 'unproven', statusReason: 'Unproven: not yet tested in this app.', source: 'mirror', measured: { wer: 4 } }),
       row('mid', { state: 'installed' }),
     ] });
-    // The only button anywhere in the model rows is the hover menu's, and only on the downloaded non-selected row.
-    const inRows = ui.all((n) => n.tag === 'button', ui.one((n) => n.props?.role === 'radiogroup', 'picker'));
-    assert.deepStrictEqual(inRows.map((b) => b.props['aria-label']), ['More']);
-    for (const id of ['cur', 'exp']) assert.deepStrictEqual(rowButtons(ui, id), [], id);
+    for (const id of ['cur', 'exp', 'mid']) assert.deepStrictEqual(rowButtons(ui, id).map((b) => b.props['aria-label']), ['Hide this model'], id);
     assert.strictEqual(rowText(ui, 'exp'), 'Model exp0.21 GB');
-    const pickerText = ui.text(ui.one((n) => n.props?.role === 'radiogroup', 'picker'));
-    assert.doesNotMatch(pickerText, /Install|Verify|Unproven|Acme|CC-BY|sherpa|Downloads from|Measured|Selected|Not installed|Use\b|licence/i);
+    assert.doesNotMatch(ui.text(picker(ui)), /Install|Verify|Unproven|Acme|CC-BY|sherpa|Downloads from|Measured|Selected|Not installed|Use\b|licence/i);
   });
 
   test('the status on the right: size, "built in", dash when the size is unknown, nothing for a server model', async (t) => {
@@ -177,7 +178,7 @@ describe('picker: one click is one model:select', () => {
     clock(t);
     const { ui, page, bridge } = await render({ entries: [CUR, row('other', { state: 'installed' })] });
     await pick(ui, 'other');
-    assert.deepStrictEqual(bridge.asked('select'), [['other']]);
+    assert.deepStrictEqual(bridge.asked('select'), [['other', 'recorded']]);
     assert.deepStrictEqual(bridge.asked('install'), []);
     assert.deepStrictEqual(page.asked('engine:switch-model'), []);
     assert.strictEqual(isSelected(ui, 'other'), false, 'nothing moves until main says so');
@@ -188,7 +189,7 @@ describe('picker: one click is one model:select', () => {
     clock(t);
     const { ui, page, bridge } = await render({ entries: [CUR, row('miss')] });
     await pick(ui, 'miss');
-    assert.deepStrictEqual(bridge.asked('select'), [['miss']]);
+    assert.deepStrictEqual(bridge.asked('select'), [['miss', 'recorded']]);
     assert.deepStrictEqual(bridge.asked('install'), []);
     assert.deepStrictEqual(page.asked('engine:switch-model'), []);
     await bridge.emitChanged();
@@ -215,7 +216,7 @@ describe('picker: one click is one model:select', () => {
     await advance(t, 180_000);
     await clicked;
     assert.ok(status(ui, 'other').red);
-    const full = ui.all((n) => n.tag === 'span' && n.props.title === NO_REPLY_MESSAGE, rowNode(ui, 'other'));
+    const full = titled(ui, 'other', NO_REPLY_MESSAGE);
     assert.strictEqual(full.length, 1, 'the full message is the row\'s title');
   });
 
@@ -235,7 +236,7 @@ describe('picker: one click is one model:select', () => {
     assert.deepStrictEqual(status(ui, 'cur'), { text: 'model did not load', red: true });
     assert.strictEqual(isSelected(ui, 'cur'), true, 'still the active one');
     await pick(ui, 'cur');
-    assert.deepStrictEqual(bridge.asked('select'), [['cur']]);
+    assert.deepStrictEqual(bridge.asked('select'), [['cur', 'recorded']]);
   });
 
   test('a click on the row main is already bringing up sends nothing more', async (t) => {
@@ -299,13 +300,13 @@ describe('picker: progress and phases come from the pushed selection', () => {
     await push(bridge, { phase: 'downloading', pct: 30 });
     await bridge.push({ active: ACTIVE('cur'), jobs: { miss: { phase: 'failed', reason: 'Network error: connection reset' } } });
     assert.deepStrictEqual(status(ui, 'miss'), { text: 'network error: connection res…', red: true });
-    assert.ok(ui.all((n) => n.tag === 'span' && n.props.title === 'Network error: connection reset', rowNode(ui, 'miss')).length === 1);
+    assert.strictEqual(titled(ui, 'miss', 'Network error: connection reset').length, 1);
     assert.strictEqual(isSelected(ui, 'cur'), true);
     assert.strictEqual(isPending(ui, 'miss'), false);
-    assert.deepStrictEqual(rowButtons(ui, 'miss'), [], 'no Retry button: the click is the retry');
+    assert.deepStrictEqual(rowButtons(ui, 'miss').map((b) => b.props['aria-label']), ['Hide this model'], 'no Retry button: the click is the retry');
 
     await pick(ui, 'miss');
-    assert.deepStrictEqual(bridge.asked('select'), [['miss']]);
+    assert.deepStrictEqual(bridge.asked('select'), [['miss', 'recorded']]);
     await push(bridge, { phase: 'downloading', pct: 2 });
     assert.deepStrictEqual(status(ui, 'miss'), { text: '2%', red: false }, 'the red line is gone');
   });
@@ -328,7 +329,7 @@ describe('picker: progress and phases come from the pushed selection', () => {
     assert.strictEqual(status(ui, 'a').text, '40%');
 
     await pick(ui, 'b');
-    assert.deepStrictEqual(bridge.asked('select'), [['a'], ['b']], 'each click is its own call; superseding is main\'s job');
+    assert.deepStrictEqual(bridge.asked('select'), [['a', 'recorded'], ['b', 'recorded']], 'each click is its own call; superseding is main\'s job');
     await bridge.push({ active: ACTIVE('cur'), pending: { modelId: 'b', jobId: 'j2' }, jobs: { b: { phase: 'loading' } } });
     assert.strictEqual(status(ui, 'b').text, 'loading…');
     assert.strictEqual(isPending(ui, 'b'), true);
@@ -378,21 +379,24 @@ describe('picker: progress and phases come from the pushed selection', () => {
 describe('picker: a model that cannot run here', () => {
   const REASON = 'Needs a sherpa-onnx release newer than v2.0.4. Cohere support is merged upstream but not yet released.';
 
+  test('a model this build cannot run is not listed', async (t) => {
+    clock(t);
+    const { ui } = await render({ entries: [CUR, row('x', { status: 'unavailable', statusReason: REASON }), row('y', { loaderAvailable: false })] });
+    assert.ok(!hasRow(ui, 'x') && !hasRow(ui, 'y'));
+  });
+
   for (const [what, over, shown] of [
-    ['registry status unavailable', { status: 'unavailable', statusReason: REASON }, 'needs a sherpa-onnx release n…'],
-    ['a hand-written shortReason wins over the clipped statusReason', { status: 'unavailable', statusReason: REASON, shortReason: 'needs a newer runtime' }, 'needs a newer runtime'],
-    ['runtime missing', { loaderAvailable: false, statusReason: 'Needs a newer runtime. More words follow.' }, 'needs a newer runtime'],
+    ['the chosen one, registry status unavailable', { status: 'unavailable', statusReason: REASON, selected: true }, 'needs a sherpa-onnx release n…'],
+    ['the chosen one, runtime missing', { loaderAvailable: false, statusReason: 'Needs a newer runtime. More words follow.', selected: true }, 'needs a newer runtime'],
     ['not published yet', { source: 'none' }, 'not published yet'],
   ]) {
-    test(`${what}: a normal row with the reason in red, and a click changes nothing`, async (t) => {
+    test(`${what}: listed with the reason in red, and a click changes nothing`, async (t) => {
       clock(t);
-      const { ui, bridge } = await render({ entries: [CUR, row('x', over)] });
+      const { ui, bridge } = await render({ entries: [row('cur', { state: 'installed' }), row('x', over)] });
       assert.deepStrictEqual(status(ui, 'x'), { text: shown, red: true });
-      assert.deepStrictEqual(rowButtons(ui, 'x'), []);
       await pick(ui, 'x');
       assert.deepStrictEqual(bridge.asked('install'), []);
       assert.deepStrictEqual(bridge.asked('select'), []);
-      assert.strictEqual(isSelected(ui, 'cur'), true);
       assert.deepStrictEqual(status(ui, 'x'), { text: shown, red: true });
     });
   }
@@ -401,115 +405,138 @@ describe('picker: a model that cannot run here', () => {
     clock(t);
     const { ui, bridge } = await render({ entries: [CUR, row('kept', { source: 'none', state: 'installed' })] });
     await pick(ui, 'kept');
-    assert.deepStrictEqual(bridge.asked('select'), [['kept']]);
-  });
-
-  test('there is no "Not available" list: every row is in its group', async (t) => {
-    clock(t);
-    const { ui } = await render({ entries: [CUR, row('x', { status: 'unavailable', statusReason: 'No build.' }), row('y', { group: 'webgpu', status: 'unavailable' })] });
-    assert.doesNotMatch(ui.text(), /Not available in this version/);
-    assert.ok(hasRow(ui, 'x') && hasRow(ui, 'y'));
+    assert.deepStrictEqual(bridge.asked('select'), [['kept', 'recorded']]);
   });
 });
 
-describe('picker: the hover menu', () => {
-  const ENTRIES = () => [
-    CUR,
-    row('down', { state: 'installed' }),
-    row('absent'),
-    row('built', { bundled: true, state: 'installed' }),
-    row('srv', { group: 'server', state: 'available' }),
-    row('busy', { state: 'downloading', progress: { pct: 10 } }),
-  ];
+const R = (stars, text) => ({ stars, text });
+const rated = (ra, rs, la, ls) => ({ recorded: { accuracy: R(...ra), speed: R(...rs) }, live: { accuracy: R(...la), speed: R(...ls) } });
+const names = (ui) => ui.all((n) => n.props?.['data-model-id'] && n.props.role === 'radio').map((n) => n.props['data-model-id']);
 
-  test('only a downloaded, non-selected, non-bundled row has it, and it is hidden until hover', async (t) => {
+describe('picker: stars, the Recorded|Live switch and the Top pick', () => {
+  const ENTRIES = () => [
+    row('slow', { state: 'installed', ratings: rated([2, '3.15%'], [3, '2.4 s'], [2, '6.4%'], [3, '9% busy']) }),
+    row('best', { state: 'installed', selected: true, ratings: rated([3, '1.71%'], [2, '7.8 s'], [2, '3.5%'], [1, '38% busy']) }),
+    row('stream', { group: 'webgpu', ratings: rated([3, '2.3%'], [null, 'n/a -'], [3, '2.3%'], [2, '31% busy']) }),
+  ];
+  const stars = (ui, id) => ui.all((n) => String(n.props?.className) === 'c st', rowNode(ui, id));
+  const badge = (ui, id) => ui.all((n) => String(n.props?.className) === 'badge', rowNode(ui, id)).map((n) => ui.text(n));
+
+  test('each row shows the mode\'s two star ratings with the figure as tooltip; the column says Speed or Live', async (t) => {
     clock(t);
     const { ui } = await render({ entries: ENTRIES() });
-    for (const id of ['cur', 'absent', 'built', 'srv', 'busy']) assert.deepStrictEqual(rowButtons(ui, id), [], id);
-    const [more] = rowButtons(ui, 'down');
-    assert.strictEqual(more.props['aria-label'], 'More');
-    assert.match(more.props.className, /opacity-0 group-hover:opacity-100/);
-    assert.strictEqual(menuOf(ui, 'down'), undefined, 'closed by default');
-    assert.match(rowNode(ui, 'down').props.className, /\bgroup\b/);
+    assert.deepStrictEqual(stars(ui, 'slow').map((n) => [ui.text(n), n.props.title]), [['★★★', '3.15%'], ['★★★', '2.4 s']]);
+    assert.match(ui.text(), /CPU \(this PC\)AccuracySpeedSize/);
+    await toMode(ui, 'live');
+    assert.deepStrictEqual(stars(ui, 'slow').map((n) => n.props.title), ['6.4%', '9% busy']);
+    assert.match(ui.text(), /CPU \(this PC\)AccuracyLiveSize/);
   });
 
-  test('it opens with Re-download and Remove, and the row is not selected by opening it', async (t) => {
+  test('a model with no speed rating for a mode is only in the other; rows never move; only the Top pick follows', async (t) => {
+    clock(t);
+    const { ui } = await render({ entries: ENTRIES() });
+    assert.deepStrictEqual(names(ui), ['best', 'slow']);
+    assert.deepStrictEqual([badge(ui, 'best'), badge(ui, 'slow')], [['Top pick'], []]);
+    await toMode(ui, 'live');
+    assert.deepStrictEqual(names(ui), ['best', 'slow', 'stream']);
+    assert.deepStrictEqual([badge(ui, 'best'), badge(ui, 'slow')], [[], ['Top pick']]);
+  });
+
+  test('the two hotkeys have their own radio, and a click chooses for the mode on screen', async (t) => {
     clock(t);
     const { ui, bridge } = await render({ entries: ENTRIES() });
-    await openMenu(ui, 'down');
-    assert.deepStrictEqual(ui.all((n) => n.props?.role === 'menuitem', menuOf(ui, 'down')).map((n) => ui.text(n)), ['Re-download', 'Remove']);
-    assert.deepStrictEqual(bridge.asked('select'), []);
-    rowNode(ui, 'down').props.onMouseLeave();
-    await settle();
-    assert.strictEqual(menuOf(ui, 'down'), undefined, 'closes when the pointer leaves');
+    for (const cb of [bridge.push]) await cb({ active: ACTIVE('best'), jobs: {} });
+    await toMode(ui, 'live');
+    await pick(ui, 'slow');
+    assert.deepStrictEqual(bridge.asked('select'), [['slow', 'live']]);
   });
 
-  test('a row main is working on has no menu', async (t) => {
+  test('choices from main: each mode fills its own radio; a CPU choice that leaves the resident model is still seen', async (t) => {
     clock(t);
     const { ui, bridge } = await render({ entries: ENTRIES() });
-    await bridge.push({ active: ACTIVE('cur'), pending: { modelId: 'down' }, jobs: { down: { phase: 'loading' } } });
-    assert.deepStrictEqual(rowButtons(ui, 'down'), []);
+    bridge.current = { rev: 5, active: ACTIVE('best'), choices: { recorded: 'best', live: 'slow' }, pending: null, jobs: {} };
+    const again = await render({ bridge });
+    assert.deepStrictEqual([isSelected(again.ui, 'best'), isSelected(again.ui, 'slow')], [true, false]);
+    await toMode(again.ui, 'live');
+    assert.deepStrictEqual([isSelected(again.ui, 'best'), isSelected(again.ui, 'slow')], [false, true]);
+    await pick(again.ui, 'slow');
+    assert.deepStrictEqual(bridge.asked('select'), [], 'already the live model');
+    await pick(again.ui, 'best');
+    assert.deepStrictEqual(bridge.asked('select'), [['best', 'live']]);
+    ui.unmount();
   });
 
-  test('Remove removes it; a refusal shows as one red line', async (t) => {
+  test('before the first push, the engine record\'s choices fill the radios', async (t) => {
     clock(t);
-    const refuse = await render({ entries: ENTRIES(), handlers: { remove: async () => ({ success: false, error: 'Switch first: it is in use' }) } });
-    await openMenu(refuse.ui, 'down');
-    await refuse.ui.click(menuItem(refuse.ui, 'down', 'Remove'));
+    const { ui } = await render({ entries: ENTRIES(), props: { engineState: { modelId: 'best', recordedModelId: 'best', liveModelId: 'slow' } } });
+    await toMode(ui, 'live');
+    assert.strictEqual(isSelected(ui, 'slow'), true);
+  });
+});
+
+describe('picker: the eye, the hidden rows and removing a download', () => {
+  const ENTRIES = () => [
+    row('cur', { state: 'installed', selected: true }),
+    row('down', { state: 'installed' }),
+    row('absent', { hiddenByDefault: true }),
+    row('built', { bundled: true, state: 'installed' }),
+  ];
+  const CONFIG = (cfg = {}) => ({ 'app-config:get': () => cfg, 'app-config:set': () => ({ success: true }) });
+  const saved = (page) => page.asked('app-config:set').map(([u]) => u);
+
+  test('the eye hides a row and writes the whole list; the model in use cannot be hidden', async (t) => {
+    clock(t);
+    const { ui, page, bridge } = await render({ entries: ENTRIES(), ipc: CONFIG() });
+    assert.deepStrictEqual([eye(ui, 'cur').props.disabled, eye(ui, 'cur').props.title], [true, 'In use: cannot hide']);
+    await ui.click(eye(ui, 'cur'));
+    assert.deepStrictEqual(saved(page), []);
+    await ui.click(eye(ui, 'down'));
+    assert.deepStrictEqual(saved(page), [{ hiddenModels: ['absent', 'down'] }]);
+    assert.ok(!hasRow(ui, 'down'));
+    assert.strictEqual(ui.text(hiddenBar(ui, 'cpu')).trim(), '2 hidden');
+    assert.deepStrictEqual(bridge.asked('select'), [], 'the eye never selects');
+  });
+
+  test('"N hidden" unfolds name, size, show, and remove for a downloaded one only', async (t) => {
+    clock(t);
+    const { ui, page } = await render({ entries: ENTRIES(), ipc: CONFIG({ hiddenModels: ['down', 'absent', 'built'] }) });
+    assert.strictEqual(hiddenRow(ui, 'down'), undefined, 'folded');
+    await ui.click(hiddenBar(ui, 'cpu'));
+    assert.strictEqual(ui.text(hiddenRow(ui, 'down')), 'Model down0.21 GB');
+    assert.strictEqual(inHidden(ui, 'down', 'Remove download').props.title, 'Remove download (frees 0.21 GB)');
+    assert.strictEqual(inHidden(ui, 'absent', 'Remove download'), undefined, 'nothing downloaded');
+    assert.strictEqual(inHidden(ui, 'built', 'Remove download'), undefined, 'built in');
+    await ui.click(inHidden(ui, 'down', 'Show'));
+    assert.ok(hasRow(ui, 'down'));
+    assert.deepStrictEqual(saved(page), [{ hiddenModels: ['absent', 'built'] }]);
+  });
+
+  test('remove removes it and it stays hidden; a refusal is one red line', async (t) => {
+    clock(t);
+    const refuse = await render({ entries: ENTRIES(), ipc: CONFIG({ hiddenModels: ['down'] }), handlers: { remove: async () => ({ success: false, error: 'Switch first: it is in use' }) } });
+    await refuse.ui.click(hiddenBar(refuse.ui, 'cpu'));
+    await refuse.ui.click(inHidden(refuse.ui, 'down', 'Remove download'));
     assert.deepStrictEqual(refuse.bridge.asked('remove'), [['down', 'int8']]);
-    assert.strictEqual(status(refuse.ui, 'down').red, true);
+    const line = refuse.ui.one((n) => n.props?.['data-status'] !== undefined && String(n.props.className).includes('error'), 'red line');
+    assert.strictEqual(refuse.ui.text(line), 'switch first: it is in use');
     refuse.ui.unmount();
 
-    const { ui, bridge } = await render({ entries: ENTRIES() });
-    await openMenu(ui, 'down');
-    await ui.click(menuItem(ui, 'down', 'Remove'));
-    assert.deepStrictEqual(bridge.asked('remove'), [['down', 'int8']]);
-    assert.strictEqual(menuOf(ui, 'down'), undefined);
+    const { ui, bridge } = await render({ entries: ENTRIES(), ipc: CONFIG({ hiddenModels: ['down'] }) });
+    await ui.click(hiddenBar(ui, 'cpu'));
+    bridge.entries.find((e) => e.id === 'down').state = 'not-installed';
+    await ui.click(inHidden(ui, 'down', 'Remove download'));
+    await settle();
+    assert.ok(!hasRow(ui, 'down') && hiddenRow(ui, 'down'), 'still hidden');
+    assert.strictEqual(inHidden(ui, 'down', 'Remove download'), undefined);
     assert.deepStrictEqual(bridge.asked('install'), []);
   });
 
-  test('Re-download is one install with {force:true}: no remove, and it never selects it', async (t) => {
+  test('a list is never written over before app-config has answered', async (t) => {
     clock(t);
-    const { ui, bridge } = await render({
-      entries: ENTRIES(),
-      handlers: {
-        install: async (id) => { bridge.entries.find((e) => e.id === id).state = 'installed'; return { success: true, data: { state: 'installed' } }; },
-      },
-    });
-    await openMenu(ui, 'down');
-    await ui.click(menuItem(ui, 'down', 'Re-download'));
-    await settle();
-    assert.deepStrictEqual(bridge.asked('install').map(([id, , opts]) => [id, opts]), [['down', { force: true }]]);
-    assert.deepStrictEqual(bridge.asked('remove'), [], 'the working copy is never removed first');
-    assert.deepStrictEqual(bridge.asked('select'), []);
-    assert.strictEqual(isSelected(ui, 'cur'), true);
-  });
-
-  test('a re-download shows its percent in the row; the menu is gone while it runs', async (t) => {
-    clock(t);
-    const done = deferred();
-    const { ui, bridge } = await render({ entries: ENTRIES(), handlers: { install: async () => { await done.promise; return { success: true, data: { state: 'installed' } }; } } });
-    await openMenu(ui, 'down');
-    const clicked = ui.click(menuItem(ui, 'down', 'Re-download'));
-    await settle();
-    bridge.emitProgress({ modelId: 'down', pct: 33 });
-    await settle();
-    assert.deepStrictEqual(status(ui, 'down'), { text: '33%', red: false });
-    assert.strictEqual(bar(ui, 'down'), 33);
-    assert.deepStrictEqual(rowButtons(ui, 'down'), []);
-    done.resolve();
-    await clicked;
-    await settle();
-    assert.strictEqual(status(ui, 'down').text, '0.21 GB');
-  });
-
-  test('a failed forced install shows its reason on the row', async (t) => {
-    clock(t);
-    const { ui } = await render({ entries: ENTRIES(), handlers: { install: async () => ({ success: false, error: 'disk full' }) } });
-    await openMenu(ui, 'down');
-    await ui.click(menuItem(ui, 'down', 'Re-download'));
-    await settle();
-    assert.strictEqual(status(ui, 'down').text, 'disk full');
+    const { ui, page } = await render({ entries: ENTRIES(), ipc: { 'app-config:get': () => new Promise(() => {}) } });
+    await ui.click(eye(ui, 'down'));
+    assert.deepStrictEqual(saved(page), []);
+    assert.ok(!hasRow(ui, 'down'), 'hidden on screen all the same');
   });
 });
 
@@ -579,7 +606,7 @@ describe('picker: server group and endpoint fields', () => {
     });
     assert.deepStrictEqual(status(ui, 'gone'), { text: 'server not reachable', red: true });
     await pick(ui, 'srv');
-    assert.deepStrictEqual(bridge.asked('select'), [['srv']]);
+    assert.deepStrictEqual(bridge.asked('select'), [['srv', 'recorded']]);
     assert.strictEqual(ui.all((n) => n.tag === 'input').length, 2, 'the address fields are open');
     assert.strictEqual(status(ui, 'srv').red, true);
     assert.strictEqual(isSelected(ui, 'cur'), true);
@@ -682,7 +709,7 @@ describe('model catalog view: pure logic', () => {
   test('normalizeSelection: flat push or {success,data} snapshot; no rev or garbage is not a selection; bad jobs dropped', () => {
     const sel = { rev: 3, active: { modelId: 'a', engine: 'cpu' }, pending: { modelId: 'b', jobId: 'j' }, jobs: { b: { phase: 'DOWNLOADING', pct: 140 }, c: { phase: 'weird' }, d: null } };
     const flat = view.normalizeSelection(sel);
-    assert.deepStrictEqual(flat, { rev: 3, active: { modelId: 'a', engine: 'cpu' }, pending: { modelId: 'b' }, jobs: { b: { phase: 'downloading', pct: 100, reason: null } } });
+    assert.deepStrictEqual(flat, { rev: 3, active: { modelId: 'a', engine: 'cpu' }, choices: null, pending: { modelId: 'b' }, jobs: { b: { phase: 'downloading', pct: 100, reason: null } } });
     assert.deepStrictEqual(view.normalizeSelection({ success: true, data: sel }), flat);
     assert.strictEqual(view.normalizeSelection({ active: { modelId: 'a' } }), null);
     assert.strictEqual(view.normalizeSelection(null), null);
@@ -734,17 +761,18 @@ describe('picker: reads what main really sends', () => {
     bridge.catalog = async () => ({ success: true, data: JSON.parse(JSON.stringify(reply)) });
     const { ui } = await render({ bridge });
 
-    for (const r of rows) assert.ok(hasRow(ui, r.id), `${r.id} is listed`);
+    // Runnable here, not tucked away by the registry, and running that way.
+    const listed = view.normalizeCatalog(JSON.parse(JSON.stringify(reply)));
+    const hidden = view.hiddenIds(listed, null);
+    const cpu = view.pickerSection(listed, 'cpu', 'recorded', hidden, new Set([bundled.id]));
+    const gpu = view.pickerSection(listed, 'webgpu', 'recorded', hidden, new Set([bundled.id]));
+    assert.deepStrictEqual(names(ui), [...cpu.visible, ...gpu.visible].map((e) => e.id).concat('srv-real-shape'));
+    assert.ok(cpu.visible.length >= 1 && gpu.visible.length >= 1);
+    for (const r of rows.filter((x) => x.status === 'unavailable')) assert.ok(!hasRow(ui, r.id), `${r.id} cannot run`);
     assert.ok(hasRow(ui, 'srv-real-shape'));
-    const inRows = ui.all((n) => n.tag === 'button', ui.one((n) => n.props?.role === 'radiogroup', 'picker'));
-    assert.deepStrictEqual(inRows, [], 'no buttons: a fresh install has nothing downloaded, so no menu either');
     assert.strictEqual(status(ui, bundled.id).text, 'built in');
     assert.ok(isSelected(ui, bundled.id));
     assert.doesNotMatch(ui.text(), /Install|Verify|Unproven|Not available in this version|0\.0 MB/);
-    for (const r of rows.filter((x) => x.status === 'unavailable')) {
-      assert.strictEqual(status(ui, r.id).red, true, `${r.id}: reason in red`);
-      assert.ok(status(ui, r.id).text.length <= 30, r.id);
-    }
     fs.rmSync(root, { recursive: true, force: true });
   });
 });

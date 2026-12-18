@@ -79,10 +79,12 @@ const blocked = (via) => Object.assign(new Error(`app-check: non-loopback reques
 }
 
 // Reachable from the node inspector (--inspect): the driver clicks the tray and lists windows.
-const hooks = { tray: null, wins: [] };
+const hooks = { tray: null, wins: [], keys: new Map() };
 globalThis.__appCheck = {
   trayClick: () => { for (const fn of (hooks.tray?.handlers.click || [])) fn(); return true; },
   trayTooltip: () => hooks.tray?.tooltip ?? null,
+  /** Run the handler the app registered for the global hotkey ending in `+<key>` (no X server to press it). */
+  press: (key) => { const hit = [...hooks.keys].find(([acc]) => acc.endsWith(`+${key}`)); if (hit) hit[1](); return !!hit; },
   windows: () => hooks.wins.filter((w) => !w.isDestroyed())
     .map((w) => ({ url: w.webContents.getURL(), visible: w.isVisible(), bounds: w.getBounds() })),
   /** PNG (base64) of a window's own paint, found by a URL fragment. */
@@ -120,6 +122,14 @@ globalThis.__appCheck = {
         return typeof v === 'function' ? v.bind(t) : v;
       },
     }),
+    // The real registration still happens; the handler is also kept so the driver can press the key.
+    globalShortcut: new Proxy(real.globalShortcut, {
+      get(t, k) {
+        if (k === 'register') return (acc, handler) => { hooks.keys.set(acc, handler); return t.register(acc, handler); };
+        const v = t[k];
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
+    }),
   };
   // Every Chromium session (renderers, net.fetch's own): cancel what is not loopback.
   real.app.on('session-created', (session) => {
@@ -145,8 +155,14 @@ globalThis.__appCheck = {
       removeListener() { return this; } destroy() { this.destroyed = true; } isDestroyed() { return this.destroyed; }
       getBounds() { return { x: 0, y: 0, width: 16, height: 16 }; } displayBalloon() {} popUpContextMenu() {}
     }
+    // With no notification daemon, libnotify's show() blocks the main process for minutes: do nothing.
+    class NullNotification {
+      static isSupported() { return false; }
+      show() {} close() {} on() { return this; } once() { return this; }
+    }
     swap.BrowserWindow = OsrWindow;
     swap.Tray = NullTray;
+    swap.Notification = NullNotification;
   }
   const proxied = new Proxy(real, { get: (t, k) => (k in swap ? swap[k] : t[k]) });
   const load = Module._load;

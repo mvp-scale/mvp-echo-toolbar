@@ -27,8 +27,15 @@ export interface LiveChunkReply {
 export interface LiveSupportReply {
   success?: boolean;
   supported: boolean;
+  /** Only 'none' matters here: the model cannot be called while recording. */
   mode: 'text' | 'timestamps' | 'none';
   reason?: string;
+  /** 'sentence' when the target window is a terminal. */
+  emit?: 'balanced' | 'sentence';
+  /** A native streaming model. */
+  streaming?: boolean;
+  /** Recorded-mode limits of this model (registry data). */
+  recorded?: { singlePassMaxS: number; chunkS: number; contextS: number };
 }
 
 export interface LiveHotkeyStatus {

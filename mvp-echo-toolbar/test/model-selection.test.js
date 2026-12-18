@@ -391,7 +391,7 @@ describe('the switchModel wrapper and ipc', () => {
     const h = build();
     const handlers = new Map();
     h.sel.register({ handle: (c, fn) => handlers.set(c, fn) });
-    assert.deepStrictEqual([...handlers.keys()].sort(), ['model:get-selection', 'model:select']);
+    assert.deepStrictEqual([...handlers.keys()].sort(), ['model:activate', 'model:get-selection', 'model:select']);
     const r = await handlers.get('model:select')({}, 'local-b');
     assert.strictEqual(r.accepted, true);
     await flush();

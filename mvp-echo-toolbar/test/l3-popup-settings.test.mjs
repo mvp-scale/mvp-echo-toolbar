@@ -58,6 +58,9 @@ const keyField = (ui) => ui.input((p) => p.type === 'password');
 /** A model row (one line; the click is the whole interaction). */
 const modelRow = (ui, id) => ui.one((n) => n.props?.['data-model-id'] === id, id);
 const serverRow = (ui) => modelRow(ui, 'server-url');
+const standby = (ui) => ui.one((n) => n.props?.['data-field'] === 'standby', 'standby');
+const liveSwitch = (ui) => ui.one((n) => n.props?.role === 'switch', 'live preview switch');
+const byClass = (ui, name) => ui.all((n) => String(n.props?.className).split(' ').includes(name));
 
 describe('PopupApp — hotkey banner', () => {
   test('an unregistered hotkey is said, asked again on focus, and the listener is removed', async (t) => {
@@ -82,16 +85,16 @@ describe('PopupApp — hotkey banner', () => {
 });
 
 describe('PopupApp — footer', () => {
-  test('names the model in use by its compact catalog name and its engine, never the raw id', async (t) => {
+  test('two lines: the state, then each hotkey\'s model by its compact catalog name and where it runs', async (t) => {
     clock(t);
-    const state = { rev: 1, engine: 'local', modelId: 'local-fixture', status: 'ready', reason: null, gpu: 'indeterminate' };
+    const state = { rev: 1, engine: 'local', modelId: 'local-fixture', recordedModelId: 'local-fixture', liveModelId: GPU_ID, status: 'ready', reason: null, gpu: 'indeterminate' };
     const { ui } = await render(PopupApp, {
       ipc: { 'engine:get-state': () => state },
       handlers: {},
     });
     const footer = () => ui.text();
-    assert.match(footer(), /Ready · CPU English · CPU/);
-    assert.doesNotMatch(footer(), /local-fixture/);
+    assert.match(footer(), /Ready · Recorded: CPU English · CPULive: GPU English · GPU/);
+    assert.doesNotMatch(footer(), /local-fixture|webgpu-fixture/);
   });
 });
 
@@ -211,7 +214,7 @@ describe('SettingsPanel — GPU status and failed loads', () => {
     clock(t);
     const { ui, bridge } = await render(SettingsPanel);
     await ui.click(modelRow(ui, GPU_ID));
-    assert.deepStrictEqual(bridge.asked('select'), [[GPU_ID]]);
+    assert.deepStrictEqual(bridge.asked('select'), [[GPU_ID, 'recorded']]);
     await bridge.push({ active: { modelId: 'local-fixture' }, pending: { modelId: GPU_ID, jobId: 'j1' }, jobs: { [GPU_ID]: { phase: 'loading' } } });
     assert.match(ui.text(), /loading…/);
     await bridge.push({ active: { modelId: 'local-fixture' }, jobs: { [GPU_ID]: { phase: 'failed', reason: 'GPU model did not load' } } });
@@ -225,7 +228,7 @@ describe('SettingsPanel — GPU status and failed loads', () => {
 });
 
 describe('SettingsPanel — no volume control', () => {
-  const MIC_SAVE = (ui) => ui.all((n) => n.tag === 'button' && /^Release after each/.test(ui.text(n)))[0];
+  const MIC_SAVE = async (ui) => { standby(ui).props.onChange({ target: { value: 'release' } }); await settle(); };
 
   test('there is no volume or mute control, whatever an old config saved', async (t) => {
     clock(t);
@@ -233,7 +236,7 @@ describe('SettingsPanel — no volume control', () => {
       ipc: { 'app-config:get': () => ({ soundVolume: 25, soundMuted: true, micIdleReleaseMs: 60000 }) },
     });
     assert.doesNotMatch(ui.text(), /Sound volume|Mute|volume/i);
-    assert.strictEqual(ui.all((n) => n.props?.['aria-pressed'] !== undefined).length, 0);
+    assert.strictEqual(ui.all((n) => n.props?.['aria-pressed'] !== undefined && !n.props['data-mode']).length, 0);
     assert.deepStrictEqual(page.asked('app-config:set'), [], 'an old value is never written back');
   });
 
@@ -243,11 +246,10 @@ describe('SettingsPanel — no volume control', () => {
     const { ui } = await render(SettingsPanel, {
       ipc: { 'app-config:get': () => ({}), 'app-config:set': () => answer },
     });
-    await ui.click(MIC_SAVE(ui));
-    await settle();
+    await MIC_SAVE(ui);
     assert.match(ui.text(), /Not saved\. The settings file cannot be read/);
     answer = { success: true };
-    await ui.click(MIC_SAVE(ui));
+    await MIC_SAVE(ui);
     await settle();
     assert.doesNotMatch(ui.text(), /Not saved/);
   });
@@ -257,9 +259,93 @@ describe('SettingsPanel — no volume control', () => {
     const { ui } = await render(SettingsPanel, {
       ipc: { 'app-config:get': () => ({}), 'app-config:set': never },
     });
-    await ui.click(MIC_SAVE(ui));
+    await MIC_SAVE(ui);
     await advance(t, 30_000);
     assert.match(ui.text(), /Not saved\. No reply from the app/);
+  });
+});
+
+describe('SettingsPanel — options', () => {
+  const CONFIG = (cfg) => ({ 'app-config:get': () => cfg, 'app-config:set': () => ({ success: true }) });
+
+  test('Live preview window is on unless config says otherwise, and saves the flip', async (t) => {
+    clock(t);
+    const on = await render(SettingsPanel, { ipc: CONFIG({}) });
+    assert.strictEqual(liveSwitch(on.ui).props['aria-checked'], true);
+    await on.ui.click(liveSwitch(on.ui));
+    assert.strictEqual(liveSwitch(on.ui).props['aria-checked'], false);
+    assert.deepStrictEqual(on.page.asked('app-config:set'), [[{ livePreviewWindow: false }]]);
+    on.ui.unmount();
+
+    const off = await render(SettingsPanel, { ipc: CONFIG({ livePreviewWindow: false }) });
+    assert.strictEqual(liveSwitch(off.ui).props['aria-checked'], false);
+  });
+
+  test('Microphone standby is one dropdown over the two config keys', async (t) => {
+    clock(t);
+    const { ui, page } = await render(SettingsPanel, { ipc: CONFIG({ micReadinessMode: 'keep-ready', micIdleReleaseMs: 300000 }) });
+    assert.strictEqual(standby(ui).props.value, '300000');
+    assert.deepStrictEqual(ui.all((n) => n.tag === 'option', standby(ui)).map((n) => ui.text(n)), [
+      ...['30 sec', '1 min', '2 min', '5 min', '10 min', '30 min', '1 hour'].map((v) => `Keep ready · ${v}`), 'Release after each use',
+    ]);
+    await ui.type(standby(ui), '3600000');
+    await ui.type(standby(ui), 'release');
+    assert.deepStrictEqual(page.asked('app-config:set'), [
+      [{ micReadinessMode: 'keep-ready', micIdleReleaseMs: 3600000 }], [{ micReadinessMode: 'release-each' }],
+    ]);
+  });
+
+  test('the shortcuts and the live typing controls are not in Settings', async (t) => {
+    clock(t);
+    const { ui, page } = await render(SettingsPanel, { ipc: CONFIG({}) });
+    assert.doesNotMatch(ui.text(), /Shortcuts|Live typing|Live key|Marker|Insert|Type into the focused app/);
+    assert.deepStrictEqual(page.asked('live:get-settings'), []);
+    assert.deepStrictEqual(ui.all((n) => n.tag === 'input'), []);
+  });
+});
+
+describe('PopupApp — the card', () => {
+  const titleButton = (ui, label) => ui.one((n) => n.tag === 'button' && n.props['aria-label'] === label, label);
+  const footButton = (ui, name) => ui.one((n) => n.tag === 'button' && ui.text(n) === name, name);
+  const view = (ui, id) => ui.all((n) => n.props?.['data-testid'] === id).length;
+
+  test('the header says the app\'s version, as main reports it', async (t) => {
+    clock(t);
+    const { ui } = await render(PopupApp, { ipc: { 'app:get-version': () => '9.8.7' } });
+    assert.strictEqual(ui.text(byClass(ui, 'ver')[0]), '9.8.7');
+  });
+
+  test('footer: Debug then Settings; each toggles its view, the transcript is the view under them', async (t) => {
+    clock(t);
+    const { ui, page } = await render(PopupApp, { ipc: { 'app:get-paths': () => ({ config: 'C', log: '%TEMP%\\x.log' }) } });
+    assert.match(ui.text(byClass(ui, 'foot')[0]), /DebugSettings$/);
+    assert.match(ui.text(), /No transcription yet/);
+    await ui.click(footButton(ui, 'Settings'));
+    assert.match(ui.text(), /External server/);
+    await ui.click(footButton(ui, 'Settings'));
+    assert.match(ui.text(), /No transcription yet/);
+    await ui.click(footButton(ui, 'Debug'));
+    assert.strictEqual(view(ui, 'debug-view'), 1);
+    assert.match(ui.text(), /Console output.*Open console.*Log file \(on\)%TEMP%\\x\.log/);
+    await ui.click(footButton(ui, 'Open console'));
+    assert.strictEqual(page.asked('debug:open-devtools').length, 1);
+  });
+
+  test('? toggles Help and goes back to where it was', async (t) => {
+    clock(t);
+    const { ui } = await render(PopupApp);
+    await ui.click(footButton(ui, 'Settings'));
+    await ui.click(titleButton(ui, 'Help'));
+    assert.strictEqual(view(ui, 'help-view'), 1);
+    await ui.click(titleButton(ui, 'Help'));
+    assert.strictEqual(view(ui, 'help-view'), 0);
+    assert.match(ui.text(), /External server/);
+  });
+
+  test('a view that is not a card asks for the minimum height', async (t) => {
+    clock(t);
+    const { page } = await render(PopupApp);
+    assert.deepStrictEqual(page.asked('popup:set-height'), [[300]]);
   });
 });
 

@@ -1,247 +1,232 @@
-/** WP8a — live session state machine with every effect faked. */
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
-import { liveConfigFor } from '../app/renderer/app/live/live-config.ts';
-import { createLiveSession } from '../app/renderer/app/live/live-session.ts';
+const { liveConfigFor } = await import('../app/renderer/app/live/live-config.ts');
+const { createLiveSession } = await import('../app/renderer/app/live/live-session.ts');
+const { energyVad } = await import('../app/renderer/app/live/vad.ts');
 
-const flatRead = (from, to) => ({ pcm: new Float32Array(Math.round((to - from) * 16000)).fill(0.1), rate: 16000 });
+const SR = 16000;
+const settle = async () => { for (let i = 0; i < 80; i++) await new Promise((r) => setImmediate(r)); };
+const ok = (text) => ({ ok: true, text });
+const bad = (terminal = false) => ({ ok: false, code: 'run-failed', error: 'it failed', terminal });
 
-/** A fake engine whose replies the test releases by hand. */
-function harness(over = {}) {
-  const calls = [];
-  const published = [];
-  const logs = [];
-  const terminals = [];
-  let concurrent = 0;
-  let maxConcurrent = 0;
-  const pending = [];
-  const d = {
-    cfg: over.cfg || liveConfigFor('local'), // text mode, chunk 8
-    readRaw: flatRead,
-    to16k: async (pcm) => pcm,
-    transcribe: (pcm, c) => {
-      calls.push(c);
-      concurrent++;
-      maxConcurrent = Math.max(maxConcurrent, concurrent);
-      return new Promise((resolve) => {
-        pending.push((res) => { concurrent--; resolve(res); });
-      });
-    },
-    publish: (v) => published.push(v),
+/**
+ * A recording described as spans of sound: `[[from, to], ...]` seconds are loud,
+ * the rest silent. `reply(call)` answers each decode.
+ */
+function rig({ sound = [[0, 600]], reply = () => ok('words'), cfg = liveConfigFor('local'), to16k } = {}) {
+  const calls = []; const views = []; const logs = []; const terminals = [];
+  const sample = (i) => (sound.some(([a, b]) => i >= a * SR && i < b * SR) ? 0.1 : 0);
+  const span = (from, to) => {
+    const out = new Float32Array(Math.max(0, Math.round(to * SR) - Math.round(from * SR)));
+    for (let i = 0; i < out.length; i++) out[i] = sample(Math.round(from * SR) + i);
+    return out;
+  };
+  const session = createLiveSession({
+    cfg,
+    readRaw: (a, b) => ({ pcm: span(a, b), rate: SR }),
+    to16k: to16k ?? (async (p) => p),
+    vad: energyVad(),
+    transcribe: async (pcm, c) => { calls.push({ seconds: pcm.length / SR, ...c }); return reply(calls.length, pcm); },
+    publish: (v) => views.push(v),
     onTerminal: (r) => terminals.push(r),
     log: (l) => logs.push(l),
-    ...over,
+  });
+  return {
+    session, calls, views, logs, terminals, span,
+    /** Audio arrives in 100 ms frames up to `s`. */
+    async to(s) {
+      for (let t = Math.round((this.at ?? 0) * 10) + 1; t <= Math.round(s * 10); t++) { session.onAudio(t / 10); await settle(); }
+      this.at = s;
+    },
+    stop(s) { return session.stop({ pcm16k: span(0, s) }); },
+    committed: () => views.at(-1)?.committed ?? '',
   };
-  return { d, calls, published, logs, terminals, pending, maxConcurrent: () => maxConcurrent };
 }
-const ok = (text, words) => ({ ok: true, text, words });
-const tick = () => new Promise((r) => setImmediate(r));
-const silence = (s) => new Float32Array(Math.round(s * 16000));
 
-describe('live session', () => {
-  test('transcribe never overlaps, even when audio keeps arriving during a late reply', async () => {
-    const h = harness();
-    const s = createLiveSession(h.d);
-    s.onAudio(8);
-    await tick();
-    s.onAudio(16);
-    s.onAudio(24);
-    await tick();
-    assert.strictEqual(h.calls.length, 1, 'second chunk waits for the first');
-    h.pending.shift()(ok('one'));
-    await tick();
-    assert.strictEqual(h.calls.length, 2, 'then one coalesced chunk covers the audio that arrived');
-    assert.strictEqual(h.calls[1].toS, 24);
-    h.pending.shift()(ok('two'));
-    await tick();
-    assert.strictEqual(h.maxConcurrent(), 1);
-    assert.deepStrictEqual(h.published.at(-1), { active: true, committed: 'one two', tentative: '', seq: 1 });
+describe('buffered live', () => {
+  test('the whole open buffer is decoded again every 300 ms, once it holds 400 ms', async () => {
+    const r = rig();
+    await r.to(0.3);
+    assert.strictEqual(r.calls.length, 0);
+    await r.to(1.6);
+    assert.deepStrictEqual(r.calls.map((c) => c.seconds), [0.4, 0.7, 1.0, 1.3, 1.6]);
   });
 
-  test('a failed chunk is a gap: later chunks still run and failedChunks is reported', async () => {
-    const h = harness();
-    const s = createLiveSession(h.d);
-    s.onAudio(8);
-    await tick();
-    h.pending.shift()(ok('before'));
-    await tick();
-    s.onAudio(16);
-    await tick();
-    h.pending.shift()({ ok: false, code: 'timeout', error: 'timed out', terminal: false });
-    await tick();
-    s.onAudio(24);
-    await tick();
-    assert.strictEqual(h.calls.length, 3, 'session keeps going after a failure');
-    h.pending.shift()(ok('after'));
-    await tick();
-    const stopP = s.stop({ pcm16k: silence(24) });
-    assert.deepStrictEqual(await stopP, { text: 'before after', chunks: 3, failedChunks: 1 });
+  test('a word appears after four decodes agree, the rest stays tentative', async () => {
+    const texts = ['one', 'one two', 'one two', 'one two three', 'one two three four'];
+    const r = rig({ reply: (n) => ok(texts[n - 1] ?? texts.at(-1)) });
+    await r.to(1.0);
+    assert.strictEqual(r.committed(), '');
+    assert.strictEqual(r.views.at(-1).tentative, 'one two');
+    await r.to(1.3);
+    assert.strictEqual(r.committed(), 'one');
+    assert.strictEqual(r.views.at(-1).tentative, 'two three');
   });
 
-  test('a failed chunk does not lose earlier text', async () => {
-    const h = harness();
-    const s = createLiveSession(h.d);
-    s.onAudio(8);
-    await tick();
-    h.pending.shift()(ok('earlier words'));
-    await tick();
-    s.onAudio(16);
-    await tick();
-    h.pending.shift()({ ok: false, code: 'run-failed', error: 'x', terminal: false });
-    const r = await s.stop({ pcm16k: silence(16) });
-    assert.strictEqual(r.text, 'earlier words');
-    assert.strictEqual(r.failedChunks, 1);
+  test('silence is never decoded', async () => {
+    const r = rig({ sound: [] });
+    await r.to(5);
+    const out = await r.stop(5);
+    assert.strictEqual(r.calls.length, 0);
+    assert.strictEqual(out.text, '');
   });
 
-  test('a transcribe that throws counts as a failed chunk, never an exception', async () => {
-    const h = harness({ transcribe: async () => { throw new Error('boom'); } });
-    const s = createLiveSession(h.d);
-    s.onAudio(8);
-    await tick();
-    const r = await s.stop({ pcm16k: silence(8) });
-    assert.strictEqual(r.failedChunks, 1);
+  test('600 ms of quiet commits the utterance and the next one starts fresh', async () => {
+    const r = rig({ sound: [[0, 1], [3, 4]], reply: (_n, pcm) => ok(pcm.length > 0 ? 'hello there' : '') });
+    await r.to(2);
+    assert.strictEqual(r.committed(), 'hello there');
+    const before = r.calls.length;
+    await r.to(2.8);
+    assert.strictEqual(r.calls.length, before, 'quiet is not decoded');
+    await r.to(3.6);
+    assert.ok(r.calls.at(-1).seconds < 1.3, 'only a short lead-in of the silence is kept');
+    await r.to(5);
+    assert.strictEqual(r.committed(), 'hello there hello there');
   });
 
-  test('a terminal code calls onTerminal(reason) and makes no further calls', async () => {
-    const h = harness();
-    const s = createLiveSession(h.d);
-    s.onAudio(8);
-    await tick();
-    h.pending.shift()({ ok: false, code: 'loader-unavailable', error: 'This model is not available yet', terminal: true });
-    await tick();
-    assert.deepStrictEqual(h.terminals, ['This model is not available yet']);
-    s.onAudio(16);
-    s.onAudio(30);
-    await tick();
-    assert.strictEqual(h.calls.length, 1);
-    const r = await s.stop({ pcm16k: silence(30) });
-    assert.strictEqual(h.calls.length, 1, 'no final chunk after a terminal error');
-    assert.strictEqual(r.failedChunks, 1);
+  test('sentence mode (terminals) shows nothing until the pause, then the whole sentence', async () => {
+    const r = rig({ sound: [[0, 2]], reply: () => ok('git status'), cfg: liveConfigFor('local', { emit: 'sentence' }) });
+    await r.to(1.9);
+    assert.strictEqual(r.committed(), '');
+    await r.to(3);
+    assert.strictEqual(r.committed(), 'git status');
   });
 
-  test('stop waits for the in-flight chunk, then runs the final chunk, then publishes active:false', async () => {
-    const h = harness();
-    const s = createLiveSession(h.d);
-    s.onAudio(8);
-    await tick();
-    let done = false;
-    const stopP = s.stop({ pcm16k: silence(10) }).then((r) => { done = true; return r; });
-    await tick();
-    assert.strictEqual(h.calls.length, 1, 'final chunk not started while one is in flight');
-    assert.strictEqual(done, false);
-    h.pending.shift()(ok('first'));
-    await tick();
-    assert.strictEqual(h.calls.length, 2);
-    assert.ok(h.calls[1].final);
-    assert.strictEqual(h.calls[1].fromS, h.calls[0].toS);
-    h.pending.shift()(ok('last'));
-    const r = await stopP;
-    assert.strictEqual(r.text, 'first last');
-    assert.strictEqual(r.chunks, 2);
-    assert.deepStrictEqual(h.published.at(-1), { active: false, committed: 'first last', tentative: '', seq: 1 });
-    assert.strictEqual(s.isActive(), false);
+  test('past the soft cap the buffer is cut at the last quiet gap', async () => {
+    const r = rig({ sound: [[0, 9], [9.4, 20]] });
+    await r.to(13);
+    assert.ok(r.calls.some((c) => c.seconds > 9 && c.seconds < 9.5), 'cut inside the gap');
+    assert.ok(r.calls.at(-1).seconds < 5, 'the next buffer starts after the cut');
   });
 
-  test('stop flushes the tail and returns final text', async () => {
-    const h = harness();
-    const s = createLiveSession(h.d);
-    s.onAudio(3); // below chunkS: nothing sent yet
-    await tick();
-    assert.strictEqual(h.calls.length, 0);
-    const stopP = s.stop({ pcm16k: silence(3) });
-    await tick();
-    assert.strictEqual(h.calls.length, 1);
-    assert.strictEqual(h.calls[0].final, true);
-    h.pending.shift()(ok('short note'));
-    assert.strictEqual((await stopP).text, 'short note');
+  test('the buffer never grows past the hard cap', async () => {
+    const r = rig();
+    await r.to(31);
+    assert.ok(Math.max(...r.calls.map((c) => c.seconds)) <= 28.3);
+    assert.ok(r.calls.at(-1).seconds < 5);
   });
 
-  test('timestamps mode: held-back words are committed by the final chunk', async () => {
-    const h = harness({ cfg: liveConfigFor('webgpu') });
-    const s = createLiveSession(h.d);
-    s.onAudio(3);
-    await tick();
-    h.pending.shift()(ok('', [{ text: 'hello', start_time: 0.2, end_time: 0.6 }, { text: 'wor', start_time: 2.8, end_time: 3.0 }]));
-    await tick();
-    assert.deepStrictEqual(h.published.at(-1), { active: true, committed: 'hello', tentative: 'wor', seq: 0 });
-    const stopP = s.stop({ pcm16k: silence(3.5) });
-    await tick();
-    assert.strictEqual(h.calls[1].fromS, 2, 'final chunk re-sends the overlap');
-    h.pending.shift()(ok('', [{ text: 'world', start_time: 0.8, end_time: 1.3 }]));
-    assert.strictEqual((await stopP).text, 'hello world');
+  test('speech that decodes to nothing is retried with silence around it', async () => {
+    const r = rig({ reply: (n) => ok(n === 1 ? '' : 'found') });
+    await r.to(0.4);
+    assert.strictEqual(r.calls.length, 2);
+    assert.ok(Math.abs(r.calls[1].seconds - 1.4) < 0.01);
   });
 
-  test('abort() drops late results and stops further calls', async () => {
-    const h = harness();
-    const s = createLiveSession(h.d);
-    s.onAudio(8);
-    await tick();
-    s.abort();
-    assert.strictEqual(s.isActive(), false);
-    const before = h.published.length;
-    h.pending.shift()(ok('late words'));
-    await tick();
-    s.onAudio(30);
-    await tick();
-    assert.strictEqual(h.calls.length, 1);
-    assert.strictEqual(h.published.length, before, 'nothing published after abort');
-    assert.deepStrictEqual(h.published.at(-1), { active: false, committed: '', tentative: '', seq: 0 });
-    assert.strictEqual((await s.stop({ pcm16k: silence(30) })).text, '');
+  test('one decode at a time, however much audio arrives (no batching)', async () => {
+    let active = 0; let release;
+    const r = rig({ reply: async () => { assert.strictEqual(active, 0); active++; await new Promise((res) => { release = res; }); active--; return ok('x'); } });
+    await r.to(3);
+    assert.strictEqual(r.calls.length, 1);
+    release(); await settle();
+    assert.strictEqual(r.calls.length, 2);
+    assert.ok(Math.abs(r.calls[1].seconds - 3) < 0.01, 'the next decode takes all of it');
+    release(); await settle();
   });
 
-  test('none mode: no rolling calls, exactly one call at stop', async () => {
-    const h = harness({ cfg: liveConfigFor('local', 'none') });
-    const s = createLiveSession(h.d);
-    s.onAudio(100);
-    s.onAudio(300);
-    await tick();
-    assert.strictEqual(h.calls.length, 0);
-    const stopP = s.stop({ pcm16k: silence(12) });
-    await tick();
-    assert.strictEqual(h.calls.length, 1);
-    assert.deepStrictEqual([h.calls[0].fromS, h.calls[0].toS, h.calls[0].final], [0, 12, true]);
-    h.pending.shift()(ok('whole recording'));
-    assert.strictEqual((await stopP).text, 'whole recording');
+  test('stop decodes what is left, commits it and publishes active:false', async () => {
+    const r = rig({ reply: () => ok('tail words') });
+    await r.to(1);
+    const out = await r.stop(1.5);
+    assert.strictEqual(out.text, 'tail words');
+    assert.strictEqual(out.failedChunks, 0);
+    assert.strictEqual(r.calls.at(-1).final, true);
+    assert.deepStrictEqual([r.views.at(-1).active, r.views.at(-1).committed, r.views.at(-1).tentative], [false, 'tail words', '']);
   });
 
-  test('no dictated text is logged: "zebra quartz" never reaches log or console', async () => {
-    const seen = [];
-    const keys = ['log', 'info', 'warn', 'error', 'debug'];
-    const saved = Object.fromEntries(keys.map((k) => [k, console[k]]));
-    for (const k of keys) console[k] = (...a) => seen.push(a.join(' '));
-    try {
-      const h = harness({ cfg: liveConfigFor('webgpu') });
-      const s = createLiveSession(h.d);
-      s.onAudio(3);
-      await tick();
-      h.pending.shift()(ok('zebra quartz', [{ text: 'zebra', start_time: 0.1, end_time: 0.5 }, { text: 'quartz', start_time: 0.6, end_time: 1.0 }]));
-      await tick();
-      s.onAudio(6);
-      await tick();
-      h.pending.shift()({ ok: false, code: 'timeout', error: 'timed out', terminal: false });
-      const stopP = s.stop({ pcm16k: silence(7) });
-      await tick();
-      h.pending.shift()(ok('zebra quartz again'));
-      const r = await stopP;
-      assert.ok(r.text.includes('zebra quartz'), 'the text itself still comes back to the caller');
-      const all = [...h.logs, ...seen].join('\n');
-      assert.ok(h.logs.length > 0, 'the session does log');
-      assert.ok(!/zebra|quartz/i.test(all), `leaked: ${all}`);
-    } finally {
-      for (const k of keys) console[k] = saved[k];
-    }
+  test('a failed decode keeps the audio and the next one takes it', async () => {
+    const r = rig({ reply: (n) => (n === 1 ? bad() : ok('recovered')) });
+    await r.to(1);
+    const out = await r.stop(1);
+    assert.strictEqual(out.text, 'recovered');
+    assert.strictEqual(out.failedChunks, 0);
   });
 
-  test('stop is idempotent and a throwing publish or log cannot break the session', async () => {
-    const h = harness({ publish: () => { throw new Error('p'); }, log: () => { throw new Error('l'); } });
-    const s = createLiveSession(h.d);
-    s.onAudio(8);
-    await tick();
-    h.pending.shift()(ok('fine'));
-    await tick();
-    const a = s.stop({ pcm16k: silence(8) });
-    const b = s.stop({ pcm16k: silence(8) });
-    assert.strictEqual(a, b);
-    assert.strictEqual((await a).text, 'fine');
+  test('a failed last decode keeps what was heard before and reports the gap', async () => {
+    let fail = false;
+    const r = rig({ reply: () => (fail ? bad() : ok('kept words')) });
+    await r.to(1);
+    fail = true;
+    const out = await r.stop(1.2);
+    assert.strictEqual(out.text, 'kept words');
+    assert.strictEqual(out.failedChunks, 1);
+  });
+
+  test('a terminal error calls onTerminal and makes no further calls', async () => {
+    const r = rig({ reply: () => bad(true) });
+    await r.to(2);
+    await r.stop(2);
+    assert.strictEqual(r.calls.length, 1);
+    assert.deepStrictEqual(r.terminals, ['it failed']);
+  });
+
+  test('abort drops a late result', async () => {
+    let release;
+    const r = rig({ reply: async () => { await new Promise((res) => { release = res; }); return ok('late'); } });
+    await r.to(1);
+    r.session.abort();
+    release(); await settle();
+    assert.strictEqual(r.views.filter((v) => v.committed || v.tentative).length, 0);
+    assert.strictEqual(r.session.isActive(), false);
+  });
+
+  test('resampler rounding does not drift the frame clock, and no dictated text is logged', async () => {
+    const r = rig({ sound: [[0, 1]], reply: () => ok('zebra quartz'), to16k: async (p) => new Float32Array([...p, 0.1]) });
+    await r.to(3);
+    const out = await r.stop(3);
+    assert.strictEqual(out.text, 'zebra quartz');
+    assert.deepStrictEqual(r.logs.filter((l) => /zebra|quartz/.test(l)), []);
+  });
+});
+
+describe('none mode', () => {
+  test('nothing while recording, one call at stop', async () => {
+    const r = rig({ cfg: liveConfigFor('local', { none: true }) });
+    await r.to(30);
+    assert.strictEqual(r.calls.length, 0);
+    const out = await r.stop(30);
+    assert.strictEqual(r.calls.length, 1);
+    assert.strictEqual(out.text, 'words');
+  });
+});
+
+describe('native streaming', () => {
+  const stream = (over = {}) => liveConfigFor('webgpu', { streaming: true, ...over });
+  /** The model's cumulative text, by seconds of audio heard. */
+  function streaming({ says, cfg = stream(), sound } = {}) {
+    let heard = 0;
+    const r = rig({ cfg, sound, reply: (_n, pcm) => { heard += pcm.length / SR; return ok(says(heard)); } });
+    r.heard = () => heard;
+    return r;
+  }
+
+  test('only new audio is fed, in steps, and complete words are released at once', async () => {
+    const r = streaming({ says: (s) => (s < 1 ? 'hel' : 'hello wor') });
+    await r.to(0.6);
+    assert.strictEqual(r.committed(), '', 'the last word may still grow');
+    await r.to(1.8);
+    assert.strictEqual(r.committed(), 'hello');
+    assert.strictEqual(r.views.at(-1).tentative, 'wor');
+    assert.ok(r.calls.every((c) => c.seconds < 0.75), 'never the whole buffer again');
+    assert.deepStrictEqual(r.calls.map((c) => c.seq), r.calls.map((_c, i) => i));
+  });
+
+  test('the VAD ends the sentence; stop flushes the stream', async () => {
+    const r = streaming({ says: (s) => (s < 3 ? 'one two' : 'one two three'), sound: [[0, 1], [3, 4]] });
+    await r.to(2.5);
+    assert.strictEqual(r.committed(), 'one two');
+    await r.to(3.9);
+    const out = await r.stop(4);
+    assert.strictEqual(out.text, 'one two three');
+    assert.strictEqual(r.calls.at(-1).final, true);
+    assert.ok(Math.abs(r.heard() - 4) < 0.02, 'every sample was fed exactly once');
+  });
+
+  test('sentence mode releases only at the pause', async () => {
+    const r = streaming({ says: () => 'ls minus la', cfg: stream({ emit: 'sentence' }), sound: [[0, 2]] });
+    await r.to(2);
+    assert.strictEqual(r.committed(), '');
+    await r.to(4);
+    assert.strictEqual(r.committed(), 'ls minus la');
   });
 });

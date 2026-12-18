@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { planCapture, routeRetry, FALLBACK_MODEL, type CapturePlan, type EngineStateRecord } from './capture-plan';
+import {
+  planCapture, routeRetry, choiceFor, engineOf, FALLBACK_MODEL,
+  type CaptureMode, type CapturePlan, type EngineStateRecord,
+} from './capture-plan';
+import { transcribeLong, type DecodeWindow, type RecordedLimits } from './recorded/long-transcribe';
 import {
   trimSilence, collectRecording, runRecordingJob, createKeptRecording, createDeferredDispose,
   canRetry, shouldSalvage, emptyReason, type RecordingJob,
@@ -11,7 +15,8 @@ import {
   createLoadRequests, createModelVerdicts, type LoadRequest,
 } from './init-wiring';
 import {
-  baselineSignal, refusalSignal, retryRefusal, micErrorSignal, EVENT_SIGNALS, MIC_MUTED_WAITING, LIVE_SIGNALS, type Signal,
+  baselineSignal, refusalSignal, retryRefusal, swapSignal, swapRefusedSignal, micErrorSignal,
+  EVENT_SIGNALS, MIC_MUTED_WAITING, LIVE_SIGNALS, type Signal,
 } from './state-signal';
 import { useLiveTranscribe } from './live/use-live-transcribe';
 import { describeFailure, errorForLog, type Failure } from './webgpu/failure-kind';
@@ -24,7 +29,7 @@ import {
 import { ipcDeadlineMs, settleOrLate, CLIPBOARD_DEADLINE_MS } from './ipc-deadlines';
 import { probeBackend, type BackendChoice } from './webgpu/backend-probe';
 import { logTiming } from './timing';
-import { AudioCapture, captureRecoveryOptedIn } from './audio/AudioCapture';
+import { AudioCapture, captureRecoveryOptedIn, resampleTo16k } from './audio/AudioCapture';
 import { switchOn } from './switches';
 import { playCompletionSound } from './audio/completion-sound';
 import { playWarningSound } from './audio/warning-sound';
@@ -38,6 +43,9 @@ import { setDiagEnabled, isDiagEnabled, sendDiag, saveDiagAudio, ilog, decodeWav
 const MAX_RECORDING_S = 600;    // Server limit (10 min)
 const COUNTDOWN_START_S = 540;  // Show countdown at 9 min (1 min warning)
 const AUTO_STOP_S = 590;        // Auto-stop at 9:50 (10s buffer)
+const RECORDED_LIMITS_DEADLINE_MS = 3_000;
+/** One recorded window on the CPU path; a slow model still answers well inside this. */
+const CPU_WINDOW_DEADLINE_MS = 120_000;
 
 /**
  * CaptureApp - Hidden window component for audio capture
@@ -67,6 +75,8 @@ export default function CaptureApp() {
   const recCountRef = useRef(0);         // recording counter for diagnostics line numbering
   /** The model the init attempt in flight is for (a webgpu:load names one the record does not). */
   const attemptTargetRef = useRef<string | null>(null);
+  /** The GPU model a press asked main to swap in, until it is ready or has failed. */
+  const swappingRef = useRef<string | null>(null);
 
   /** The one way to the tray: nothing is pushed unless it would look different. */
   const pushTrayRef = useRef((tray: string, detail?: string, isBaseline = false) => {
@@ -378,6 +388,37 @@ export default function CaptureApp() {
     reconcileStaleModel();
   };
 
+  /**
+   * A press needs a GPU model that is not the resident one: ask main to swap.
+   * Fire and forget, so a press never waits on it; nothing records later.
+   */
+  const swapTo = (modelId: string): void => {
+    swappingRef.current = modelId;
+    const api = (window as any).electronAPI;
+    Promise.resolve(api?.activateModel?.(modelId)).then((r: any) => {
+      // 'busy' is the ordinary case of a swap already under way: the press said so.
+      if (r?.accepted !== false || r.code === 'busy') return;
+      swappingRef.current = null;
+      if (isRecordingRef.current || isStartingRef.current || isProcessingRef.current || live.isBusy()) return;
+      signalRef.current(swapRefusedSignal(r.reason));
+    }).catch((e) => console.warn('CaptureApp: model:activate failed:', errorForLog(e)));
+  };
+
+  /** What to say when the chosen model cannot record yet. */
+  const refusal = (): Signal => {
+    const state = engineStateRef.current;
+    const swapping = !!state && swappingRef.current === state.modelId && state.gpu !== 'unusable'
+      && (state.status === 'loading' || state.status === 'unknown');
+    return swapping ? swapSignal() : refusalSignal(state, initGate.pressCanRetry());
+  };
+
+  /** A press lets the resident GPU model recover, but only when this press wants that model. */
+  const kickInit = (mode: CaptureMode): void => {
+    const state = engineStateRef.current;
+    if (state && choiceFor(state, mode) !== state.modelId) return;
+    initOnHotkey(initGate, state, orchestratorRef.current);
+  };
+
 
   /**
    * Live transcribe (plan 3c): its own shortcut, its own state machine. It and a
@@ -395,8 +436,9 @@ export default function CaptureApp() {
       starting: () => isStartingRef.current,
       processing: () => isProcessingRef.current,
     },
-    kickInit: () => initOnHotkey(initGate, engineStateRef.current, orchestratorRef.current),
-    refusal: () => refusalSignal(engineStateRef.current, initGate.pressCanRetry()),
+    kickInit: () => kickInit('live'),
+    refusal: () => refusal(),
+    swap: (modelId: string) => swapTo(modelId),
     kept: keptRecording,
     onIdle: () => idleChecks(),
     api: () => (window as any).electronAPI ?? {},
@@ -417,6 +459,7 @@ export default function CaptureApp() {
     const applyEngineState = (state: EngineStateRecord | null) => {
       if (!state) return;
       engineStateRef.current = state;
+      if (state.status === 'ready' || state.status === 'failed') swappingRef.current = null;
       loadRequests.observeState(state);
       // Bytes still moving, so model:ensure is not stalled.
       const loadedBytes = state.progress?.loaded ?? null;
@@ -719,6 +762,47 @@ export default function CaptureApp() {
       ilog(`⚠ ${why} — recording kept; use "Retry last recording" in the tray menu`);
     };
 
+    /** Per-model window limits, from main's registry. No answer: transcribeLong's defaults. */
+    const recordedLimits = async (modelId: string): Promise<RecordedLimits | null> => {
+      try {
+        const reply: any = await withDeadline(api.liveSupport?.(modelId), RECORDED_LIMITS_DEADLINE_MS, 'live:support');
+        return reply?.recorded ?? null;
+      } catch {
+        return null;
+      }
+    };
+
+    /**
+     * One recorded transcription from raw PCM, for the GPU model in this window
+     * or the CPU model in main. A window that fails fails the whole call: the
+     * audio is then kept.
+     */
+    const transcribeRecorded = async (modelId: string, language: string, pcm: Float32Array, sampleRate: number) => {
+      const started = performance.now();
+      const pcm16k = sampleRate === 16000 ? pcm : await resampleTo16k(pcm, sampleRate);
+      let seq = 0;
+      // Copies: both the worker and the IPC call take the buffer they are given.
+      const onCpu: DecodeWindow = async (samples) => {
+        const reply: any = await withDeadline(
+          api.liveTranscribeChunk(samples.slice().buffer, { model: modelId, language, seq: seq++ }),
+          CPU_WINDOW_DEADLINE_MS, 'live:transcribe-chunk',
+        );
+        if (!reply?.success) throw new Error(String(reply?.error || 'The model could not transcribe this audio'));
+        return { text: typeof reply.text === 'string' ? reply.text : '' };
+      };
+      const onGpu: DecodeWindow = async (samples, { words }) => {
+        const r: any = await orchestratorRef.current.transcribe(samples.slice(), 16000, words ? { words: true } : undefined);
+        const timed = Array.isArray(r.words)
+          ? r.words.map((w: any) => ({ text: w.text ?? w.word, start_time: w.start_time ?? w.start, end_time: w.end_time ?? w.end }))
+          : null;
+        return { text: r.text ?? '', words: timed };
+      };
+      const { text } = await transcribeLong(
+        pcm16k, await recordedLimits(modelId), engineOf(modelId) === 'local' ? onCpu : onGpu,
+      );
+      return { success: true, text, processingTime: performance.now() - started };
+    };
+
     /**
      * Transcribe one recording and deliver it, or keep it. Shared by the stop
      * path and the tray's retry.
@@ -729,12 +813,18 @@ export default function CaptureApp() {
       isStale: () => boolean,
       startedAt: number,
     ) => {
-      const path = job.pcm ? 'webgpu' : 'engine';
+      const onGpu = !!job.pcm && engineOf(job.plan.modelId) !== 'local';
+      const path = onGpu ? 'webgpu' : 'engine';
       const outcome = await runRecordingJob(job, {
         kept: keptRecording,
         isStale,
-        isOrchestratorReady: () => orchestratorRef.current.isReady(),
-        transcribePcm: (pcm, sampleRate) => orchestratorRef.current.transcribe(pcm, sampleRate),
+        // A CPU job waits for no GPU. A GPU job needs ITS model in the slot.
+        isOrchestratorReady: () => {
+          if (!onGpu) return true;
+          const loaded = orchestratorRef.current.getModelId();
+          return orchestratorRef.current.isReady() && (!loaded || loaded === job.plan.modelId);
+        },
+        transcribePcm: (pcm, sampleRate) => transcribeRecorded(job.plan.modelId, job.language, pcm, sampleRate),
         processAudio: (audio, options) => electronAPI.processAudio(audio, options),
         // No answer is "not verified": no bell, and the audio stays held.
         copyToClipboard: (text) => withDeadline<{ success?: boolean } | undefined>(
@@ -749,7 +839,7 @@ export default function CaptureApp() {
         onTimeout: (ms) => {
           console.error(`CaptureApp: SAFETY TIMEOUT — processing exceeded ${Math.round(ms / 1000)}s, aborting + resetting`);
           requestGenRef.current++; // supersede this run
-          if (job.pcm) {
+          if (onGpu) {
             orchestratorRef.current.abort();
             reportReadiness(); // the model went with the worker
           }
@@ -828,11 +918,11 @@ export default function CaptureApp() {
       }
       if (job.pcm) {
         // Store regardless so the popup has the text for manual copy. (The
-        // engine path is stored by main.)
+        // webm path is stored by main.)
         electronAPI.webgpuStoreTranscription({
           text,
           processingTime: result.processingTime,
-          engine: `webgpu (${job.plan.modelId})`,
+          engine: `${path === 'webgpu' ? 'webgpu' : 'local'} (${job.plan.modelId})`,
           model: job.plan.modelId,
           language: 'en',
         });
@@ -964,21 +1054,31 @@ export default function CaptureApp() {
         console.warn('CaptureApp: retry ignored — a recording is in progress');
         return;
       }
-      // A GPU recording needs the GPU model. Load it only if the GPU is still
-      // the selection (initOnHotkey checks); the audio stays held meanwhile.
-      if (job.pcm && !orchestratorRef.current.isReady()) {
-        console.warn('CaptureApp: retry needs the GPU model, which is not loaded');
-        initOnHotkey(initGate, engineStateRef.current, orchestratorRef.current);
-        signalRef.current(retryRefusal(
-          engineStateRef.current, initGate.isAttempting() || orchestratorRef.current.isLoading(),
-          initGate.pressCanRetry(),
-        ));
-        return;
-      }
       // Retry on the model now in use, not the one this was recorded for: that one
       // may be what failed (R4). The held recording is re-planned, so a failed
       // retry keeps it for the same place.
       const route = routeRetry(job, engineStateRef.current, orchestratorRef.current.getModelId());
+      if (job.pcm && engineOf(route.modelId) !== 'local') {
+        const state = engineStateRef.current;
+        // Still one of the choices, but the other one holds the GPU: swap it back.
+        if (state && route.modelId !== state.modelId
+            && (route.modelId === state.recordedModelId || route.modelId === state.liveModelId)) {
+          swapTo(route.modelId);
+          signalRef.current(swapSignal());
+          return;
+        }
+        // A GPU recording needs the GPU model. Load it only if the GPU is still
+        // the selection (initOnHotkey checks); the audio stays held meanwhile.
+        if (!orchestratorRef.current.isReady()) {
+          console.warn('CaptureApp: retry needs the GPU model, which is not loaded');
+          initOnHotkey(initGate, engineStateRef.current, orchestratorRef.current);
+          signalRef.current(retryRefusal(
+            engineStateRef.current, initGate.isAttempting() || orchestratorRef.current.isLoading(),
+            initGate.pressCanRetry(),
+          ));
+          return;
+        }
+      }
       let retryJob = job;
       if (route.rerouted) {
         console.warn(`CaptureApp: retry rerouted from ${route.from} to ${route.modelId} (the model now in use)`);
@@ -1079,17 +1179,34 @@ export default function CaptureApp() {
         // ── Stop Recording (manual) ──
         performStop(api);
       } else {
-        // A WebGPU model that isn't loaded yet no longer refuses the press.
-        // Ignoring it left the hotkey dead with a 1.5s tray blink and a console
-        // line silenced outside --diag, so on Electron 43 (where the worker was
-        // blocked and never became ready) the app was simply unusable. Now
-        // planCapture downgrades THIS recording to the CPU engine; the GPU
-        // selection is untouched and the next recording uses it.
-        //
-        // Recovery still runs, just without blocking the user meanwhile.
+        // Recovery of a failed or unloaded GPU model, without blocking the press.
         // The gate bounds this: refused within 15s of a failure; once out of
         // strikes, each press after that gap gets exactly one attempt.
-        initOnHotkey(initGate, engineStateRef.current, orchestratorRef.current);
+        kickInit('recorded');
+
+        // Decide routing ONCE, here, and freeze it. Everything downstream reads
+        // this plan rather than re-deriving — re-deriving at stop is exactly what
+        // dispatched a CPU recording into the WebGPU adapter and lost the audio.
+        // A loaded model the record no longer names does not count as ready.
+        const plan = planCapture(
+          engineStateRef.current ?? { engine: 'local', modelId: FALLBACK_MODEL } as EngineStateRecord,
+          { orchestratorReady: orchestratorRef.current.isReady() && !loadedModelIsStale(engineStateRef.current) },
+        );
+        // The chosen engine is not ready. Do NOT record on a different one.
+        // Say so and stop — the selection is the user's and stays untouched.
+        // Nothing has been opened or announced yet, so nothing can be lost.
+        if (plan.blocked) {
+          console.warn(`CaptureApp: not recording — ${plan.reason}`);
+          if (plan.swapTo) {
+            swapTo(plan.swapTo);
+            signalRef.current(swapSignal());
+          } else {
+            // Says why, in the tooltip and with a cue. A wait is not an error and
+            // keeps the busy icon; a failure or an unusable GPU gets the red one.
+            signalRef.current(refusal());
+          }
+          return;
+        }
 
         // ── Start Recording ──
         hotkeyAtRef.current = pressedAt;
@@ -1101,26 +1218,6 @@ export default function CaptureApp() {
 
         // Start countdown interval
         startCountdownInterval();
-
-        // Decide routing ONCE, here, and freeze it. Everything downstream reads
-        // this plan rather than re-deriving — re-deriving at stop is exactly what
-        // dispatched a CPU recording into the WebGPU adapter and lost the audio.
-        const plan = planCapture(
-          engineStateRef.current ?? { engine: 'local', modelId: FALLBACK_MODEL } as EngineStateRecord,
-          { orchestratorReady: orchestratorRef.current.isReady() },
-        );
-        // The chosen engine is not ready. Do NOT record on a different one.
-        // Say so and stop — the selection is the user's and stays untouched.
-        if (plan.blocked) {
-          console.warn(`CaptureApp: not recording — ${plan.reason}`);
-          isRecordingRef.current = false;
-          isStartingRef.current = false;
-          clearCountdown();
-          // Says why, in the tooltip and with a cue. A wait is not an error and
-          // keeps the busy icon; a failure or an unusable GPU gets the red one.
-          signalRef.current(refusalSignal(engineStateRef.current, initGate.pressCanRetry()));
-          return;
-        }
 
         capturePlanRef.current = plan;
         const useRawPcm = plan.mode === 'raw-pcm';

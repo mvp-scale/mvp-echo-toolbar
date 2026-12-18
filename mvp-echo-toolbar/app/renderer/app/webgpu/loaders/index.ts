@@ -10,6 +10,7 @@ import { earshot } from './earshot';
 import { whistleJs } from './whistle-js';
 import { fluidMini } from './fluid-mini';
 import { cohere } from './cohere';
+import { nemotronStream } from './nemotron-stream';
 import { gateSpeech } from '../speech-gate';
 
 /**
@@ -40,6 +41,7 @@ export const WEBGPU_LOADERS: Readonly<Record<string, WebGpuLoader>> = {
   'whistle-js': gated(whistleJs),
   'fluid-mini': gated(fluidMini),
   cohere: gated(cohere),
+  'nemotron-stream': gated(nemotronStream),
 };
 
 export function getLoader(name: unknown): WebGpuLoader | null {

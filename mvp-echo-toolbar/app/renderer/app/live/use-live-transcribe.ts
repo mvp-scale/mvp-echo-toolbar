@@ -13,25 +13,24 @@
  *  - raw PCM only; audio is read, never filtered (AudioCapture.readRaw);
  *  - the routing plan is frozen at start, exactly as in batch dictation;
  *  - a live session and a batch recording never run together;
- *  - the final text is the stitched chunks, copied through the same verified
- *    clipboard call as batch, and stored for the popup the same way;
+ *  - the final text is what the emitter released (append-only), copied through
+ *    the same verified clipboard call as batch, and stored for the popup the same way;
  *  - dictated text is never logged (counts and codes only).
  */
 import { useEffect, useState } from 'react';
 import { planCapture, FALLBACK_MODEL, type CapturePlan, type EngineStateRecord } from '../capture-plan';
 import { emptyReason, safetyTimeoutMs, shouldSalvage, type KeptRecording } from '../recording-job';
 import {
-  EVENT_SIGNALS, LIVE_SIGNALS, liveRefusedSignal, liveStoppedSignal, micErrorSignal, type Signal,
+  EVENT_SIGNALS, LIVE_SIGNALS, liveRefusedSignal, liveStoppedSignal, micErrorSignal, swapSignal, type Signal,
 } from '../state-signal';
 import { CAPTURE_STOP_DEADLINE_MS, START_WATCHDOG_MS, withDeadline } from '../deadlines';
 import { CLIPBOARD_DEADLINE_MS } from '../ipc-deadlines';
 import { logTiming } from '../timing';
 import { ilog } from '../diag';
 import { resampleTo16k } from '../audio/AudioCapture';
-import type { TimedWord } from '../webgpu/chunk-plan';
-import { liveConfigFor, LIVE_MAX_S, LIVE_WARN_S, type LiveConfig, type LiveMode } from './live-config';
+import { liveConfigFor, LIVE_MAX_S, LIVE_WARN_S, type LiveConfig } from './live-config';
 import { createLiveSession, type ChunkResult, type LiveSession } from './live-session';
-import type { ChunkSpec } from './rolling-chunker';
+import { createVad, type Vad } from './vad';
 import { liveApi, type LiveApi, type LiveView } from './live-api';
 
 export type LivePhase = 'idle' | 'starting' | 'live' | 'finishing';
@@ -59,7 +58,13 @@ export interface LiveDeps {
     transcribe(pcm: Float32Array, rate?: number, opts?: { words?: boolean }): Promise<{
       text: string; processingTime?: number; words?: Array<Record<string, unknown>>;
     }>;
+    /** Native streaming models: feed new audio, get everything said since `start`. */
+    stream?(pcm: Float32Array, o: { start: boolean; end: boolean }): Promise<{ text: string }>;
   };
+  /** The live GPU model is not the loaded one: ask main to load it. The press records nothing. */
+  swap?(modelId: string): unknown;
+  /** Speech detector, one per session. Default: Silero in this window. */
+  vad?(): Vad;
   getState(): EngineStateRecord | null;
   getLanguage(): string;
   signal(s: Signal): void;
@@ -99,25 +104,13 @@ export interface LiveController {
 }
 
 const LIVE_SUPPORT_DEADLINE_MS = 3_000;
-/** One chunk is at most 20 s of audio; a slow CPU model still answers well inside this. */
+/** A decode is at most 28 s of audio; a slow CPU model still answers well inside this. */
 const LIVE_CHUNK_DEADLINE_MS = 120_000;
 const RATE = 16000;
 /** Past LIVE_MAX_S by wall clock, so the frame count wins while frames arrive. */
 const LIVE_WALL_GRACE_MS = 5_000;
 
 const copyOf = (pcm: Float32Array): Float32Array => pcm.slice();
-
-function toTimedWords(words: Array<Record<string, unknown>> | undefined): TimedWord[] | undefined {
-  if (!Array.isArray(words)) return undefined;
-  const out: TimedWord[] = [];
-  for (const w of words) {
-    const text = String(w?.text ?? w?.word ?? '').trim();
-    const start = Number(w?.start_time ?? w?.start);
-    const end = Number(w?.end_time ?? w?.end);
-    if (text && Number.isFinite(start) && Number.isFinite(end)) out.push({ text, start_time: start, end_time: end });
-  }
-  return out;
-}
 
 export function createLiveController(d: LiveDeps): LiveController {
   const now = d.now ?? (() => performance.now());
@@ -169,40 +162,35 @@ export function createLiveController(d: LiveDeps): LiveController {
     if (opts.audio) { try { d.audio.abortRawRecording(); } catch { /* ok */ } }
   }
 
-  /** CPU and remote models may not be able to do short offline calls; ask main, bounded. */
+  /** What main says about this model's live run: whether it can, how it streams, how to emit. Bounded. */
   async function decide(p: CapturePlan): Promise<{ cfg: LiveConfig } | { refuse: string }> {
-    if (p.engine === 'webgpu') {
-      // Only the mode is read (`supported` is about main's chunk channel). Unanswered: timestamps, as for Parakeet.
-      let gpuMode: LiveMode | undefined;
-      try {
-        const ask = api().liveSupport;
-        const r = ask && await withDeadline(ask(p.modelId), LIVE_SUPPORT_DEADLINE_MS, 'live:support');
-        if (r && r.mode === 'text') gpuMode = 'text';
-      } catch { /* unanswered */ }
-      return { cfg: liveConfigFor('webgpu', gpuMode) };
-    }
-    let mode: LiveMode | undefined;
+    let r: Awaited<ReturnType<NonNullable<Api['liveSupport']>>> | undefined;
     try {
       const ask = api().liveSupport;
-      if (ask) {
-        const r = await withDeadline(ask(p.modelId), LIVE_SUPPORT_DEADLINE_MS, 'live:support');
-        if (r && r.supported === false) return { refuse: r.reason || 'this model cannot run live' };
-        if (r && (r.mode === 'none' || r.mode === 'text')) mode = r.mode;
-      }
-    } catch { /* unanswered: rely on the first chunk's own terminal error */ }
-    return { cfg: liveConfigFor(p.engine, mode) };
+      if (ask) r = await withDeadline(ask(p.modelId), LIVE_SUPPORT_DEADLINE_MS, 'live:support');
+    } catch { /* unanswered: rely on the first decode's own terminal error */ }
+    // For a GPU model `supported` is about main's chunk channel, which it does not use.
+    if (p.engine !== 'webgpu' && r && r.supported === false) return { refuse: r.reason || 'this model cannot run live' };
+    return {
+      cfg: liveConfigFor(p.engine, {
+        none: p.engine !== 'webgpu' && r?.mode === 'none',
+        streaming: p.engine === 'webgpu' && r?.streaming === true && !!d.orchestrator.stream,
+        emit: r?.emit,
+      }),
+    };
   }
 
   function transcribeChunk(p: CapturePlan, c: LiveConfig, language: string) {
-    return async (pcm16k: Float32Array, chunk: ChunkSpec): Promise<ChunkResult> => {
+    return async (pcm16k: Float32Array, chunk: { seq: number; final: boolean }): Promise<ChunkResult> => {
       if (p.engine === 'webgpu') {
         if (!d.orchestrator.isReady()) {
           return { ok: false, code: 'model-unavailable', error: 'The GPU model is not loaded', terminal: true };
         }
         try {
-          const r = await d.orchestrator.transcribe(copyOf(pcm16k), RATE, c.mode === 'timestamps' ? { words: true } : undefined);
-          const words = toTimedWords(r.words);
-          return { ok: true, text: typeof r.text === 'string' ? r.text : '', ...(words ? { words } : {}) };
+          const r = c.mode === 'stream'
+            ? await d.orchestrator.stream!(copyOf(pcm16k), { start: chunk.seq === 0, end: chunk.final })
+            : await d.orchestrator.transcribe(copyOf(pcm16k), RATE);
+          return { ok: true, text: typeof r.text === 'string' ? r.text : '' };
         } catch {
           return { ok: false, code: 'run-failed', error: 'The GPU model could not transcribe this chunk', terminal: false };
         }
@@ -233,6 +221,7 @@ export function createLiveController(d: LiveDeps): LiveController {
       cfg: c,
       readRaw: (a, b) => d.audio.readRaw(a, b),
       to16k,
+      vad: d.vad ? d.vad() : createVad(undefined, log),
       transcribe: transcribeChunk(p, c, language),
       publish: (v) => {
         if (myGen !== gen) return;
@@ -256,7 +245,14 @@ export function createLiveController(d: LiveDeps): LiveController {
   async function start(): Promise<void> {
     d.kickInit();
     const state = d.getState() ?? ({ engine: 'local', modelId: FALLBACK_MODEL } as EngineStateRecord);
-    const p = planCapture(state, { orchestratorReady: d.orchestrator.isReady() });
+    const p = planCapture(state, { orchestratorReady: d.orchestrator.isReady(), mode: 'live' });
+    if (p.swapTo) {
+      // Nothing records, so nothing is dropped: the press says why and asks for the model.
+      log('live: not recording — switching GPU model');
+      refuse(swapSignal());
+      try { Promise.resolve(d.swap?.(p.swapTo)).catch(() => {}); } catch { /* the next press asks again */ }
+      return;
+    }
     if (p.blocked) {
       log(`live: not recording — ${p.reason}`);
       refuse(d.refusal());

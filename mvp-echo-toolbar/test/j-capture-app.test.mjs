@@ -9,6 +9,8 @@ afterEach(() => { app?.unmount(); app = undefined; });
 
 const gpu = (over = {}) => ({ rev: 1, engine: 'webgpu', modelId: 'webgpu-parakeet-0.6b', status: 'loading', gpu: 'ok', ...over });
 const CPU = { rev: 1, engine: 'local', modelId: 'local-fast', status: 'unknown', gpu: 'ok' };
+/** A server model: the one path that still records webm. */
+const SERVER = { rev: 1, engine: 'remote', modelId: 'server-model', status: 'unknown', gpu: 'ok' };
 const pcmJob = () => ({ plan: { modelId: 'webgpu-parakeet-0.6b' }, language: 'en', durationSec: 2, mutedMs: 0, pcm: new Float32Array(32000).fill(0.2), sampleRate: 16000 });
 const webmJob = () => ({ plan: { modelId: 'local-fast' }, language: 'en', durationSec: 5, mutedMs: 0, webm: new Uint8Array([1, 2, 3]) });
 
@@ -92,7 +94,7 @@ describe('logs', () => {
     });
   }
 
-  test('dictated text is not logged: a recording from hotkey to clipboard (engine path)', async () => {
+  test('dictated text is not logged: a recording from hotkey to clipboard (server webm path)', async () => {
     const seen = [];
     app = await mountCaptureApp({
       api: {
@@ -102,7 +104,7 @@ describe('logs', () => {
     });
     app.audio.startRecording = async () => {};
     app.audio.stopRecording = async () => new ArrayBuffer(8);
-    await app.engineState(CPU);
+    await app.engineState(SERVER);
     await app.toggle();
     await app.toggle();
     await settle();
@@ -148,7 +150,7 @@ describe('mic lost mid-recording', () => {
     app.audio.startRecording = async () => {};
     app.audio.stopRecording = async () => new ArrayBuffer(8);
     app.audio.capturedSeconds = () => seconds;
-    await app.engineState(CPU);
+    await app.engineState(SERVER);
     await app.toggle();
     app.tray.length = 0;
     app.audio.onCaptureLost('track ended');

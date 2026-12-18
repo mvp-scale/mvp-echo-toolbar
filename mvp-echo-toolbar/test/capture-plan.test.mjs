@@ -47,13 +47,13 @@ describe('planCapture — routing frozen at record start', () => {
     assert.strictEqual(plan.mode, 'raw-pcm');
   });
 
-  test('the CPU engine records webm for the main-process sidecar', () => {
+  test('the CPU engine records raw PCM (decoded in PCM windows by the sidecar)', () => {
     const state = select(createState(), 'local-fast');
 
     const plan = planCapture(state, { orchestratorReady: false });
 
     assert.strictEqual(plan.engine, 'local');
-    assert.strictEqual(plan.mode, 'webm');
+    assert.strictEqual(plan.mode, 'raw-pcm');
   });
 
   test('a remote engine records webm', () => {
@@ -156,7 +156,7 @@ describe('planCapture — the plan is immutable and self-contained', () => {
     select(before, WEBGPU); // user switches mid-recording
 
     assert.strictEqual(plan.engine, 'local');
-    assert.strictEqual(plan.mode, 'webm');
+    assert.strictEqual(plan.mode, 'raw-pcm');
   });
 
   test('the plan is frozen, so nothing downstream can mutate it', () => {

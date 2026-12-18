@@ -9,7 +9,6 @@ import { getParakeetModel, ParakeetModel as ParakeetModelClass } from 'parakeet.
 import { LoadError, loadInPhases } from '../failure-kind';
 import { assertOrtWasmPathsLocal } from '../ort-wasm';
 import { proveSessionInputs } from '../session-proof';
-import { chunkPlanFor, dedupeOverlappingWords, joinWords } from '../chunk-plan';
 import { encoderQuantFor } from './quant';
 import type { LoadResult, LoadSpec, LoadedModel, LoaderEnv, WebGpuLoader } from './types';
 import { acquireOrtDevice, releaseOrtDevice, type OrtDevice } from '../ort-device';
@@ -25,7 +24,6 @@ type LoadedEps = { encoder: 'webgpu' | 'wasm'; decoder: 'wasm' };
 
 type RawModel = {
   transcribe(audio: Float32Array, rate: number, opts: Record<string, unknown>): Promise<any>;
-  transcribeLongAudio(audio: Float32Array, rate: number, opts: Record<string, unknown>): Promise<any>;
   resetMelCache?(): void;
   clearIncrementalCache?(): void;
 };
@@ -49,42 +47,16 @@ export function wrapParakeet(raw: RawModel, eps?: LoadedEps): LoadedModel {
       // library's internal metrics.
       const t0 = performance.now();
 
-      // Long audio MUST be chunked. A single one-shot transcribe() collapses to an
-      // empty result somewhere above ~60-90s, so every long dictation silently
-      // failed. The library only auto-chunks above 180s, so the window length is
-      // passed explicitly.
-      const plan = chunkPlanFor(audio.length, sampleRate);
-      let result: any;
-      let text: string;
-      let words: Array<Record<string, unknown>> | undefined;
-      if (plan.chunked) {
-        // returnTimestamps gives us the word list, which we need because the
-        // library's merge duplicates its 10s window overlap verbatim at every seam.
-        result = await raw.transcribeLongAudio(audio, sampleRate, {
-          chunkLengthS: plan.chunkLengthS,
-          returnTimestamps: true,
-          returnConfidences: true,
-          enableProfiling: false,
-        });
-        const rawWords = Array.isArray(result.words) ? result.words : [];
-        const deduped = dedupeOverlappingWords(rawWords);
-        if (deduped.length !== rawWords.length) {
-          console.log(`[ParakeetWorker] seam dedup: removed ${rawWords.length - deduped.length} duplicated word(s)`);
-        }
-        // A missing word list degrades to the library's own text, not to silence.
-        text = deduped.length > 0 ? joinWords(deduped) : (result.text || '');
-        if (wantWords) words = deduped as any;
-      } else {
-        // Short audio stays on the single-shot path. The default call is
-        // byte-identical to before: no timestamps unless the caller asked.
-        result = await raw.transcribe(audio, sampleRate, {
-          returnTimestamps: wantWords,
-          returnConfidences: true,
-          enableProfiling: false,
-        });
-        text = result.utterance_text || '';
-        if (wantWords && Array.isArray(result.words)) words = result.words;
-      }
+      // One pass, always: long recordings are cut into windows before they get here
+      // (recorded/long-transcribe.ts), and live never holds more than 28 s.
+      // The default call asks for no timestamps unless the caller wants words.
+      const result: any = await raw.transcribe(audio, sampleRate, {
+        returnTimestamps: wantWords,
+        returnConfidences: true,
+        enableProfiling: false,
+      });
+      const text: string = result.utterance_text || '';
+      const words: Array<Record<string, unknown>> | undefined = wantWords && Array.isArray(result.words) ? result.words : undefined;
       const metrics = { ...((result as any).metrics || {}), ...(eps ? { encoderOnWebGpu: eps.encoder === 'webgpu' ? 1 : 0 } : {}) };
       const scores = (result as any).confidence_scores;
       return {

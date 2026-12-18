@@ -1,10 +1,14 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import TranscriptionDisplay from './components/TranscriptionDisplay';
 import SettingsPanel from './components/SettingsPanel';
-import StatusIndicator from './components/StatusIndicator';
+import Footer from './components/Footer';
+import TitleBar from './components/TitleBar';
+import HelpView from './components/HelpView';
+import DebugView from './components/DebugView';
 import LiveTranscript, { type LivePartial } from './components/LiveTranscript';
 import type { EngineStateRecord } from './capture-plan';
-import { modelNameFor } from './engine-status-label';
+import { footerLines, type FooterName } from './engine-status-label';
+import { popupHeight, POPUP_MIN_HEIGHT } from './popup-height';
 import { getModelBridge, callModel } from './model-api';
 import { normalizeCatalog, displayName } from './model-catalog-view';
 import { formatCountdown, hotkeyBanner, liveHotkeyBanner } from './state-signal';
@@ -24,6 +28,11 @@ interface CountdownData {
   remaining: number;
   total: number;
 }
+
+type View = 'main' | 'settings' | 'debug' | 'help';
+
+/** The views that are cards: the popup grows to show all of one. */
+const CARDS: ReadonlySet<string> = new Set(['settings', 'debug', 'help']);
 
 /** Detect if running inside Electron */
 const isElectron = typeof (window as any).electronAPI !== 'undefined' &&
@@ -76,7 +85,10 @@ function CountdownDisplay({ remaining }: { remaining: number }) {
 
 export default function PopupApp() {
   const [transcription, setTranscription] = useState<TranscriptionData>({ text: '' });
-  const [showSettings, setShowSettings] = useState(false);
+  const [view, setView] = useState<View>('main');
+  /** Where the ? icon goes back to. */
+  const [beforeHelp, setBeforeHelp] = useState<View>('main');
+  const [version, setVersion] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<CountdownData | null>(null);
   const [engineState, setEngineState] = useState<EngineStateRecord | null>(null);
 
@@ -91,8 +103,9 @@ export default function PopupApp() {
     return () => ipc.removeListener?.('engine:state', onState);
   }, []);
 
-  // The footer names the model in use by its compact catalog name, never its id.
-  const [modelNames, setModelNames] = useState<Array<{ id: string; short: string | null }>>([]);
+  // The footer names each mode's model by its compact catalog name, never its id.
+  const [modelNames, setModelNames] = useState<FooterName[]>([]);
+  const choices = engineState as (EngineStateRecord & { recordedModelId?: string; liveModelId?: string }) | null;
   useEffect(() => {
     const bridge = getModelBridge();
     if (!bridge) return;
@@ -100,13 +113,19 @@ export default function PopupApp() {
     const load = async () => {
       const reply = await callModel(() => bridge.catalog());
       if (!alive || !reply.success) return;
-      setModelNames(normalizeCatalog(reply.data).map((e) => ({ id: e.id, short: displayName(e) })));
+      setModelNames(normalizeCatalog(reply.data).map((e) => ({ id: e.id, short: displayName(e), group: e.group })));
     };
     void load();
     const off = bridge.onCatalogChanged?.(() => { void load(); });
     return () => { alive = false; if (typeof off === 'function') off(); };
-  }, [engineState?.modelId]);
-  const modelName = modelNameFor(engineState, modelNames);
+  }, [engineState?.modelId, choices?.recordedModelId, choices?.liveModelId]);
+
+  useEffect(() => {
+    Promise.resolve()
+      .then(() => (window as any).electron?.ipcRenderer?.invoke('app:get-version'))
+      .then((v: unknown) => { if (typeof v === 'string' && v) setVersion(v); })
+      .catch(() => {});
+  }, []);
 
   // A hotkey that is not registered is said where the user looks (UX-05). Asked
   // again whenever the popup comes forward: main re-registers on resume, unlock
@@ -226,33 +245,52 @@ export default function PopupApp() {
     }
   }, []);
 
-  const handleDebug = useCallback(() => {
-    (window as any).electron?.ipcRenderer?.invoke('debug:open-devtools').catch(() => {});
-  }, []);
+  const toggle = (next: View) => setView(view === next ? 'main' : next);
+  const toggleHelp = () => {
+    if (view === 'help') { setView(beforeHelp); return; }
+    setBeforeHelp(view);
+    setView('help');
+  };
+
+  // Countdown and live text take the body over, whatever view was open.
+  const shown: string = countdown?.active ? 'countdown' : livePartial?.active ? 'live' : view;
+  const card = CARDS.has(shown);
+
+  // Tell main how tall the popup wants to be (it caps to the screen; the body scrolls).
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const sentHeight = useRef<number | null>(null);
+  const cardRef = useRef(card);
+  cardRef.current = card;
+  const [reportHeight] = useState(() => () => {
+    let height = POPUP_MIN_HEIGHT;
+    if (cardRef.current) {
+      const root = rootRef.current;
+      const body = bodyRef.current;
+      const content = contentRef.current;
+      if (!root || !body || !content) return;
+      height = popupHeight({ rootHeight: root.offsetHeight, bodyHeight: body.clientHeight, contentHeight: content.offsetHeight });
+    }
+    if (height === sentHeight.current) return;
+    sentHeight.current = height;
+    Promise.resolve()
+      .then(() => (window as any).electron?.ipcRenderer?.invoke('popup:set-height', height))
+      .catch(() => {});
+  });
+  useEffect(() => { reportHeight(); });
+  // The card grows by itself too (the catalog arrives, a group is unfolded).
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content || typeof ResizeObserver === 'undefined') return;
+    const watcher = new ResizeObserver(() => reportHeight());
+    watcher.observe(content);
+    return () => watcher.disconnect();
+  }, [card]);
 
   return (
-    <div className="w-full h-full bg-background text-foreground rounded-lg border border-border shadow-xl overflow-hidden flex flex-col select-none">
-      {/* Title bar (draggable) */}
-      <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-muted/30 draggable">
-        <div className="flex items-center gap-2 non-draggable">
-          <div className="w-4 h-4 rounded bg-primary flex items-center justify-center">
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" className="text-primary-foreground">
-              <path d="M12 2C10.9 2 10 2.9 10 4V12C10 13.1 10.9 14 12 14C13.1 14 14 13.1 14 12V4C14 2.9 13.1 2 12 2Z"/>
-              <path d="M18 12C18 15.3 15.3 18 12 18C8.7 18 6 15.3 6 12H4C4 16.4 7.6 20 12 20C16.4 20 20 16.4 20 12H18Z"/>
-            </svg>
-          </div>
-          <span className="text-xs font-semibold">MVP-Echo Toolbar</span>
-        </div>
-        <button
-          onClick={handleClose}
-          className="non-draggable w-5 h-5 flex items-center justify-center rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive transition-colors"
-        >
-          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5">
-            <line x1="1" y1="1" x2="9" y2="9" />
-            <line x1="9" y1="1" x2="1" y2="9" />
-          </svg>
-        </button>
-      </div>
+    <div className="tb panel" ref={rootRef}>
+      <TitleBar version={version} helpOpen={view === 'help'} onHelp={toggleHelp} onClose={handleClose} />
 
       {banner && (
         <div role="alert" className="flex-shrink-0 px-3 py-1.5 text-[10px] bg-red-500/10 text-red-500 border-b border-border">
@@ -266,16 +304,19 @@ export default function PopupApp() {
         </div>
       )}
 
-      {/* Scrollable body (title and status bar stay pinned). The countdown or live text replaces it; with Settings open the model list is the body. */}
-      <div className="flex-1 overflow-y-auto min-h-0">
-        {countdown?.active ? (
-          <CountdownDisplay remaining={countdown.remaining} />
-        ) : livePartial?.active ? (
-          <LiveTranscript partial={livePartial} />
-        ) : (
-          showSettings ? (
-            // The model list is the body at this size; the transcript is back when Settings closes.
+      {/* Title and footer stay pinned; the body scrolls when the screen is too short for the card. */}
+      <div className="body" ref={bodyRef}>
+        <div ref={contentRef} className={card ? '' : 'h-full'}>
+          {shown === 'countdown' ? (
+            <CountdownDisplay remaining={countdown!.remaining} />
+          ) : shown === 'live' ? (
+            <LiveTranscript partial={livePartial!} />
+          ) : shown === 'settings' ? (
             <SettingsPanel engineState={engineState} />
+          ) : shown === 'help' ? (
+            <HelpView />
+          ) : shown === 'debug' ? (
+            <DebugView />
           ) : (
             <TranscriptionDisplay
               text={transcription.text}
@@ -284,34 +325,16 @@ export default function PopupApp() {
               dictateKey={hotkeyStatus?.label}
               liveKey={liveHotkey?.label}
             />
-          )
-        )}
+          )}
+        </div>
       </div>
 
-      {/* Status bar — always pinned to bottom */}
-      <div className="flex-shrink-0 flex items-center justify-between px-3 py-1.5 border-t border-border bg-muted/30 text-[10px]">
-        <div className="flex items-center gap-2">
-          <StatusIndicator engineState={engineState} modelName={modelName} />
-        </div>
-        <div className="flex items-center gap-1">
-          <button
-            onClick={handleDebug}
-            className="px-2 py-0.5 rounded text-[9px] font-medium transition-all cursor-pointer border text-muted-foreground hover:text-foreground hover:bg-muted border-transparent"
-          >
-            Debug
-          </button>
-          <button
-            onClick={() => setShowSettings(!showSettings)}
-            className={`px-2 py-0.5 rounded text-[9px] font-medium transition-all cursor-pointer border ${
-              showSettings
-                ? 'bg-slate-200 text-slate-900 border-slate-300'
-                : 'text-muted-foreground hover:text-foreground hover:bg-muted border-transparent'
-            }`}
-          >
-            Settings
-          </button>
-        </div>
-      </div>
+      <Footer
+        lines={footerLines(engineState, modelNames)}
+        view={view}
+        onDebug={() => toggle('debug')}
+        onSettings={() => toggle('settings')}
+      />
     </div>
   );
 }

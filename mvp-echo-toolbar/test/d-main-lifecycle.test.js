@@ -352,6 +352,18 @@ describe('MP-04 — renderer crash recovery is bounded over time', () => {
     assert.doesNotMatch(h.tooltip(), /Ready/);
   });
 
+  test('after too many rebuilds it tries again later by itself', async (t) => {
+    const h = await loadMain({ t });
+    for (let i = 0; i < 3; i++) { await h.crash(); await h.finishLoad(); }
+    await h.crash();
+    assert.strictEqual(h.captures().length, 4);
+    assert.match(h.tooltip(), /Recording unavailable: will retry/);
+    await h.tick(11 * 60_000);
+    assert.strictEqual(h.captures().length, 5);
+    await h.finishLoad();
+    assert.match(h.tooltip(), /Ready/);
+  });
+
   test('--no-capture-recovery switches rebuilding off', async (t) => {
     const h = await loadMain({ t, argv: ['--no-capture-recovery'] });
     await h.crash();
@@ -459,16 +471,16 @@ describe('MP-12 — the failures that stop a tray app are observed', () => {
     assert.strictEqual(h.captures().length, 2);
   });
 
-  test('unresponsive is log-only by default', async (t) => {
-    const h = await loadMain({ t });
+  test('--no-capture-recovery: an unresponsive window is only logged', async (t) => {
+    const h = await loadMain({ t, argv: ['--no-capture-recovery'] });
     h.capture().webContents.emit('unresponsive');
     await h.tick(10 * 60_000);
     assert.strictEqual(h.capture().webContents.forced, 0);
     assert.ok(h.logged(/unresponsive/i));
   });
 
-  test('--recover-unresponsive forces a bounded rebuild only if it stays hung', async (t) => {
-    const h = await loadMain({ t, argv: ['--recover-unresponsive'] });
+  test('a frozen capture window is rebuilt by default, only if it stays hung', async (t) => {
+    const h = await loadMain({ t });
     const win = h.capture();
     win.webContents.emit('unresponsive');
     await h.tick(30_000);
@@ -479,6 +491,18 @@ describe('MP-12 — the failures that stop a tray app are observed', () => {
     await h.tick(60_000);
     assert.strictEqual(win.webContents.forced, 1);
     assert.strictEqual(h.captures().length, 2);
+  });
+
+  test('a frozen window that holds a recording is left alone until it no longer does', async (t) => {
+    const h = await loadMain({ t });
+    const win = h.capture();
+    await h.invoke('tray:update-state', 'recording');
+    win.webContents.emit('unresponsive');
+    await h.tick(10 * 60_000);
+    assert.strictEqual(win.webContents.forced, 0);
+    await h.invoke('tray:update-state', 'ready');
+    await h.tick(60_000);
+    assert.strictEqual(win.webContents.forced, 1);
   });
 
   test('a crashed popup is discarded and no longer blocks hide-on-blur', async (t) => {

@@ -24,12 +24,6 @@ export interface StatusLabel {
   modelName?: string | null;
 }
 
-/** The popup footer's one line: `Ready · Parakeet 110m · CPU` (name and engine only while healthy). */
-export function footerLine(s: StatusLabel): string {
-  if (s.tone !== 'ok') return s.label;
-  return [s.label, s.modelName, s.detail].filter(Boolean).join(' · ');
-}
-
 /**
  * The compact name of the model in use: the catalog's `short` (else its label).
  * A server model is named by the server, so its id is already the name. A local
@@ -44,6 +38,42 @@ export function modelNameFor(
   const named = hit ? (hit.short || hit.label || null) : null;
   if (named) return named;
   return state.engine === 'remote' ? state.modelId : null;
+}
+
+export interface FooterName { id: string; short?: string | null; label?: string | null; group?: string }
+
+export interface FooterLines {
+  state: string;
+  tone: StatusTone;
+  /** `Fluid Mini · GPU` */
+  recorded: string;
+  live: string;
+}
+
+const GROUP_NAMES: Record<string, string> = { cpu: 'CPU', webgpu: 'GPU', server: 'Server' };
+
+/** `name · where` for one mode's model. A local or GPU id is never shown raw. */
+function footerChoice(modelId: string | undefined, entries: ReadonlyArray<FooterName> | null | undefined): string {
+  if (!modelId) return '…';
+  const group = (entries ?? []).find((e) => e.id === modelId)?.group
+    ?? (modelId.startsWith('webgpu-') ? 'webgpu' : modelId.startsWith('local-') ? 'cpu' : 'server');
+  const engine = group === 'server' ? 'remote' : group;
+  const name = modelNameFor({ engine, modelId }, entries) ?? '…';
+  return `${name} · ${GROUP_NAMES[group] ?? group}`;
+}
+
+/** The popup footer: the state, then what each hotkey uses and where it runs. */
+export function footerLines(
+  state: (EngineStateRecord & { recordedModelId?: string; liveModelId?: string }) | null,
+  entries: ReadonlyArray<FooterName> | null | undefined,
+): FooterLines {
+  const { label, tone } = statusLabel(state);
+  return {
+    state: label,
+    tone,
+    recorded: footerChoice(state?.recordedModelId ?? state?.modelId, entries),
+    live: footerChoice(state?.liveModelId ?? state?.modelId, entries),
+  };
 }
 
 const ENGINE_NAMES: Record<string, string> = {

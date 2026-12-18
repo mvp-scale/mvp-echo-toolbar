@@ -7,9 +7,10 @@
  *
  * The picker is one line per model. The rules that matter live here, where a test
  * can reach them without a screen:
- *   - a model that cannot run here (unavailable, runtime missing, not published)
- *     is a normal row whose click changes nothing and whose reason is its status;
- *   - the selected model and the bundled one cannot be removed or re-downloaded;
+ *   - stars come from the catalog (registry data); the list order is the same in
+ *     both modes (recorded figures) and only the Top pick follows the mode;
+ *   - a model this build cannot run is not listed, unless it is the one in use;
+ *   - a model in use cannot be hidden, and it and the bundled one cannot be removed;
  *   - a number is shown only if the catalog carried it (no invented quality);
  *   - the facts about a model (source, path, licence...) go to the log, not the list;
  *   - the picker is a PURE VIEW of main's selection state: the radio is the active
@@ -29,11 +30,24 @@ export type JobPhase = 'queued' | 'downloading' | 'verifying' | 'loading' | 'rea
 /** What main is doing for one model right now (from `model:selection`). */
 export interface Job { phase: JobPhase; pct: number | null; reason: string | null }
 
+/** Recorded (Ctrl+Alt+Z) and Live (Ctrl+Alt+X) are two independent model choices. */
+export type Mode = 'recorded' | 'live';
+
 export interface Selection {
   rev: number;
+  /** The resident model (the one GPU slot). */
   active: { modelId: string; engine: string | null } | null;
-  pending: { modelId: string } | null;
+  /** Each mode's model; null when main did not say. */
+  choices: { recorded: string | null; live: string | null } | null;
+  pending: { modelId: string; mode?: Mode } | null;
   jobs: Record<string, Job>;
+}
+
+/** `stars` 0..3, or null: the model does not run that way (it is not listed in that mode). */
+export interface Rating { stars: number | null; text: string }
+export interface Ratings {
+  recorded: { accuracy: Rating; speed: Rating };
+  live: { accuracy: Rating; speed: Rating };
 }
 
 export interface ModelEntry {
@@ -56,6 +70,8 @@ export interface ModelEntry {
   variant: string | null;
   bundled: boolean;
   selected: boolean;
+  ratings: Ratings | null;
+  hiddenByDefault: boolean;
   state: StateKind;
   /** 0-100 while downloading, else null. */
   pct: number | null;
@@ -75,7 +91,7 @@ export interface ModelEntry {
 }
 
 export const GROUP_TITLES: Record<Group, string> = {
-  cpu: 'CPU',
+  cpu: 'CPU (this PC)',
   webgpu: 'GPU (WebGPU)',
   server: 'Server',
 };
@@ -189,6 +205,23 @@ export function evidenceLineOf(raw: unknown): string | null {
   return `${when ? `tested ${when}: ` : 'tested: '}WER ${wer.toFixed(2)}, load ${(loadMs / 1000).toFixed(1)} s, ${rtf.toFixed(2)}x real time${where ? ` (${where})` : ''}`;
 }
 
+function ratingOf(raw: unknown): Rating {
+  const o = asObject(raw);
+  const stars = num(o?.stars);
+  return { stars: stars === null ? null : Math.max(0, Math.min(3, Math.round(stars))), text: str(o?.text) ?? '' };
+}
+
+function ratingsOf(raw: unknown): Ratings | null {
+  const o = asObject(raw);
+  const recorded = asObject(o?.recorded);
+  const live = asObject(o?.live);
+  if (!recorded || !live) return null;
+  return {
+    recorded: { accuracy: ratingOf(recorded.accuracy), speed: ratingOf(recorded.speed) },
+    live: { accuracy: ratingOf(live.accuracy), speed: ratingOf(live.speed) },
+  };
+}
+
 const PHASES: readonly string[] = ['queued', 'downloading', 'verifying', 'loading', 'ready', 'failed'];
 
 function normalizeJob(raw: WireJob | null | undefined): Job | null {
@@ -212,10 +245,13 @@ export function normalizeSelection(raw: unknown): Selection | null {
     const job = normalizeJob(j as WireJob);
     if (job) jobs[id] = job;
   }
+  const choices = asObject(o.choices);
+  const mode = pending?.mode === 'recorded' || pending?.mode === 'live' ? (pending.mode as Mode) : undefined;
   return {
     rev,
     active: str(active?.modelId) ? { modelId: str(active?.modelId) as string, engine: str(active?.engine) } : null,
-    pending: str(pending?.modelId) ? { modelId: str(pending?.modelId) as string } : null,
+    choices: choices ? { recorded: str(choices.recorded), live: str(choices.live) } : null,
+    pending: str(pending?.modelId) ? { modelId: str(pending?.modelId) as string, ...(mode ? { mode } : {}) } : null,
     jobs,
   };
 }
@@ -254,6 +290,8 @@ export function normalizeEntry(raw: WireCatalogEntry): ModelEntry | null {
     variant: str(raw.variant),
     bundled: raw.bundled === true,
     selected: raw.selected === true,
+    ratings: ratingsOf((raw as { ratings?: unknown }).ratings),
+    hiddenByDefault: (raw as { hiddenByDefault?: unknown }).hiddenByDefault === true,
     state,
     pct,
     downloadBytes,
@@ -277,16 +315,10 @@ export function normalizeCatalog(data: unknown): ModelEntry[] {
   return (list ?? []).map((raw) => normalizeEntry(raw as WireCatalogEntry)).filter((e): e is ModelEntry => e !== null);
 }
 
-export interface CatalogGroups {
-  cpu: ModelEntry[];
-  webgpu: ModelEntry[];
-  server: ModelEntry[];
-}
-
 /**
  * A model that cannot run in this build: the registry says unavailable, its
- * runtime is missing, or it is retired with nothing on disk. It is still a row;
- * clicking it changes nothing. A server row is never unavailable: the server owns it.
+ * runtime is missing, or it is retired with nothing on disk. A server row is
+ * never unavailable: the server owns it.
  */
 export function isUnavailable(e: ModelEntry): boolean {
   if (e.group === 'server') return false;
@@ -295,14 +327,47 @@ export function isUnavailable(e: ModelEntry): boolean {
     || (e.status === 'retired' && e.state !== 'installed' && !e.selected);
 }
 
-export function groupCatalog(entries: ModelEntry[]): CatalogGroups {
-  const out: CatalogGroups = { cpu: [], webgpu: [], server: [] };
-  for (const e of entries) out[e.group].push(e);
-  // Rows that can run come first, the ones that cannot sink; registry order inside each half.
-  for (const g of Object.keys(out) as Group[]) {
-    out[g] = [...out[g].filter((e) => !isUnavailable(e)), ...out[g].filter(isUnavailable)];
-  }
-  return out;
+/** The ids tucked under "N hidden": the user's own list, else the registry's. */
+export function hiddenIds(entries: ModelEntry[], saved: readonly string[] | null): Set<string> {
+  return new Set(saved ?? entries.filter((e) => e.hiddenByDefault).map((e) => e.id));
+}
+
+const NO_RATING: Rating = { stars: null, text: '' };
+const rated = (e: ModelEntry, mode: Mode) => e.ratings?.[mode] ?? { accuracy: NO_RATING, speed: NO_RATING };
+const stars = (r: Rating) => r.stars ?? 0;
+const errorRate = (r: Rating) => parseFloat(r.text) || 99;
+
+/** Best first: accuracy stars, speed stars, then the error rate behind the accuracy. */
+function compare(mode: Mode) {
+  return (a: ModelEntry, b: ModelEntry) => {
+    const x = rated(a, mode);
+    const y = rated(b, mode);
+    return stars(y.accuracy) - stars(x.accuracy) || stars(y.speed) - stars(x.speed)
+      || errorRate(x.accuracy) - errorRate(y.accuracy);
+  };
+}
+
+export interface PickerSection {
+  visible: ModelEntry[];
+  hidden: ModelEntry[];
+  /** The id that carries the Top pick badge. */
+  top: string | null;
+}
+
+/**
+ * One group of the card. The order is the recorded figures' in both modes, so
+ * rows never move when the switch is flipped.
+ */
+export function pickerSection(
+  entries: ModelEntry[], group: Group, mode: Mode, hidden: ReadonlySet<string>, inUse: ReadonlySet<string>,
+): PickerSection {
+  const listed = entries.filter((e) => e.group === group
+    && (inUse.has(e.id) || !isUnavailable(e))
+    && !(e.ratings && e.ratings[mode].speed.stars === null));
+  const isHidden = (e: ModelEntry) => hidden.has(e.id) && !inUse.has(e.id);
+  const visible = listed.filter((e) => !isHidden(e)).sort(compare('recorded'));
+  const best = visible.filter((e) => e.ratings && !blockedReason(e)).sort(compare(mode))[0];
+  return { visible, hidden: listed.filter(isHidden), top: best?.id ?? null };
 }
 
 export const displayName = (e: ModelEntry): string => e.short ?? e.label;

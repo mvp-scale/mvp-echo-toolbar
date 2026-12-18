@@ -21,6 +21,9 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+/** A server model: the one path that still records webm. */
+const SERVER = { rev: 1, engine: 'remote', modelId: 'server-model', status: 'unknown', gpu: 'ok' };
+
 describe('the off switches the window was given', () => {
   const line = async (api) => {
     app = await mountCaptureApp({ api });
@@ -116,7 +119,7 @@ describe('an interrupted audio context', () => {
   test('is explained in the tray', async () => {
     app = await mountCaptureApp();
     app.audio.startRecording = async () => { throw Object.assign(new Error('x'), { name: 'AudioInterruptedError' }); };
-    await app.engineState(CPU);
+    await app.engineState(SERVER);
     await app.toggle();
     assert.strictEqual(app.tray.at(-1).detail, 'Not recording: the system interrupted audio. Press the hotkey to try again');
     assert.strictEqual(micErrorSignal({ name: 'AudioInterruptedError' }).cue, 'warn');
@@ -124,11 +127,11 @@ describe('an interrupted audio context', () => {
 });
 
 describe('a press ignored while the mic opens', () => {
-  test('its warning goes once the mic is open (the CPU path has no ready cue to clear it)', async () => {
+  test('its warning goes once the mic is open (the webm path has no ready cue to clear it)', async () => {
     const opened = deferred();
     app = await mountCaptureApp();
     app.audio.startRecording = () => opened.promise;
-    await app.engineState(CPU);
+    await app.engineState(SERVER);
     await app.toggle();
     await app.toggle();
     assert.strictEqual(app.tray.at(-1).detail, 'Microphone still starting: press ignored');
@@ -140,7 +143,7 @@ describe('a press ignored while the mic opens', () => {
   test('a start nobody interrupted paints nothing extra', async () => {
     app = await mountCaptureApp();
     app.audio.startRecording = async () => {};
-    await app.engineState(CPU);
+    await app.engineState(SERVER);
     app.tray.length = 0;
     await app.toggle();
     assert.deepStrictEqual(app.tray, [{ state: 'recording', detail: undefined }]);
@@ -154,7 +157,7 @@ describe('a stop that outlasts its safety timeout', () => {
     app = await mountCaptureApp({ api: { processAudio: async () => { transcribed++; return { success: true, text: 'x' }; } } });
     app.audio.startRecording = async () => {};
     app.audio.stopRecording = () => stop.promise;
-    await app.engineState(CPU);
+    await app.engineState(SERVER);
     await app.toggle();
     t.mock.timers.enable({ apis: ['setTimeout'] });
     await app.toggle();

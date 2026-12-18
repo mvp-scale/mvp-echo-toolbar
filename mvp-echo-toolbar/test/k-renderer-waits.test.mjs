@@ -74,7 +74,7 @@ describe('CaptureApp', () => {
     app.audio.startRecording = () => new Promise((resolve, reject) => starts.push({ resolve, reject }));
     const cleanup = app.audio.cleanup.bind(app.audio);
     app.audio.cleanup = () => { cleanups++; cleanup(); };
-    await app.engineState({ rev: 1, engine: 'local', modelId: 'local-fast', status: 'ready', gpu: 'ok' });
+    await app.engineState({ rev: 1, engine: 'remote', modelId: 'server-model', status: 'ready', gpu: 'ok' });
     await app.toggle();
     await after(t, 25_000); // the start watchdog
     await app.toggle();
@@ -94,7 +94,7 @@ describe('CaptureApp', () => {
   test('a start that timed out says the microphone did not start', async () => {
     app = await mountCaptureApp();
     app.audio.startRecording = async () => { const e = new Error('getUserMedia timed out'); e.name = 'DeadlineError'; throw e; };
-    await app.engineState({ rev: 1, engine: 'local', modelId: 'local-fast', status: 'ready', gpu: 'ok' });
+    await app.engineState({ rev: 1, engine: 'remote', modelId: 'server-model', status: 'ready', gpu: 'ok' });
     app.tray.length = 0;
     await app.toggle();
     assert.ok(details().includes('Microphone did not start: press the hotkey again'), details().join('|'));

@@ -26,6 +26,7 @@
  *   - Install is a separate action from selecting: nothing here calls switchModel.
  */
 
+const { engineForModel } = require('../stt/engine-state');
 const { createInstaller, installsFor } = require('./model-installer');
 const modelInstalls = require('./model-installs');
 const store = require('./model-store');
@@ -121,6 +122,11 @@ function createModelIpc(deps) {
 
   const installs = installsFor(root, installsMod);
   const state = () => (engine && engine.state) || null;
+  /** The models that must not be removed: the resident one and both modes' choices. */
+  const inUseIds = () => {
+    const s = state();
+    return new Set(s ? [s.modelId, s.recordedModelId, s.liveModelId].filter(Boolean) : []);
+  };
 
   /** key -> {code, missing[], wrongSize[]} from the launch check or a verify. Marks only; nothing acts on them. */
   const marks = new Map();
@@ -146,7 +152,7 @@ function createModelIpc(deps) {
     registry,
     installs,
     fetchImpl,
-    isSelected: (modelId) => state()?.modelId === modelId,
+    isSelected: (modelId) => inUseIds().has(modelId),
     onProgress: (p) => {
       progress.set(keyOf(p.modelId, p.variant), p);
       push(INSTALL_PROGRESS, p);
@@ -277,6 +283,7 @@ function createModelIpc(deps) {
     // Where the files come from: mirror | huggingface | none (not downloadable yet).
     const source = row.bundled ? { kind: 'none', reason: null } : store.sourceFor(row);
     const isSelected = Boolean(selected && selected.modelId === row.id);
+    const inUse = inUseIds().has(row.id);
     const details = detailsFor(row, view, source, view.variant ? recs[keyOf(row.id, view.variant)] : null);
     return {
       id: row.id,
@@ -316,7 +323,10 @@ function createModelIpc(deps) {
       sourceNote: source.reason || null,
       loaderAvailable: loader ? loader.runtime !== false : false,
       measured: row.measured || null,
-      actions: actionsFor(row, view, isSelected),
+      ratings: row.ratings || null,
+      hiddenByDefault: row.hiddenByDefault === true,
+      modes: row.modes || ['recorded', 'live'],
+      actions: actionsFor(row, view, inUse),
     };
   }
 
@@ -431,10 +441,12 @@ function createModelIpc(deps) {
       });
     }
     // A saved remote choice stays visible even when the server is not answering.
-    if (selected && selected.engine === 'remote' && selected.modelId && !seen.has(selected.modelId)) {
+    for (const id of inUseIds()) {
+      if (engineForModel(id) !== 'remote' || seen.has(id)) continue;
       out.unshift({
-        id: selected.modelId, group: 'remote', label: selected.modelId, short: selected.modelId, publisher: null, languages: null,
-        status: 'ready', statusReason: null, unproven: false, bundled: false, selected: true,
+        id, group: 'remote', label: id, short: id, publisher: null, languages: null,
+        status: 'ready', statusReason: null, unproven: false, bundled: false,
+        selected: Boolean(selected && selected.modelId === id),
         state: 'available', reachable: remote.status === 'checking', actions: [],
       });
     }
@@ -657,19 +669,23 @@ function createModelIpc(deps) {
     watchSelection();
     if (!engine || typeof engine.processAudio !== 'function' || engine.__modelIpcWatching) return;
     engine.__modelIpcWatching = true;
-    const original = engine.processAudio.bind(engine);
     let lastTouched = null;
-    engine.processAudio = async (...args) => {
-      const result = await original(...args);
-      try {
-        const s = state();
-        if (result && result.success && s && s.engine === 'local' && s.modelId !== lastTouched) {
-          lastTouched = s.modelId;
-          touchLoaded(s.modelId);
-        }
-      } catch (_e) { /* bookkeeping must never fail a dictation */ }
-      return result;
-    };
+    // Recorded dictation on a CPU model sends PCM, so both doors count.
+    for (const name of ['processAudio', 'processPcm']) {
+      if (typeof engine[name] !== 'function') continue;
+      const original = engine[name].bind(engine);
+      engine[name] = async (...args) => {
+        const result = await original(...args);
+        try {
+          const id = (args[1] && args[1].model) || (state() && state().modelId);
+          if (result && result.success && id && engineForModel(id) === 'local' && id !== lastTouched) {
+            lastTouched = id;
+            touchLoaded(id);
+          }
+        } catch (_e) { /* bookkeeping must never fail a dictation */ }
+        return result;
+      };
+    }
   }
 
   /**

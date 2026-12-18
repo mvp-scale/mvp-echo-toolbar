@@ -8,23 +8,27 @@
  *       registry row; the loader named in it does the loading (loaders/index.ts).
  *       A legacy `urls` map is read as a parakeet-js spec.
  *   { type: 'transcribe', audio: Float32Array, sampleRate: number, words?: boolean }
+ *   { type: 'stream', audio: Float32Array, start: boolean, end: boolean }   native streaming models: new audio only
  *   { type: 'dispose' }
  *
  * Messages OUT:
  *   { type: 'ready', modelId }
  *   { type: 'transcription-result', text, words?, processingTime, confidence, metrics }
+ *   { type: 'stream-result', text }   everything said since `start`
  *   { type: 'error', message, phase?, code? }   code = why a loader refused
  */
 
 import { LoadError, createDeviceLossWatch, errorForLog } from './failure-kind';
 import { loadWithSpec, specFromMessage } from './loaders';
 import type { LoadSpec, LoadedModel, LoaderEnv } from './loaders';
+import type { ModelStream } from './loaders/types';
 import { requireLocalOrtWasmPaths } from './ort-wasm';
 import { loadCanaryClip, type CanaryClip } from './canary-clip';
 import { finishProof, proofKind, runPreProbes, skipLoadProof, skippedProof, type PreRun, type Proof } from './load-proof';
 import { acquireOrtDevice, setAllowSoftwareGpu, type OrtDevice } from './ort-device';
 
 let model: LoadedModel | null = null;
+let openStream: ModelStream | null = null;
 // Held reference to the device we watch for loss — keeps it from being GC'd
 // (a GC'd device resolves `.lost` with reason 'destroyed', which we ignore).
 let lossWatchDevice: any = null;
@@ -43,12 +47,15 @@ self.onmessage = async (event: MessageEvent) => {
       case 'transcribe':
         await transcribe(msg.audio, msg.sampleRate, msg.words === true);
         break;
+      case 'stream':
+        await stream(msg.audio, msg.start === true, msg.end === true);
+        break;
       case 'dispose':
         dispose();
         break;
     }
   } catch (err) {
-    const lostDevice = msg.type === 'transcribe' && await lossWatch.wasLost();
+    const lostDevice = (msg.type === 'transcribe' || msg.type === 'stream') && await lossWatch.wasLost();
     self.postMessage({
       type: 'error',
       message: err instanceof Error ? err.message : String(err),
@@ -135,7 +142,7 @@ async function init(
   let proof: Proof | undefined;
   if (kind !== 'none') {
     try {
-      proof = canary ? await finishProof(kind, result.model, canary, pre, Number((spec.loaderOptions as any)?.canaryMaxWer) || undefined) : skippedProof('test flag __mvpSkipLoadProof');
+      proof = canary ? await finishProof(kind, result.model, canary, pre, Number((spec.loaderOptions as any)?.canaryMaxWer) || undefined, spec.loader) : skippedProof('test flag __mvpSkipLoadProof');
     } catch (e) {
       try { await result.model.release?.(); } catch { /* ok */ }
       model = null;
@@ -198,7 +205,19 @@ async function transcribe(audio: Float32Array, sampleRate: number, words = false
   });
 }
 
+async function stream(audio: Float32Array, start: boolean, end: boolean): Promise<void> {
+  if (!model?.openStream) {
+    self.postMessage({ type: 'error', message: model ? 'This model does not stream' : 'Model not loaded', phase: model ? 'loader' : 'device' });
+    return;
+  }
+  if (start || !openStream) openStream = model.openStream();
+  const current = openStream;
+  if (end) openStream = null;
+  self.postMessage({ type: 'stream-result', text: await current.feed(audio, { final: end }) });
+}
+
 function dispose(): void {
+  openStream = null;
   if (model) {
     try { model.reset?.(); } catch { /* ok */ }
     model = null;

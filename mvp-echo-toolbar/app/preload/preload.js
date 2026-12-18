@@ -74,9 +74,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   // Popup: is the live key registered?
   getLiveHotkeyStatus: () => ipcRenderer.invoke('hotkey:get-live-status'),
-  // Settings: live hotkey, marker style, typing on/off.
-  getLiveSettings: () => ipcRenderer.invoke('live:get-settings'),
-  setLiveSettings: (updates) => ipcRenderer.invoke('live:set-settings', updates),
+
+  // Capture window: a press needs a GPU model that is not loaded. Answers {accepted} or {accepted:false, code, reason}.
+  activateModel: (modelId) => ipcRenderer.invoke('model:activate', modelId),
 
   // Countdown: hidden window sends updates to main, which forwards to popup
   sendCountdownUpdate: (data) => ipcRenderer.invoke('countdown:update', data),
@@ -173,7 +173,8 @@ contextBridge.exposeInMainWorld('electron', {
     remove: (modelId, variant) => ipcRenderer.invoke('model:remove', modelId, variant),
     // THE one action: main downloads, verifies, load-proves and only then switches.
     // Answers `{accepted, jobId}` or `{accepted: false, code, reason}` (flat, not wrapped).
-    select: (modelId) => ipcRenderer.invoke('model:select', modelId),
+    // `mode` is 'recorded' or 'live'; none means both.
+    select: (modelId, mode) => ipcRenderer.invoke('model:select', modelId, mode),
     // The current `model:selection` payload (a remounted panel asks once).
     selection: () => ipcRenderer.invoke('model:get-selection'),
     onSelection: (callback) => {
@@ -199,13 +200,13 @@ contextBridge.exposeInMainWorld('electron', {
         'engine:get-state',
         'model:ensure',
         'model:catalog', 'model:install', 'model:cancel', 'model:remove', 'model:select', 'model:get-selection',
+        'model:activate', 'app:get-version', 'app:get-paths', 'popup:set-height',
         'debug:open-devtools', 'debug:renderer-log',
         'webgpu:check-availability',
         'webgpu:model-ready', 'webgpu:download-progress',
         'webgpu:model-failed', 'webgpu:model-loaded', 'webgpu:backend',
         'diag:enabled', 'diag:record', 'diag:save-audio',
         'app-config:get', 'app-config:set', 'hotkey:get-status', 'hotkey:get-live-status',
-        'live:get-settings', 'live:set-settings',
       ];
       if (validChannels.includes(channel)) {
         return ipcRenderer.invoke(channel, ...args);

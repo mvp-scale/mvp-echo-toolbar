@@ -81,6 +81,22 @@ const cohere = {
   },
 };
 
+const NEMOTRON_KEYS = ['encoderUrl', 'encoderDataUrl', 'decoderUrl', 'joinerUrl', 'tokenizerUrl'];
+const nemotronStream = {
+  name: 'nemotron-stream',
+  runtime: true,
+  build(row, variant, files, urlFor) {
+    const urls = {};
+    for (const f of files) if (f && f.key) urls[f.key] = urlFor(f);
+    const missing = NEMOTRON_KEYS.filter((k) => !urls[k]);
+    if (missing.length) return { ok: false, code: 'not-installed', error: `model files missing for: ${missing.join(', ')}` };
+    // The graph names its weight file relative to itself: the registry file name, not the store name.
+    const filenames = {};
+    for (const f of files) if (f && f.key) filenames[f.key] = String(f.name).split('/').pop();
+    return { ok: true, spec: { modelId: row.id, loader: 'nemotron-stream', variant, urls, filenames, loaderOptions: row.loaderOptions || {} } };
+  },
+};
+
 function stub(name, reason) {
   const base = makeUnavailableLoader(name, reason);
   return { ...base, build: (row) => refusal(row, reason) };
@@ -92,6 +108,7 @@ const SPEC_LOADERS = {
   'whistle-js': whistleJs,
   'fluid-mini': fluidMini,
   cohere,
+  'nemotron-stream': nemotronStream,
 };
 
 /**

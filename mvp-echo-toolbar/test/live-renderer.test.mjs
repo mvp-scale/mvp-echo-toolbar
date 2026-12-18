@@ -77,9 +77,13 @@ const replying = (replies) => () => {
   return w;
 };
 
+/** `n` identical decode replies: four that agree release the words. */
+const same = (text, n = 8) => Array.from({ length: n }, () => ({ success: true, text }));
+const hear = async (live, ...seconds) => { for (const s of seconds) await live.audioAt(s); };
+
 describe('live toggle', () => {
-  test('the live shortcut is bound, and a CPU session starts raw PCM and stops with the stitched text copied', async () => {
-    const live = await mountLive({ chunks: [{ success: true, text: 'first part' }, { success: true, text: 'second part' }] });
+  test('the live shortcut is bound, and a CPU session starts raw PCM and stops with the released text copied', async () => {
+    const live = await mountLive({ chunks: same('first part') });
     assert.ok(live.hasLiveHandler(), 'the capture window listens for the live shortcut');
     await app.engineState(CPU);
     await live.press();
@@ -87,23 +91,24 @@ describe('live toggle', () => {
     assert.strictEqual(live.seen.batchStarts, 0, 'no webm recorder');
     assert.deepStrictEqual(live.seen.updates[0], { active: true, committed: '', tentative: '', seq: 0 });
 
-    await live.audioAt(8.5); // a chunk is due
-    assert.strictEqual(live.seen.chunkCalls.length, 1);
+    await hear(live, 0.5, 0.9, 1.3, 1.7);
+    assert.strictEqual(live.seen.chunkCalls.length, 4, 'the open buffer is decoded again and again');
     assert.strictEqual(live.seen.chunkCalls[0].opts.model, 'local-fixture');
-    assert.ok(live.seen.chunkCalls[0].bytes >= 8 * 16000 * 4, 'the chunk is raw f32 PCM at 16 kHz');
-    assert.ok(live.seen.updates.some((u) => u.active && u.committed === 'first part'), 'partial text reaches the popup');
+    const sizes = live.seen.chunkCalls.map((c) => c.bytes);
+    assert.deepStrictEqual(sizes, [0.5, 0.9, 1.3, 1.7].map((s) => s * 16000 * 4), 'raw f32 PCM at 16 kHz, growing');
+    assert.ok(live.seen.updates.some((u) => u.active && u.committed === 'first part'), 'agreed words reach the popup');
 
     await live.press(); // stop
     assert.strictEqual(live.seen.stops, 1);
-    assert.deepStrictEqual(live.seen.copies, ['first part second part']);
-    assert.strictEqual(live.seen.stored.at(-1).text, 'first part second part');
+    assert.deepStrictEqual(live.seen.copies, ['first part']);
+    assert.strictEqual(live.seen.stored.at(-1).text, 'first part');
     assert.strictEqual(live.seen.stored.at(-1).engine, 'live · local (local-fixture)');
-    assert.deepStrictEqual(live.seen.updates.at(-1), { active: false, committed: 'first part second part', tentative: '', seq: live.seen.updates.at(-1).seq });
+    assert.deepStrictEqual(live.seen.updates.at(-1), { active: false, committed: 'first part', tentative: '', seq: live.seen.updates.at(-1).seq });
     assert.ok(live.trayStates().includes('done'), 'the delivered signal');
   });
 
   test('a remote model uses the same chunk channel', async () => {
-    const live = await mountLive({ chunks: [{ success: true, text: 'from the server' }], secondsAtStop: 7 });
+    const live = await mountLive({ chunks: same('from the server'), secondsAtStop: 7 });
     await app.engineState(REMOTE);
     await live.press();
     await live.audioAt(6.5);
@@ -112,57 +117,57 @@ describe('live toggle', () => {
     assert.deepStrictEqual(live.seen.copies, ['from the server']);
   });
 
-  test('a GPU session transcribes in the renderer with word timestamps and never calls the chunk channel', async () => {
+  test('a GPU session transcribes in the renderer and never calls the chunk channel', async () => {
     const posted = [];
-    let call = 0;
     const live = await mountLive({
-      secondsAtStop: 6,
+      secondsAtStop: 2,
       worker: replying((msg) => {
         posted.push(msg);
         if (msg.type === 'init') return { type: 'ready' };
-        if (msg.type !== 'transcribe') return null;
-        call++;
-        return call === 1
-          ? { type: 'transcription-result', text: 'alpha', processingTime: 5, words: [{ text: 'alpha', start_time: 0.2, end_time: 0.6 }] }
-          : { type: 'transcription-result', text: 'bravo', processingTime: 5, words: [{ text: 'bravo', start_time: 1.4, end_time: 1.8 }] };
+        return msg.type === 'transcribe' ? { type: 'transcription-result', text: 'alpha bravo', processingTime: 5 } : null;
       }),
     });
     await app.engineState(gpu());
     await app.engineState(gpu({ rev: 2, status: 'ready' }));
     await live.press();
-    await live.audioAt(3.2);
+    await live.audioAt(1);
     await live.press();
     const transcribes = posted.filter((m) => m.type === 'transcribe');
     assert.strictEqual(transcribes.length, 2);
-    assert.ok(transcribes.every((m) => m.words === true && m.sampleRate === 16000));
+    assert.ok(transcribes.every((m) => m.sampleRate === 16000));
     assert.strictEqual(live.seen.chunkCalls.length, 0, 'WebGPU never goes through main');
     assert.deepStrictEqual(live.seen.copies, ['alpha bravo']);
     assert.strictEqual(live.seen.stored.at(-1).engine, 'live · webgpu (webgpu-fixture)');
   });
 
-  test('a GPU model without word timestamps gets text chunks with no overlap', async () => {
+  test('a streaming GPU model is fed only new audio', async () => {
     const posted = [];
-    const live = await mountLive({
-      secondsAtStop: 9,
-      // main's answer for a GPU row: it serves no chunks, it only names the mode
-      support: { success: true, supported: false, mode: 'text' },
-      worker: replying((msg) => {
+    const sizes = []; // read before the transfer empties the buffer
+    const make = replying((msg) => {
         posted.push(msg);
         if (msg.type === 'init') return { type: 'ready' };
-        return msg.type === 'transcribe' ? { type: 'transcription-result', text: 'alpha', processingTime: 5 } : null;
-      }),
+        return msg.type === 'stream' ? { type: 'stream-result', text: 'alpha bravo.' } : null;
+      });
+    const live = await mountLive({
+      secondsAtStop: 2,
+      support: { success: true, supported: false, mode: 'text', streaming: true },
+      worker: () => {
+        const w = make();
+        const post = w.postMessage.bind(w);
+        w.postMessage = (msg, transfer) => { if (msg.type === 'stream') sizes.push(msg.audio.length); post(msg, transfer); };
+        return w;
+      },
     });
     await app.engineState(gpu());
     await app.engineState(gpu({ rev: 2, status: 'ready' }));
     await live.press();
-    await live.audioAt(3.2);
-    assert.strictEqual(posted.filter((m) => m.type === 'transcribe').length, 0, 'no 3 s overlapping chunk');
-    await live.audioAt(6.5);
+    await hear(live, 1, 1.6);
     await live.press();
-    const transcribes = posted.filter((m) => m.type === 'transcribe');
-    assert.ok(transcribes.length >= 1 && transcribes.every((m) => !m.words));
-    const samples = transcribes.reduce((n, m) => n + m.audio.length, 0);
-    assert.ok(samples <= 9 * 16000, 'no audio sent twice');
+    const fed = posted.filter((m) => m.type === 'stream');
+    assert.deepStrictEqual(fed.map((m) => [m.start, m.end]), [[true, false], [false, false], [false, true]]);
+    assert.strictEqual(sizes.reduce((n, x) => n + x, 0), 2 * 16000, 'every sample once');
+    assert.strictEqual(posted.filter((m) => m.type === 'transcribe').length, 0);
+    assert.deepStrictEqual(live.seen.copies, ['alpha bravo.']);
   });
 
   test('a model that cannot do live is refused with its own reason, and nothing records', async () => {
@@ -184,7 +189,7 @@ describe('live toggle', () => {
     await live.press();
     assert.strictEqual(live.tooltip(), LIVE_SIGNALS.noPreview.detail);
     await live.audioAt(30);
-    assert.strictEqual(live.seen.chunkCalls.length, 0, 'no rolling chunks');
+    assert.strictEqual(live.seen.chunkCalls.length, 0, 'nothing while recording');
     await live.press();
     assert.strictEqual(live.seen.chunkCalls.length, 1);
     assert.deepStrictEqual(live.seen.copies, ['whole thing']);
@@ -312,7 +317,7 @@ describe('live and batch never run together', () => {
         copyToClipboard: async (t) => { copies.push(t); return { success: true }; },
       },
     });
-    await app.engineState(CPU);
+    await app.engineState(REMOTE);
     await app.toggle();
     await app.toggle();
     await settle();
@@ -333,7 +338,7 @@ describe('live and batch never run together', () => {
 
   test('live is refused while a batch recording is active', async () => {
     const live = await mountLive();
-    await app.engineState(CPU);
+    await app.engineState(REMOTE);
     await app.toggle(); // dictation recording
     assert.strictEqual(live.seen.batchStarts, 1);
     await live.press();
@@ -388,7 +393,7 @@ describe('logs', () => {
     await live.press();
     await live.audioAt(8.5);
     await live.press();
-    assert.deepStrictEqual(live.seen.copies, [`${SPOKEN} ${SPOKEN}`]);
+    assert.deepStrictEqual(live.seen.copies, [SPOKEN]);
     assert.ok(app.logged.some((l) => l.startsWith('debug:renderer-log')), 'logging was captured');
     assert.deepStrictEqual(app.logged.filter((l) => /zebra|quartz/.test(l)), []);
   });

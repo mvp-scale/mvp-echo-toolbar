@@ -10,7 +10,6 @@ const { modelDir } = require('./model-store');
 const { createModelIpc } = require('./model-ipc');
 const { createModelSelection } = require('./model-selection');
 const { createLiveIpc, CHANNELS: LIVE } = require('./live-ipc');
-const { createLiveSettingsIpc } = require('./live-settings-ipc');
 const { createPlatform } = require('./inject/platform');
 const { createInjector } = require('./inject/injector');
 const { createLiveTyper } = require('./live-type/live-typer');
@@ -23,6 +22,8 @@ const { mark, sinceStart } = require('./timing');
 const { abortAllDownloads } = require('./model-downloader');
 const { killAllChildren } = require('./child-registry');
 const { switchOn, switchesOff, RENDERER_ARG } = require('./switches');
+const { fitPopup, popupWorkAreaHeight } = require('./popup-size');
+const { displayPaths } = require('./app-paths');
 const { writeJsonAtomic, readJsonWithBackup } = require('../stt/atomic-json');
 const { loadConfigJson } = require('../stt/config-store');
 const {
@@ -285,14 +286,10 @@ let liveInjector = null;
 let liveGate = null;
 
 // ── Automatic behaviour. Off switches: ./switches.js ──
-const flagSet = (flag, env) => process.argv.includes(flag) || !!process.env[env];
 const offAtStartup = switchesOff();
 log(`Automatic behaviour switches: ${offAtStartup.length ? `OFF: ${offAtStartup.join(', ')}` : 'all on'}`);
 // Rebuilding a lost capture window, at most 3 times per 10 minutes.
 const CAPTURE_RECOVERY_ENABLED = switchOn('captureRecovery');
-// Opt-in: crash and rebuild a capture window that stays unresponsive. Off by
-// default because a busy renderer on a slow machine can look hung.
-const RECOVER_UNRESPONSIVE = flagSet('--recover-unresponsive', 'MVP_RECOVER_UNRESPONSIVE');
 // Forcing the process out when a quit stalls.
 const QUIT_WATCHDOG_ENABLED = switchOn('quitWatchdog');
 // The 'failed' state after a model load or download fails. Off: such a failure
@@ -471,16 +468,20 @@ function forwardConsole(win, label) {
 }
 
 /**
- * Observe a hung renderer. Logged always; `onStillHung` runs only under
- * --recover-unresponsive and only if it never responds in the meantime.
+ * Observe a hung renderer. Logged always; `onStillHung` runs only if it never
+ * responds in the meantime. Returning 'wait' asks to be called again later.
  */
 function watchResponsiveness(win, label, onStillHung) {
   let timer = null;
   const disarm = () => { clearTimeout(timer); timer = null; };
   win.webContents.on('unresponsive', () => {
     log(`${label} window unresponsive`);
-    if (!onStillHung || !RECOVER_UNRESPONSIVE || timer) return;
-    timer = setTimeout(() => { timer = null; onStillHung(); }, UNRESPONSIVE_RECOVERY_MS);
+    if (!onStillHung || !CAPTURE_RECOVERY_ENABLED || timer) return;
+    const check = () => {
+      timer = null;
+      if (onStillHung() === 'wait') timer = setTimeout(check, UNRESPONSIVE_RECOVERY_MS);
+    };
+    timer = setTimeout(check, UNRESPONSIVE_RECOVERY_MS);
   });
   win.webContents.on('responsive', () => {
     log(`${label} window responsive again`);
@@ -581,6 +582,17 @@ function captureHoldsAudio() {
   return liveActive || countdownActive || trayManager.retryAvailable || state === 'recording' || state === 'processing';
 }
 
+/** The one pending retry after the rebuild budget ran out. */
+let captureRetryTimer = null;
+function scheduleCaptureRetry() {
+  clearTimeout(captureRetryTimer);
+  captureRetryTimer = setTimeout(() => {
+    captureRetryTimer = null;
+    if (!quitting && captureState === 'dead') recoverCaptureWindow('retrying after the rebuild limit');
+  }, rebuildBudget.retryInMs() + 1000);
+  if (captureRetryTimer && captureRetryTimer.unref) captureRetryTimer.unref();
+}
+
 /**
  * Replace a lost capture window, within the budget. When it will not, the tray
  * says so: it used to say "Ready" with nothing left to record with (MP-04).
@@ -597,13 +609,17 @@ function recoverCaptureWindow(why, { recreate = true } = {}) {
   const allowed = recreate && CAPTURE_RECOVERY_ENABLED && rebuildBudget.take();
   if (!allowed) {
     captureState = 'dead';
-    trayManager.setState('error', TrayManager.DETAILS.captureLost);
+    // Out of budget is temporary: try again when the window of time has room.
+    const retry = recreate && CAPTURE_RECOVERY_ENABLED;
+    const detail = retry ? TrayManager.DETAILS.captureRetry : TrayManager.DETAILS.captureLost;
+    if (retry) scheduleCaptureRetry();
+    trayManager.setState('error', detail);
     const cause = !recreate ? 'it exited cleanly'
       : !CAPTURE_RECOVERY_ENABLED ? 'capture recovery is switched off'
         : 'too many rebuilds in the last 10 minutes';
     log(`Capture window lost (${why}) - not recreating it: ${cause}. Recording is unavailable; ` +
-        'restart the app if it does not come back.');
-    if (recreate && CAPTURE_RECOVERY_ENABLED) notifyUser('MVP-Echo', TrayManager.DETAILS.captureLost);
+        `${retry ? 'trying again later' : 'restart the app if it does not come back'}.`);
+    if (retry) notifyUser('MVP-Echo', detail);
     return false;
   }
 
@@ -757,9 +773,13 @@ function createHiddenWindow() {
 
   watchResponsiveness(win, 'capture', () => {
     if (hiddenWindow !== win || quitting || !isAlive(win)) return;
-    if (!rebuildBudget.hasRoom() || !CAPTURE_RECOVERY_ENABLED) {
-      log('Capture window still unresponsive; rebuild not allowed, leaving it');
-      return;
+    if (!rebuildBudget.hasRoom()) {
+      log('Capture window still unresponsive; rebuild not allowed now, leaving it');
+      return 'wait';
+    }
+    if (captureHoldsAudio()) {
+      log('Capture window still unresponsive, but it holds a recording: leaving it');
+      return 'wait';
     }
     log(`Capture window unresponsive for ${UNRESPONSIVE_RECOVERY_MS / 1000}s - forcing its renderer to exit`);
     win.webContents.forcefullyCrashRenderer(); // arrives as render-process-gone
@@ -1098,48 +1118,11 @@ app.whenReady().then(async () => {
       liveTyper.onUpdate(v).catch((e) => log(`Live typing update failed: ${e && e.message}`));
     },
     isQuitting: () => quitting,
+    foreground: () => (liveInjector ? liveInjector.foreground() : null),
+    previewEnabled: () => loadAppConfig().livePreviewWindow !== false,
     log,
   });
   liveIpc.register(ipcMain);
-
-  // Live typing settings: hotkey, marker style, on/off (live-settings-ipc.js).
-  createLiveSettingsIpc({
-    getConfig: () => loadAppConfig(),
-    saveConfig: (updates) => {
-      const { config: current, source } = readAppConfig();
-      if (source === 'unreadable') return { success: false, error: 'The settings file cannot be read right now; try again' };
-      try {
-        writeJsonAtomic(path.join(app.getPath('userData'), 'app-config.json'), { ...current, ...updates });
-        return { success: true };
-      } catch (e) { return { success: false, error: e && e.message }; }
-    },
-    reRegisterLiveHotkey: (accel) => {
-      const previous = liveHotkey;
-      if (previous && previous.accelerator && !previous.skip) {
-        try { globalShortcut.unregister(previous.accelerator); } catch (_e) { /* not registered */ }
-      }
-      const handler = previous ? previous.handler : null;
-      const result = registerShortcut((a, h) => globalShortcut.register(a, h), accel, accel, handler);
-      if (!result.registered) {
-        if (previous && previous.accelerator && !previous.skip) {
-          try { globalShortcut.register(previous.accelerator, handler); } catch (_e) { /* ignore */ }
-        }
-        return { registered: false, accelerator: previous ? previous.accelerator : accel, rejected: result.rejected };
-      }
-      liveHotkey = { accelerator: result.accelerator, handler, skip: null };
-      liveShortcutLabel = shortcutDisplayLabel(result.accelerator);
-      trayManager.setLiveShortcutLabel(liveShortcutLabel);
-      trayManager.setLiveHotkeyProblem(null);
-      return { registered: true, accelerator: result.accelerator, rejected: null };
-    },
-    getDictateAccelerator: () => (hotkey ? hotkey.accelerator : loadAppConfig().shortcut),
-    getLiveStatus: () => {
-      if (!liveHotkey) return { registered: true, reason: null };
-      if (liveHotkey.skip) return { registered: false, reason: liveHotkey.skip };
-      return { registered: globalShortcut.isRegistered(liveHotkey.accelerator), reason: null };
-    },
-    log,
-  }).register(ipcMain);
 
   // Fetch the GPU model for `variant` if it is not already on disk, and hand
   // back the fromUrls() map. With the files present this makes no network call.
@@ -1659,6 +1642,29 @@ ipcMain.handle('hotkey:get-live-status', async () => {
   const registered = globalShortcut.isRegistered(liveHotkey.accelerator);
   return { label, registered, reason: registered ? null : 'Not working: another app may be using it' };
 });
+
+// The popup is as tall as its content, capped to the screen's work area.
+ipcMain.handle('popup:set-height', async (_event, height) => {
+  if (!popupWindow || popupWindow.isDestroyed()) return { success: false, error: 'no popup window' };
+  const tray = trayManager.getBounds();
+  const display = tray ? screen.getDisplayNearestPoint({ x: tray.x, y: tray.y })
+    : screen.getDisplayMatching(popupWindow.getBounds());
+  const size = fitPopup(height, popupWorkAreaHeight(display));
+  if (!size) return { success: false, error: 'height must be a positive number' };
+  // setBounds works on a window that is not resizable (Electron moves its min/max with it).
+  popupWindow.setBounds(size);
+  positionPopup();
+  return { success: true, ...size };
+});
+
+// The paths Help and Debug show.
+ipcMain.handle('app:get-paths', async () => displayPaths({
+  platform: process.platform,
+  appData: app.getPath('appData'),
+  tmp: require('os').tmpdir(),
+  config: path.join(app.getPath('userData'), 'app-config.json'),
+  log: getLogPath(),
+}));
 
 // Hide popup
 ipcMain.handle('popup:hide', async () => {

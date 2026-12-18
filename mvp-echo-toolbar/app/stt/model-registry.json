@@ -7,6 +7,11 @@
     "A CPU row is \"ready\" only with an `evidence` record from a real run (machine, date, wer, rtf, loadMs). A row that is not ready says why (statusReason) and names its source (blocked + blockerSource, a public URL).",
     "A variant may carry an `archive` (one .tar.bz2 with a sha256, the folder prefix to strip and the files to take out); the installer downloads it, checks it and extracts only those files."
   ],
+  "recordedDefaults": {
+    "singlePassMaxS": 90,
+    "chunkS": 30,
+    "contextS": 2
+  },
   "models": [
     {
       "id": "local-fast",
@@ -15,11 +20,33 @@
       "status": "ready",
       "statusReason": null,
       "label": "English CPU (fast)",
-      "short": "Parakeet 110m",
+      "short": "Parakeet 110M",
       "publisher": "NVIDIA",
       "languages": [
         "en"
       ],
+      "ratings": {
+        "recorded": {
+          "accuracy": {
+            "stars": 2,
+            "text": "3.15%"
+          },
+          "speed": {
+            "stars": 3,
+            "text": "2.4 s"
+          }
+        },
+        "live": {
+          "accuracy": {
+            "stars": 2,
+            "text": "6.4%"
+          },
+          "speed": {
+            "stars": 3,
+            "text": "9% busy, 413 ms"
+          }
+        }
+      },
       "version": "110m-ctc-int8",
       "storeKey": "",
       "bundled": true,
@@ -101,6 +128,28 @@
       "languages": [
         "en"
       ],
+      "ratings": {
+        "recorded": {
+          "accuracy": {
+            "stars": 2,
+            "text": "3.08%"
+          },
+          "speed": {
+            "stars": 3,
+            "text": "1.4 s"
+          }
+        },
+        "live": {
+          "accuracy": {
+            "stars": 3,
+            "text": "3.5%"
+          },
+          "speed": {
+            "stars": 3,
+            "text": "19% busy, 259 ms"
+          }
+        }
+      },
       "version": "v2",
       "storeKey": "",
       "legacyNames": true,
@@ -232,6 +281,32 @@
       "languages": [
         "en"
       ],
+      "recorded": {
+        "singlePassMaxS": 34
+      },
+      "hiddenByDefault": true,
+      "ratings": {
+        "recorded": {
+          "accuracy": {
+            "stars": 2,
+            "text": "1.95%"
+          },
+          "speed": {
+            "stars": 2,
+            "text": "6.55 s"
+          }
+        },
+        "live": {
+          "accuracy": {
+            "stars": 3,
+            "text": "3.1%"
+          },
+          "speed": {
+            "stars": 3,
+            "text": "28% busy, 234 ms"
+          }
+        }
+      },
       "version": "2.0-nano-q4",
       "storeKey": "cohere-nano",
       "defaultVariant": "q4",
@@ -323,6 +398,33 @@
       "languages": [
         "en"
       ],
+      "recorded": {
+        "singlePassMaxS": 30,
+        "chunkS": 26
+      },
+      "hiddenByDefault": true,
+      "ratings": {
+        "recorded": {
+          "accuracy": {
+            "stars": 2,
+            "text": "2.31%"
+          },
+          "speed": {
+            "stars": 1,
+            "text": "32.0 s"
+          }
+        },
+        "live": {
+          "accuracy": {
+            "stars": 3,
+            "text": "3.1%"
+          },
+          "speed": {
+            "stars": 1,
+            "text": "91% busy, 564 ms"
+          }
+        }
+      },
       "version": "2.0-nano-q4",
       "storeKey": "cohere-nano-gpu",
       "defaultVariant": "q4",
@@ -407,6 +509,29 @@
       "languages": [
         "en"
       ],
+      "hiddenByDefault": true,
+      "ratings": {
+        "recorded": {
+          "accuracy": {
+            "stars": 3,
+            "text": "1.78%"
+          },
+          "speed": {
+            "stars": 2,
+            "text": "9.9 s"
+          }
+        },
+        "live": {
+          "accuracy": {
+            "stars": 3,
+            "text": "3.3%"
+          },
+          "speed": {
+            "stars": 2,
+            "text": "78% busy, 360 ms"
+          }
+        }
+      },
       "version": "int8",
       "storeKey": "fluidpro",
       "defaultVariant": "int8",
@@ -608,6 +733,29 @@
       "languages": [
         "en"
       ],
+      "hiddenByDefault": true,
+      "ratings": {
+        "recorded": {
+          "accuracy": {
+            "stars": 3,
+            "text": "2.03%"
+          },
+          "speed": {
+            "stars": 2,
+            "text": "9.6 s"
+          }
+        },
+        "live": {
+          "accuracy": {
+            "stars": 3,
+            "text": "4.4%"
+          },
+          "speed": {
+            "stars": 3,
+            "text": "30% busy, 327 ms"
+          }
+        }
+      },
       "version": "int8",
       "storeKey": "redux",
       "defaultVariant": "int8",
@@ -717,6 +865,32 @@
       "languages": [
         "en"
       ],
+      "recorded": {
+        "singlePassMaxS": 30,
+        "chunkS": 26
+      },
+      "ratings": {
+        "recorded": {
+          "accuracy": {
+            "stars": 3,
+            "text": "2.31%"
+          },
+          "speed": {
+            "stars": 2,
+            "text": "5.2 s"
+          }
+        },
+        "live": {
+          "accuracy": {
+            "stars": 3,
+            "text": "3.7%"
+          },
+          "speed": {
+            "stars": 3,
+            "text": "27% busy, 356 ms"
+          }
+        }
+      },
       "version": "4-bit",
       "storeKey": "redux-gpu",
       "defaultVariant": "int4",
@@ -856,6 +1030,29 @@
       "languages": [
         "en"
       ],
+      "hiddenByDefault": true,
+      "ratings": {
+        "recorded": {
+          "accuracy": {
+            "stars": 2,
+            "text": "3.08%"
+          },
+          "speed": {
+            "stars": 2,
+            "text": "7.3 s"
+          }
+        },
+        "live": {
+          "accuracy": {
+            "stars": 3,
+            "text": "3.7%"
+          },
+          "speed": {
+            "stars": 2,
+            "text": "79% busy, 480 ms"
+          }
+        }
+      },
       "version": "community-export",
       "storeKey": "phonon25",
       "defaultVariant": "fp16",
@@ -952,6 +1149,29 @@
       "languages": [
         "en"
       ],
+      "hiddenByDefault": true,
+      "ratings": {
+        "recorded": {
+          "accuracy": {
+            "stars": 1,
+            "text": "4.35%"
+          },
+          "speed": {
+            "stars": 2,
+            "text": "5.53 s"
+          }
+        },
+        "live": {
+          "accuracy": {
+            "stars": 1,
+            "text": "8.1%"
+          },
+          "speed": {
+            "stars": 3,
+            "text": "25% busy, 228 ms"
+          }
+        }
+      },
       "version": "cact",
       "storeKey": "whistle",
       "defaultVariant": "cact",
@@ -1074,6 +1294,29 @@
       "languages": [
         "en"
       ],
+      "hiddenByDefault": true,
+      "ratings": {
+        "recorded": {
+          "accuracy": {
+            "stars": 1,
+            "text": "6.74%"
+          },
+          "speed": {
+            "stars": 2,
+            "text": "14 s"
+          }
+        },
+        "live": {
+          "accuracy": {
+            "stars": 1,
+            "text": "8.3%"
+          },
+          "speed": {
+            "stars": 2,
+            "text": "54% busy, 335 ms"
+          }
+        }
+      },
       "version": "whistle-onnx-14fc92c",
       "storeKey": "whistle-gpu-onnx",
       "defaultVariant": "fp32",
@@ -1180,6 +1423,32 @@
       "languages": [
         "en"
       ],
+      "recorded": {
+        "singlePassMaxS": 30,
+        "chunkS": 26
+      },
+      "ratings": {
+        "recorded": {
+          "accuracy": {
+            "stars": 2,
+            "text": "2.89%"
+          },
+          "speed": {
+            "stars": 2,
+            "text": "8.7 s"
+          }
+        },
+        "live": {
+          "accuracy": {
+            "stars": 3,
+            "text": "4.4%"
+          },
+          "speed": {
+            "stars": 3,
+            "text": "33% busy, 368 ms"
+          }
+        }
+      },
       "version": "fp32",
       "storeKey": "fluidmini-gpu",
       "defaultVariant": "fp32",
@@ -1295,6 +1564,31 @@
       "languages": [
         "en"
       ],
+      "recorded": {
+        "singlePassMaxS": 40
+      },
+      "ratings": {
+        "recorded": {
+          "accuracy": {
+            "stars": 3,
+            "text": "1.9%"
+          },
+          "speed": {
+            "stars": 2,
+            "text": "7.7 s"
+          }
+        },
+        "live": {
+          "accuracy": {
+            "stars": 3,
+            "text": "4.2%"
+          },
+          "speed": {
+            "stars": 2,
+            "text": "72% busy, 430 ms"
+          }
+        }
+      },
       "version": "fp32",
       "storeKey": "fluidmini",
       "defaultVariant": "fp32",
@@ -1413,6 +1707,28 @@
       "languages": [
         "en"
       ],
+      "ratings": {
+        "recorded": {
+          "accuracy": {
+            "stars": 3,
+            "text": "1.71%"
+          },
+          "speed": {
+            "stars": 2,
+            "text": "7.8 s"
+          }
+        },
+        "live": {
+          "accuracy": {
+            "stars": 3,
+            "text": "3.5%"
+          },
+          "speed": {
+            "stars": 3,
+            "text": "38% busy, 234 ms"
+          }
+        }
+      },
       "version": "int8",
       "storeKey": "parakeet-v2-cpu",
       "defaultVariant": "int8",
@@ -1508,6 +1824,106 @@
         "deterministic": true,
         "note": "verify-rows: real Windows exe under Wine, 6.6 s reference clip, warm call after the load-proof call, 1 s silence, 2 equal runs"
       }
+    },
+    {
+      "id": "webgpu-nemotron-streaming",
+      "engine": "webgpu",
+      "loader": "nemotron-stream",
+      "modes": [
+        "live"
+      ],
+      "status": "unproven",
+      "statusReason": "Not yet run on a real GPU in this app; the GPU memory it needs has not been measured.",
+      "label": "Nemotron Speech Streaming 0.6B (GPU)",
+      "short": "Nemotron",
+      "publisher": "NVIDIA",
+      "languages": [
+        "en"
+      ],
+      "ratings": {
+        "recorded": {
+          "accuracy": {
+            "stars": 3,
+            "text": "2.3%"
+          },
+          "speed": {
+            "stars": null,
+            "text": "n/a -"
+          }
+        },
+        "live": {
+          "accuracy": {
+            "stars": 3,
+            "text": "2.3%"
+          },
+          "speed": {
+            "stars": 2,
+            "text": "31% busy, 988 ms"
+          }
+        }
+      },
+      "version": "560ms-q4",
+      "storeKey": "nemotron-560",
+      "defaultVariant": "q4",
+      "variants": {
+        "q4": {
+          "files": [
+            {
+              "name": "encoder.q4.onnx",
+              "key": "encoderUrl",
+              "bytes": 42083096,
+              "sha256": "4ae3e101f58b71555a8acf67b4537f8402fb459c508c45bf0ee40b9008a04e64"
+            },
+            {
+              "name": "encoder.q4.data",
+              "key": "encoderDataUrl",
+              "bytes": 637898752,
+              "sha256": "a87f8f00513de3bb624bb403f8e5f2763059d456f516aa0a6e56f184531b8afe"
+            },
+            {
+              "name": "decoder.onnx",
+              "key": "decoderUrl",
+              "bytes": 28883664,
+              "sha256": "17614cc0415d49daefd63cd91cb3415af046fa5a487c2049def68f51a667d6fe"
+            },
+            {
+              "name": "joiner.onnx",
+              "key": "joinerUrl",
+              "bytes": 6894757,
+              "sha256": "d4ef2398e4b19cb166c0c12f03cb20333e4d359d63c5fd8cf965c0649c1d0d03"
+            },
+            {
+              "name": "tokens.txt",
+              "key": "tokenizerUrl",
+              "bytes": 8952,
+              "sha256": "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff"
+            }
+          ]
+        }
+      },
+      "loaderOptions": {},
+      "requires": {
+        "backend": "webgpu",
+        "shaderF16": false,
+        "minVramMB": null,
+        "ramMB": null,
+        "sherpaMin": null
+      },
+      "licence": {
+        "spdx": "NVIDIA-Open-Model-License",
+        "attribution": "Licensed by NVIDIA Corporation under the NVIDIA Open Model License",
+        "url": "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/",
+        "notice": "NVIDIA Nemotron Speech Streaming EN 0.6B, 560 ms ONNX build with a 4-bit encoder by mja00. Licence and NOTICE: app/stt/licences/nemotron-speech-streaming/."
+      },
+      "upstream": {
+        "repo": "mja00/nemotron-speech-streaming-en-0.6b-webgpu",
+        "revision": "1a8ebba8c1ea3a074b1748729ab5816a53d140ab"
+      },
+      "mirror": null,
+      "measured": null,
+      "notes": [
+        "sha256: Hugging Face LFS object ids at the pinned revision; tokens.txt hashed from a download of that revision (2026-12-18)."
+      ]
     }
   ]
 }

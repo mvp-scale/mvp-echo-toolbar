@@ -41,11 +41,17 @@ const LOADERS = Object.freeze({
     reason: 'Needs the Earshot WebGPU decoder, which this version does not include.',
   },
   'whistle-js': { engine: 'webgpu', runtime: true, reason: null },
+  // streaming: the loader keeps the model's own cache between steps; live feeds it new audio only.
+  'nemotron-stream': { engine: 'webgpu', runtime: true, reason: null, streaming: true },
   'fluid-mini': { engine: 'webgpu', runtime: true, reason: null },
   cohere: { engine: 'webgpu', runtime: true, reason: null },
   'fluid-mini-ort': { engine: 'local', runtime: true, reason: null },
   'cohere-ort': { engine: 'local', runtime: true, reason: null },
 });
+
+const MODES = ['recorded', 'live'];
+/** Recorded mode splits long audio into windows; used when the document names no defaults. */
+const RECORDED_DEFAULTS = Object.freeze({ singlePassMaxS: 90, chunkS: 30, contextS: 2 });
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -73,6 +79,13 @@ function storeRelative(row, file) {
   return row.storeKey ? `${row.storeKey}__${flat}` : flat;
 }
 
+const isLimits = (v, whole) => isObj(v)
+  && Object.entries(v).every(([k, n]) => k in RECORDED_DEFAULTS && Number.isFinite(n) && n >= 0 && (k === 'contextS' || n > 0))
+  && (!whole || Object.keys(RECORDED_DEFAULTS).every((k) => k in v));
+/** One picker cell: 1 to 3 stars, or null where the model was not run, and the measured figure. */
+const isCell = (v) => isObj(v) && (v.stars === null || [1, 2, 3].includes(v.stars)) && isStr(v.text);
+const isRatings = (v) => isObj(v) && MODES.every((m) => isObj(v[m]) && isCell(v[m].accuracy) && isCell(v[m].speed));
+
 /**
  * Check a parsed registry document.
  * @returns {{ok: boolean, errors: string[]}}
@@ -86,6 +99,7 @@ function validate(doc) {
   const keys = new Set();
   const emptyKeyEngines = new Set();
   const stored = new Map();
+  if (doc.recordedDefaults !== undefined && !isLimits(doc.recordedDefaults, true)) err('registry: recordedDefaults needs singlePassMaxS, chunkS and contextS');
 
   for (const row of doc.models) {
     if (!isObj(row)) { err('row is not an object'); continue; }
@@ -105,6 +119,13 @@ function validate(doc) {
         err(`${at}: loader ${row.loader} has no runtime, so status must be unavailable or retired`);
       }
     }
+
+    if (row.modes !== undefined && !(Array.isArray(row.modes) && row.modes.length && row.modes.every((m) => MODES.includes(m)))) {
+      err(`${at}: modes must list recorded and/or live`);
+    }
+    if (row.recorded !== undefined && !isLimits(row.recorded, false)) err(`${at}: recorded limits are singlePassMaxS, chunkS, contextS`);
+    if (row.ratings !== undefined && !isRatings(row.ratings)) err(`${at}: ratings need recorded and live accuracy and speed, each {stars, text}`);
+    if (row.hiddenByDefault !== undefined && typeof row.hiddenByDefault !== 'boolean') err(`${at}: hiddenByDefault must be true or false`);
 
     // speechGate: the model writes words on non-speech, so audio without speech never reaches it (speech-gate.js).
     if (row.speechGate !== undefined && typeof row.speechGate !== 'boolean') err(`${at}: speechGate must be true or false`);
@@ -261,7 +282,13 @@ function createRegistry(doc) {
     return f ? storeRelative(row, f) : null;
   }
 
-  return { get, list, forEngine, filesFor, storePath, LOADERS };
+  /** How recorded mode splits long audio for this model; null for a model with no row (a server's). */
+  function recordedLimitsFor(id) {
+    const row = get(id);
+    return row ? { ...RECORDED_DEFAULTS, ...(doc.recordedDefaults || {}), ...(row.recorded || {}) } : null;
+  }
+
+  return { get, list, forEngine, filesFor, storePath, recordedLimitsFor, LOADERS };
 }
 
 /**

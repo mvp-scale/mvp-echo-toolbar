@@ -45,6 +45,9 @@ export interface WireCatalogEntry {
   variant?: string | null;
   bundled?: boolean;
   selected?: boolean;
+  /** Stars per mode and axis, from the registry. */
+  ratings?: unknown;
+  hiddenByDefault?: boolean;
   /** Catalog fallback for a job in flight (same shape as `model:selection` `jobs[id]`). */
   job?: WireJob | null;
   /** Server rows only: false when a saved choice's server is not answering. */
@@ -75,7 +78,9 @@ export interface WireJob {
 export interface WireSelection {
   rev?: number;
   active?: { modelId?: string; engine?: string } | null;
-  pending?: { modelId?: string; jobId?: string | number } | null;
+  /** Each hotkey's model. */
+  choices?: { recorded?: string; live?: string } | null;
+  pending?: { modelId?: string; jobId?: string | number; mode?: string } | null;
   jobs?: Record<string, WireJob> | null;
 }
 
@@ -109,7 +114,7 @@ export interface ModelBridge {
    * switches only when it works; a newer select supersedes an older one.
    * Replies at once `{accepted:true, jobId}` or `{accepted:false, code, reason}`.
    */
-  select(modelId: string): PromiseLike<SelectReply>;
+  select(modelId: string, mode?: 'recorded' | 'live'): PromiseLike<SelectReply>;
   /** Optional snapshot of the current selection (a remounted panel asks once). */
   selection?(): PromiseLike<unknown>;
   /** Subscribe to `model:selection` pushes; returns the unsubscribe. */

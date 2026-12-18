@@ -29,9 +29,10 @@ class FakeAudioContext {
 let app;
 afterEach(() => { app?.unmount(); app = undefined; });
 
-const CPU = { rev: 1, engine: 'local', modelId: 'local-fast', status: 'unknown', gpu: 'ok' };
+/** A server model: the one path that still records webm. */
+const SERVER = { rev: 1, engine: 'remote', modelId: 'server-model', status: 'unknown', gpu: 'ok' };
 
-/** A user records on the CPU engine and gets `reply` back. */
+/** A user records on a server model and gets `reply` back. */
 async function recording(reply, { copied = true } = {}) {
   app = await mountCaptureApp({
     api: {
@@ -43,7 +44,7 @@ async function recording(reply, { copied = true } = {}) {
   heard.length = 0;
   app.audio.startRecording = async () => {};
   app.audio.stopRecording = async () => new ArrayBuffer(8);
-  await app.engineState(CPU);
+  await app.engineState(SERVER);
   await app.toggle();
   app.audio.onCaptureReady(120);
 }
@@ -103,7 +104,7 @@ describe('Cues have no mute', () => {
       app = await mountCaptureApp({ api: { sendCountdownUpdate: (d) => (d.active ? send() : Promise.resolve({ success: true })) } });
       globalThis.window.AudioContext = FakeAudioContext;
       app.audio.startRecording = async () => {};
-      await app.engineState(CPU);
+      await app.engineState(SERVER);
       await app.toggle();
       heard.length = 0;
       t.mock.timers.tick(540_000);
