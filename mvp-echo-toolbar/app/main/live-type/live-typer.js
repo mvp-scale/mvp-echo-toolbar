@@ -42,6 +42,8 @@ const { resolveInjectMode } = require('../inject/injector');
 const POLL_MS = 50;
 const HOLD_MAX_CHARS = 2000;
 const STOP_WATCHDOG_MS = 400;
+/** At the end of a session: how long the last words wait for the stop hotkey's modifiers to come up. */
+const FINAL_MODIFIER_WAIT_MS = 2000;
 const INJECT_QUIET_MS = 40;
 const MOUSE_VKS = new Set([0x01, 0x02, 0x04, 0x05, 0x06]);
 const MODIFIERS = new Set(MODIFIER_VKS);
@@ -86,7 +88,7 @@ function createLiveTyper(deps) {
   } = deps;
   if (!injector) throw new Error('createLiveTyper: injector is required');
 
-  let state = 'idle'; // idle | starting | listening | paused  (starting = modifier wait + snapshot, hotkey repeats ignored)
+  let state = 'idle'; // idle | starting | listening | paused | draining (stopped, waiting for the final text)  (starting = modifier wait + snapshot, hotkey repeats ignored)
   let epoch = 0;
   let queue = Promise.resolve();
   let timer = null;
@@ -403,8 +405,8 @@ function createLiveTyper(deps) {
 
   function onUpdate(v) {
     if (!v || typeof v !== 'object') return Promise.resolve();
-    if (!v.active) return stop('session-end');
     const committed = typeof v.committed === 'string' ? v.committed : '';
+    if (!v.active) return finishSession(committed);
     if (committed === '' && lastCommitted !== '') { typedSource = ''; typedAny = false; } // a new session began
     lastCommitted = committed;
     if (state !== 'listening') return Promise.resolve();
@@ -412,9 +414,28 @@ function createLiveTyper(deps) {
     return enqueue(() => typeNew(myEpoch));
   }
 
-  /** Type whatever part of `lastCommitted` is not typed yet. In the queue only. */
-  async function typeNew(myEpoch) {
-    if (myEpoch !== epoch || state !== 'listening') return;
+  /** The stop was pressed: keep the session open for the final report only. -> false when nothing is listening. */
+  function drain() {
+    if (state !== 'listening') return false;
+    stopTimer();
+    setState('draining', 'stop: waiting for the final text');
+    return true;
+  }
+
+  /** The session's last report: type what is still missing (same window only), then end. */
+  function finishSession(final) {
+    if (!final || final === typedSource || (state !== 'listening' && state !== 'draining')) return stop('session-end');
+    lastCommitted = final;
+    const myEpoch = epoch;
+    return enqueue(async () => {
+      try { await typeNew(myEpoch, true); } finally { if (myEpoch === epoch) stop('session-end'); }
+    });
+  }
+
+  /** Type whatever part of `lastCommitted` is not typed yet. In the queue only. `final`: the session's last words. */
+  async function typeNew(myEpoch, final = false) {
+    const on = () => myEpoch === epoch && (state === 'listening' || (final && state === 'draining'));
+    if (!on()) return;
     const committed = lastCommitted;
     if (committed === typedSource) return;
     if (!committed.startsWith(typedSource)) {
@@ -428,7 +449,11 @@ function createLiveTyper(deps) {
     if (!delta) { typedSource = committed; return; }
     let t;
     try { t = await targetWindow(); } catch (e) { await failAbort('foreground', { code: 'error', error: errText(e) }); return; }
-    if (myEpoch !== epoch || state !== 'listening') return;
+    if (!on()) return;
+    if (final && (!t.ok || !snap || t.fg.hwnd !== snap.hwnd)) {
+      log(`Live typing: window changed or unavailable at the end, last ${delta.length} chars not typed`);
+      return;
+    }
     if (!t.ok) {
       // Our own window, an elevated one, or none readable: keep the words (bounded, in order) and deliver them later.
       if (delta.length > holdMaxChars) {
@@ -442,8 +467,13 @@ function createLiveTyper(deps) {
       return;
     }
     adaptToWindow(t.fg);
-    if (await modifierHeld()) return; // retried on the next poll or update; never typed while held
-    if (myEpoch !== epoch || state !== 'listening') return;
+    if (await modifierHeld()) {
+      if (!final) return; // retried on the next poll or update; never typed while held
+      const w = await injector.waitModifiersReleased({ timeoutMs: FINAL_MODIFIER_WAIT_MS, isCancelled: () => myEpoch !== epoch });
+      if (!w || w.ok === false) { log(`Live typing: modifiers still held at the end, last ${delta.length} chars not typed`); return; }
+      if (!(await sameWindow())) return;
+    }
+    if (!on()) return;
     const e = await eraseMarker();
     if (e.ok === false) { await failAbort('marker erase', e); return; }
     if (myEpoch !== epoch) return;
@@ -463,7 +493,7 @@ function createLiveTyper(deps) {
         : 'Live typing could not type into this window; the text is on the clipboard. Press Ctrl+V.');
     }
     if (myEpoch !== epoch) return;
-    if (!markerOff && now() - lastFrameAt >= ANIMATE_MIN_INTERVAL_MS) { // otherwise the poll redraws it, 2 per second at most
+    if (!final && !markerOff && now() - lastFrameAt >= ANIMATE_MIN_INTERVAL_MS) { // otherwise the poll redraws it, 2 per second at most
       const d = await drawMarker();
       if (d.ok === false) await failAbort('marker draw', d);
     }
@@ -543,7 +573,10 @@ function createLiveTyper(deps) {
     });
   }
 
-  return { start, onUpdate, abort, stop, state: () => state, held: () => (holding ? Math.max(0, lastCommitted.length - typedSource.length) : 0), _markerDrawn: () => markerDrawn, _session: () => ({ policy, mode, injectMode, pasteSwitched }) };
+  /** Resolves when everything queued so far (the final words included) has been sent. */
+  const settled = () => queue;
+
+  return { start, onUpdate, drain, settled, abort, stop, state: () => state, held: () => (holding ? Math.max(0, lastCommitted.length - typedSource.length) : 0), _markerDrawn: () => markerDrawn, _session: () => ({ policy, mode, injectMode, pasteSwitched }) };
 }
 
 module.exports = { createLiveTyper, POLL_MS, INJECT_QUIET_MS, HOLD_MAX_CHARS, STOP_WATCHDOG_MS, VK };

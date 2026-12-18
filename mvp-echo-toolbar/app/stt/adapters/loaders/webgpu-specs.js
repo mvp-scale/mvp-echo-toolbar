@@ -103,7 +103,9 @@ function buildLoadSpec(row, variant, files, urlFor) {
   if (!loader) return refusal(row, 'this version has no runtime for this model');
   if (!loader.runtime) return loader.build(row);
   if (typeof urlFor !== 'function') return { ok: false, code: 'not-installed', error: 'no model source to load from' };
-  return loader.build(row, variant, files || [], urlFor);
+  const built = loader.build(row, variant, files || [], urlFor);
+  if (built.ok && row.speechGate === true) built.spec.speechGate = true;
+  return built;
 }
 
 module.exports = { SPEC_LOADERS, buildLoadSpec };

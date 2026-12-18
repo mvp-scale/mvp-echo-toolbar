@@ -156,6 +156,9 @@ export class AudioCapture {
    */
   onCaptureStalled?: () => void;
 
+  /** The "talk now" cue is due but the mic is muted. Fired once per recording; the cue follows the unmute. */
+  onCaptureMuted?: () => void;
+
   /**
    * Live transcribe tap: seconds captured so far, at most every PCM_PROGRESS_MS.
    * Read-only: the samples are neither copied nor altered. Unset, nothing runs.
@@ -189,6 +192,12 @@ export class AudioCapture {
   private captureReadySamples = 0;  // frames received WHILE UNMUTED (counts toward the ready threshold)
   private captureStartTs = 0;       // ms timestamp at start of this recording (≈ keypress)
   private captureReadyTimer?: ReturnType<typeof setTimeout>;
+  private readyTrack?: MediaStreamTrack;  // the mic of the current recording
+  private readyHeldMuted = false;         // cue due, waiting for the unmute
+  private mutedNoticeSent = false;
+  private levelPollTimer?: ReturnType<typeof setTimeout>; // CPU / server path only
+  private rawGraphAt = 0;                 // when the capture worklet was connected
+  private static readonly LEVEL_POLL_MS = 50;
 
   // ── Warm-mic idle release ──
   // After stopRawRecording() the mic stream is kept open so the next recording
@@ -308,6 +317,7 @@ export class AudioCapture {
   async startRecording(onAudioLevel?: (level: number) => void): Promise<void> {
     const epoch = ++this.startEpoch;
     this.onAudioLevel = onAudioLevel;
+    this.endReadyGate();
 
     console.log('[AudioCapture] Requesting microphone access...');
     try {
@@ -323,8 +333,8 @@ export class AudioCapture {
 
     this.beginMuteMeter(!!tracks[0]?.muted);
     for (const t of tracks) {
-      t.onmute = () => { this.noteMuted(true); this.onTrackEvent?.('mute'); };
-      t.onunmute = () => { this.noteMuted(false); this.onTrackEvent?.('unmute'); };
+      t.onmute = () => this.trackMuted(true);
+      t.onunmute = () => this.trackMuted(false);
       t.onended = () => {
         this.onTrackEvent?.('ended');
         try { this.onCaptureLost?.('mic-disconnected'); } catch { /* ok */ }
@@ -371,6 +381,62 @@ export class AudioCapture {
     this.mediaRecorder.onstart = () => this.onFirstFrame?.('recorder-start');
     this.mediaRecorder.start();
     console.log('[AudioCapture] Recording started');
+
+    this.captureReadyFired = false;
+    this.readyTrack = tracks[0];
+    this.armReadyFallback(AudioCapture.READY_FALLBACK_MS);
+    this.pollReadyLevel(this.analyser, 0);
+  }
+
+  /**
+   * "Talk now" for the MediaRecorder path: contiguous energy on the level
+   * analyser. A timer, not rAF, which does not run in a hidden window.
+   */
+  private pollReadyLevel(analyser: AnalyserNode, loudMs: number): void {
+    this.levelPollTimer = setTimeout(() => {
+      if (this.captureReadyFired) return;
+      const samples = new Float32Array(analyser.fftSize);
+      analyser.getFloatTimeDomainData(samples);
+      let sumSq = 0;
+      for (let i = 0; i < samples.length; i++) sumSq += samples[i] * samples[i];
+      const rms = Math.sqrt(sumSq / samples.length);
+      const live = !this.readyTrack?.muted && rms >= AudioCapture.READY_ENERGY_FLOOR;
+      const total = live ? loudMs + AudioCapture.LEVEL_POLL_MS : 0;
+      if (total >= AudioCapture.READY_SECONDS_COLD * 1000) this.fireCaptureReady('energy', rms);
+      else this.pollReadyLevel(analyser, total);
+    }, AudioCapture.LEVEL_POLL_MS);
+  }
+
+  private trackMuted(muted: boolean): void {
+    this.noteMuted(muted);
+    if (!muted && this.readyHeldMuted) {
+      // A full fallback from the unmute, so the headset's ramp is not cued into.
+      this.readyHeldMuted = false;
+      if (this.captureReadyTimer) clearTimeout(this.captureReadyTimer);
+      this.captureReadySamples = 0;
+      this.armReadyFallback(AudioCapture.READY_FALLBACK_MS);
+    }
+    this.onTrackEvent?.(muted ? 'mute' : 'unmute');
+  }
+
+  /** The recording is over: nothing may cue after this. */
+  private endReadyGate(): void {
+    if (this.captureReadyTimer) { clearTimeout(this.captureReadyTimer); this.captureReadyTimer = undefined; }
+    if (this.levelPollTimer) { clearTimeout(this.levelPollTimer); this.levelPollTimer = undefined; }
+    this.captureReadyFired = true; // the next start re-opens the gate
+    this.readyHeldMuted = false;
+    this.mutedNoticeSent = false;
+  }
+
+  /** A graph that has had time to deliver and delivered nothing. It reads "running" but is dead. */
+  private rawGraphIsDead(): boolean {
+    return !!this.rawWorklet && this.workletMsgCount === 0
+      && Date.now() - this.rawGraphAt >= AudioCapture.READY_FALLBACK_MS;
+  }
+
+  private dropDeadRawEngine(): void {
+    console.warn(`[AudioCapture] no audio frames (ctx=${this.rawContext?.state}); dropping the capture engine`);
+    void this.teardownRawEngine(); // releases everything before its first await
   }
 
   private monitorAudioLevel(): void {
@@ -411,6 +477,7 @@ export class AudioCapture {
       console.log(`[AudioCapture] Stopping recording (state: ${this.mediaRecorder.state}, chunks so far: ${this.audioChunks.length})`);
 
       this.lastMutedMs = this.endMuteMeter();
+      this.endReadyGate();
 
       const recorder = this.mediaRecorder;
       const chunks = this.audioChunks;
@@ -478,7 +545,12 @@ export class AudioCapture {
       if (this.rawContext !== ctx) return; // our own teardown, or a superseded engine
       const state = ctx.state as string; // 'interrupted' is not in the DOM types
       dlog(`[AudioCapture] raw context statechange -> ${state}`);
-      if (state === 'interrupted') this.markEngineStale('audio context interrupted');
+      if (state !== 'interrupted') return;
+      this.markEngineStale('audio context interrupted');
+      // Mid-recording no more audio is coming: salvage what there is.
+      if (this.rawWorklet) {
+        try { this.onCaptureLost?.('audio-interrupted'); } catch { /* ok */ }
+      }
     };
     dlog(`[AudioCapture] Raw engine created: requested ${RAW_PCM_SAMPLE_RATE}Hz, got ${ctx.sampleRate}Hz, state=${ctx.state}`);
 
@@ -593,8 +665,8 @@ export class AudioCapture {
       ec: st.echoCancellation,
     };
     if (track) {
-      track.onmute = () => { this.noteMuted(true); this.onTrackEvent?.('mute'); };
-      track.onunmute = () => { this.noteMuted(false); this.onTrackEvent?.('unmute'); };
+      track.onmute = () => this.trackMuted(true);
+      track.onunmute = () => this.trackMuted(false);
       track.onended = () => {
         this.onTrackEvent?.('ended');
         // 'ended' on the ACTIVE track means the device we are recording FROM
@@ -769,11 +841,11 @@ export class AudioCapture {
     }
 
     // Reset capture-ready tracking for this recording (timestamp ≈ keypress).
+    this.endReadyGate();
     this.captureReadyFired = false;
     this.captureReadySamples = 0;
     this.captureStartTs = Date.now();
     this.awaitingFirstFrame = false;
-    if (this.captureReadyTimer) { clearTimeout(this.captureReadyTimer); this.captureReadyTimer = undefined; }
 
     await this.rebuildIfStale();
     this.assertStartCurrent(epoch);
@@ -787,7 +859,8 @@ export class AudioCapture {
 
     // Reuse the warm mic stream if possible; otherwise acquire fresh (cold).
     const wasWarm = await this.ensureMicStream(epoch);
-    this.beginMuteMeter(!!this.rawStream?.getAudioTracks()[0]?.muted);
+    this.readyTrack = this.rawStream?.getAudioTracks()[0];
+    this.beginMuteMeter(!!this.readyTrack?.muted);
 
     this.rawSource = ctx.createMediaStreamSource(this.rawStream!);
 
@@ -825,6 +898,7 @@ export class AudioCapture {
     // Give the worklet a path to the destination (silent sink) so the graph
     // reliably pulls the mic through it every quantum. Worklet writes no output → silent.
     if (this.rawSink) this.rawWorklet.connect(this.rawSink);
+    this.rawGraphAt = Date.now();
 
     // Both paths now gate on real audio; only the thresholds differ. The warm
     // path previously fired instantly with no checks, which is how the cue
@@ -847,10 +921,10 @@ export class AudioCapture {
     this.captureReadyTimer = setTimeout(() => {
       this.captureReadyTimer = undefined;
       if (this.captureReadyFired) return;
-      if (!this.recoveryEnabled && this.workletMsgCount === 0) {
+      if (this.rawWorklet && !this.recoveryEnabled && this.workletMsgCount === 0) {
         console.warn(`[AudioCapture] no audio frames after ${waited}ms (stall recovery is off; cueing as usual)`);
       }
-      if (!this.recoveryEnabled || this.workletMsgCount > 0) {
+      if (!this.rawWorklet || !this.recoveryEnabled || this.workletMsgCount > 0) {
         this.fireCaptureReady('timeout');
         return;
       }
@@ -896,8 +970,9 @@ export class AudioCapture {
    */
   abortRawRecording(): void {
     this.startEpoch++;
-    if (this.captureReadyTimer) { clearTimeout(this.captureReadyTimer); this.captureReadyTimer = undefined; }
+    this.endReadyGate();
     this.awaitingFirstFrame = false;
+    const dead = this.rawGraphIsDead();
     if (this.rawWorklet) { this.rawWorklet.port.onmessage = null; try { this.rawWorklet.disconnect(); } catch { /* ok */ } this.rawWorklet = undefined; }
     if (this.rawSource) { try { this.rawSource.disconnect(); } catch { /* ok */ } this.rawSource = undefined; }
     this.pcmChunks = [];
@@ -905,7 +980,8 @@ export class AudioCapture {
     this.endMuteMeter();
     this.micReleasePending = false;
     this.releaseMicStream();
-    if (this.rawContext && this.rawContext.state === 'running') this.rawContext.suspend().catch(() => {});
+    if (dead) this.dropDeadRawEngine();
+    else if (this.rawContext && this.rawContext.state === 'running') this.rawContext.suspend().catch(() => {});
   }
 
   private notePcmProgress(): void {
@@ -1016,8 +1092,20 @@ export class AudioCapture {
   /** Mark capture live, clear the fallback timer, notify CaptureApp exactly once. */
   private fireCaptureReady(via: string, rms = 0): void {
     if (this.captureReadyFired) return;
+    if (this.readyTrack?.muted) {
+      // Never "talk now" into a muted mic. Re-arm, and say why once.
+      this.readyHeldMuted = true;
+      if (this.captureReadyTimer) clearTimeout(this.captureReadyTimer);
+      this.armReadyFallback(AudioCapture.READY_FALLBACK_MS);
+      if (!this.mutedNoticeSent) {
+        this.mutedNoticeSent = true;
+        try { this.onCaptureMuted?.(); } catch { /* ok */ }
+      }
+      return;
+    }
     this.captureReadyFired = true;
     if (this.captureReadyTimer) { clearTimeout(this.captureReadyTimer); this.captureReadyTimer = undefined; }
+    if (this.levelPollTimer) { clearTimeout(this.levelPollTimer); this.levelPollTimer = undefined; }
     const latencyMs = Date.now() - this.captureStartTs;
     // Log via + rms so the energy floor can be tuned from real-device data
     // (and so a 'timeout' fire — the device never crossed the floor — is visible).
@@ -1054,7 +1142,8 @@ export class AudioCapture {
     // Release per-recording nodes, but keep context/worklet/keep-alive AND the
     // mic stream (warm-mic optimisation). The stream is released by the idle
     // timer (scheduleIdleRelease below) after IDLE_RELEASE_MS of inactivity.
-    if (this.captureReadyTimer) { clearTimeout(this.captureReadyTimer); this.captureReadyTimer = undefined; }
+    this.endReadyGate();
+    const dead = this.rawGraphIsDead();
     if (this.rawWorklet) { this.rawWorklet.port.onmessage = null; try { this.rawWorklet.disconnect(); } catch { /* ok */ } this.rawWorklet = undefined; }
     if (this.rawSource) { try { this.rawSource.disconnect(); } catch { /* ok */ } this.rawSource = undefined; }
     // NOTE: rawStream is intentionally NOT stopped here — kept warm for next recording.
@@ -1096,7 +1185,9 @@ export class AudioCapture {
     // A device change during the recording deferred its release to here, so the
     // next recording still cold-acquires the (possibly new default) device —
     // which is also what re-arms the full cold readiness gate.
-    if (this.micReleasePending) {
+    if (dead) {
+      this.dropDeadRawEngine();
+    } else if (this.micReleasePending) {
       this.applyPendingMicRelease();
     } else if (this.micReleaseMode === 'release-each') {
       // 'release-each' turns off the OS mic indicator immediately;
@@ -1115,9 +1206,8 @@ export class AudioCapture {
 
   cleanup(): void {
     this.startEpoch++;
-    if (this.captureReadyTimer) { clearTimeout(this.captureReadyTimer); this.captureReadyTimer = undefined; }
+    this.endReadyGate();
     if (this.idleReleaseTimer) { clearTimeout(this.idleReleaseTimer); this.idleReleaseTimer = undefined; }
-    this.captureReadyFired = false;
     this.awaitingFirstFrame = false;
     this.engineStaleReason = undefined; // everything is rebuilt from nothing below
     this.muteMetering = false;

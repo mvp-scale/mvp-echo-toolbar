@@ -1,7 +1,8 @@
 /**
  * Speech gate (lane Q, wave 4): 100 ms frames, speech if ANY frame RMS exceeds the threshold, samples are
- * float [-1, 1]. Applied to the Whistle rows only (CPU: app/stt/adapters/loaders/cactus.js through the CJS twin
- * app/stt/speech-gate.js; GPU: loaders/whistle-js.ts). NOT applied to sherpa/Parakeet rows (EMPTYs risk, unmeasured).
+ * float [-1, 1]. Applied to registry rows with `speechGate` (Whistle, Cohere), in one place per process:
+ * app/stt/adapters/loaders/index.js (CJS twin app/stt/speech-gate.js) and loaders/index.ts.
+ * NOT applied to sherpa/Parakeet rows (EMPTYs risk, unmeasured).
  * Pure; no imports; no audio or text is logged.
  */
 export const SPEECH_RMS_THRESHOLD = 0.006; // lab used 0.012 (-20 dB speech passed on 1 frame of 67); 0.006 gives 14 frames, 0 on 3 s silence and on synthetic RMS 0.004 noise; -30 dB speech is still dropped (see test/gpu-gate-q-loaders.test.mjs)

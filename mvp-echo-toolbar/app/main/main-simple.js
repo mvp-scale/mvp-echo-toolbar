@@ -207,7 +207,7 @@ clearLog();
 // Sweep orphaned audio temp files from previous sessions
 try {
   const tmpDir = os.tmpdir();
-  const orphans = fs.readdirSync(tmpDir).filter(f => f.startsWith('mvp-echo-audio-') && f.endsWith('.webm'));
+  const orphans = fs.readdirSync(tmpDir).filter(f => f.startsWith('mvp-echo-audio-') && /\.(webm|wav)$/.test(f));
   if (orphans.length > 0) {
     orphans.forEach(f => {
       try { fs.unlinkSync(path.join(tmpDir, f)); } catch (_e) { /* ignore */ }
@@ -243,7 +243,7 @@ app.on('second-instance', (_event, argv) => {
   }
   log('MVP-Echo Toolbar: Second instance detected, showing popup.');
   // Double-clicking the exe is what a user does when the hotkey seems dead.
-  verifyHotkey('second launch');
+  healthCheck('second launch');
   togglePopup();
 });
 
@@ -278,6 +278,8 @@ let liveIpc = null;
 let liveTyper = null;
 /** Owns "is live on, and how does it end": one press always stops (live-type/live-control.js). */
 let liveControl = null;
+/** Longest a clipboard write waits for the live typer's last words (above its 2 s modifier wait). */
+const LIVE_SETTLE_WAIT_MS = 3000;
 /** The live-typing injector (also used to read the foreground window at hotkey time) and the hotkey auto-repeat gate. */
 let liveInjector = null;
 let liveGate = null;
@@ -564,6 +566,21 @@ function discardCaptureWindow() {
   if (isAlive(old)) old.destroy();
 }
 
+/** A system notification; the log line is the fallback. Only after app ready. */
+function notifyUser(title, body) {
+  try {
+    const { Notification } = require('electron');
+    if (Notification && Notification.isSupported()) new Notification({ title, body }).show();
+  } catch (e) { log(`Notification failed: ${e && e.message}`); }
+}
+
+/** Is there audio in the capture window that goes with it: recording, transcribing or kept for retry? */
+function captureHoldsAudio() {
+  // The press warning covers the state it was raised over.
+  const state = trayManager.detail === TrayManager.DETAILS.pressUnconfirmed ? coveredByPressWarning?.state : trayManager.state;
+  return liveActive || countdownActive || trayManager.retryAvailable || state === 'recording' || state === 'processing';
+}
+
 /**
  * Replace a lost capture window, within the budget. When it will not, the tray
  * says so: it used to say "Ready" with nothing left to record with (MP-04).
@@ -572,6 +589,8 @@ function discardCaptureWindow() {
  */
 function recoverCaptureWindow(why, { recreate = true } = {}) {
   if (quitting) return false;
+  if (captureHoldsAudio()) notifyUser('MVP-Echo', 'The recording was lost: the audio capture process stopped.');
+  if (countdownActive && isAlive(popupWindow)) popupWindow.webContents.send('countdown-update', { active: false });
   forgetCaptureRenderer();
   discardCaptureWindow();
 
@@ -584,6 +603,7 @@ function recoverCaptureWindow(why, { recreate = true } = {}) {
         : 'too many rebuilds in the last 10 minutes';
     log(`Capture window lost (${why}) - not recreating it: ${cause}. Recording is unavailable; ` +
         'restart the app if it does not come back.');
+    if (recreate && CAPTURE_RECOVERY_ENABLED) notifyUser('MVP-Echo', TrayManager.DETAILS.captureLost);
     return false;
   }
 
@@ -1323,10 +1343,7 @@ app.whenReady().then(async () => {
 
     // Live typing starts together with the live session; if it cannot start it ends the session (live-control.js).
     if (live && liveTyper && liveControl) {
-      liveControl.requestStart();
-      if (loadAppConfig().liveTypingEnabled !== false) {
-        liveTyper.start(liveSnap).catch((e) => { log(`Live typing could not start: ${e && e.message}`); liveControl.onTyperFailed('error'); });
-      }
+      liveControl.start(liveSnap, loadAppConfig().liveTypingEnabled !== false);
     }
 
     if (!live) shortcutActive = true;
@@ -1523,6 +1540,8 @@ ipcMain.handle('stop-recording', async (_event, source = 'unknown') => {
 // under contention (another app holding it), so write, read back, and retry once;
 // return real success so the renderer only rings the bell on a confirmed copy.
 ipcMain.handle('copy-to-clipboard', async (_event, text) => {
+  // Live's last words may still be going in (paste mode borrows the clipboard): write after them, bounded.
+  if (liveTyper) await Promise.race([liveTyper.settled(), new Promise((r) => setTimeout(r, LIVE_SETTLE_WAIT_MS))]);
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       clipboard.writeText(text);

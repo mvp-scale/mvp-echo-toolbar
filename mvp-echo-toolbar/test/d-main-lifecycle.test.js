@@ -113,8 +113,14 @@ async function loadMain({ t, argv = [], gotLock = true, files = {}, register, tm
     isRegistered: (accel) => h.shortcuts.has(accel),
     unregisterAll: () => h.shortcuts.clear(),
   };
+  h.notifications = [];
+  class Notification {
+    constructor(o) { this.o = o; }
+    static isSupported() { return true; }
+    show() { h.notifications.push(this.o); }
+  }
   const electron = {
-    app, BrowserWindow, Tray, powerMonitor, globalShortcut,
+    app, BrowserWindow, Tray, powerMonitor, globalShortcut, Notification,
     Menu: { buildFromTemplate: (x) => x },
     nativeImage: { createFromPath: () => ({}) },
     ipcMain: { handle: (c, fn) => h.handlers.set(c, fn) },
@@ -206,6 +212,71 @@ describe('MP-09 — a second launch touches nothing', () => {
     const h = await loadMain({ t, tmpFiles: ['mvp-echo-audio-1-aa.webm'] });
     assert.strictEqual(h.clearLogs, 1);
     assert.ok(!fs.existsSync(path.join(h.tmp, 'mvp-echo-audio-1-aa.webm')));
+  });
+});
+
+describe('startup sweep of temp audio', () => {
+  test('removes dictation .wav and .webm, and nothing that is not the app\'s own audio', async (t) => {
+    const own = ['mvp-echo-audio-1-aa.webm', 'mvp-echo-audio-1-aa.wav', 'mvp-echo-audio-live-2-bb.wav'];
+    const other = ['someone-else.wav', 'mvp-echo-audio-notes.txt'];
+    const h = await loadMain({ t, tmpFiles: [...own, ...other] });
+    for (const name of own) assert.ok(!fs.existsSync(path.join(h.tmp, name)), `${name} swept`);
+    for (const name of other) assert.ok(fs.existsSync(path.join(h.tmp, name)), `${name} kept`);
+  });
+});
+
+describe('a lost capture window says what was lost', () => {
+  const lost = (h) => h.notifications.filter((n) => /recording/i.test(n.body) && /lost/i.test(n.body));
+
+  for (const [name, arrange] of [
+    ['while recording', (h) => h.invoke('tray:update-state', 'recording')],
+    ['while processing', (h) => h.invoke('tray:update-state', 'processing')],
+    ['with a kept recording', (h) => h.invoke('capture:retry-available', true)],
+  ]) {
+    test(`${name}: a notification is shown`, async (t) => {
+      const h = await loadMain({ t });
+      await arrange(h);
+      await h.crash();
+      assert.strictEqual(lost(h).length, 1, JSON.stringify(h.notifications));
+    });
+  }
+
+  test('while idle: no notification', async (t) => {
+    const h = await loadMain({ t });
+    await h.crash();
+    assert.deepStrictEqual(h.notifications, []);
+  });
+
+  test('during a countdown the popup is told it ended', async (t) => {
+    const h = await loadMain({ t });
+    h.app.emit('second-instance', {}, []);
+    const popup = h.windows.find((w) => w.opts.width === 380);
+    await h.invoke('countdown:update', { active: true, remaining: 30, total: 600 });
+    await h.crash();
+    assert.deepStrictEqual(h.sent('countdown-update', popup).at(-1), ['countdown-update', { active: false }]);
+  });
+});
+
+describe('a second launch checks the capture window', () => {
+  test('a capture window that vanished without an event is rebuilt', async (t) => {
+    const h = await loadMain({ t });
+    h.capture().destroy();
+    h.app.emit('second-instance', {}, []);
+    await flush();
+    assert.strictEqual(h.captures().length, 2);
+  });
+
+  test('with the rebuild budget used up the user is notified', async (t) => {
+    const h = await loadMain({ t });
+    for (let i = 0; i < 3; i++) { await h.crash(); await h.finishLoad(); }
+    assert.deepStrictEqual(h.notifications, []);
+    await h.crash();
+    assert.strictEqual(h.notifications.length, 1);
+    assert.match(h.notifications[0].body, /quit and start/i);
+    h.app.emit('second-instance', {}, []);
+    await flush();
+    assert.strictEqual(h.captures().length, 4, 'no rebuild past the budget');
+    assert.strictEqual(h.notifications.length, 2);
   });
 });
 

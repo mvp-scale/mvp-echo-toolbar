@@ -95,7 +95,11 @@ async function transcribeWith(spec, audioPath, timeoutMs) {
     await h.ready;
     const id = h.nextId++;
     const result = await new Promise((resolve, reject) => {
-      const t = setTimeout(() => { h.pending.delete(id); reject(new Error(`no answer in ${Math.round(timeoutMs / 1000)}s`)); }, timeoutMs);
+      const t = setTimeout(() => {
+        h.pending.delete(id);
+        reject(new Error(`no answer in ${Math.round(timeoutMs / 1000)}s`));
+        if (hosts.get(key) === h) dropHost(key, 'a decode timed out'); // the worker is stuck: never reuse it
+      }, timeoutMs);
       h.pending.set(id, { resolve: (m) => { clearTimeout(t); resolve(m); }, reject: (e) => { clearTimeout(t); reject(e); } });
       h.worker.postMessage({ op: 'transcribe', id, audioPath });
     });

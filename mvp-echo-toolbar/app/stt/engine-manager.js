@@ -366,6 +366,7 @@ class EngineManager {
     const id = modelId || a.activeModelId;
     if (!id) return null;
     const target = a._target(id);
+    if (target.row && target.row.speechGate) return null; // the gate sits on the loader; the host would bypass it
     if (target.failure || !target.loader || !target.loader.runtime || typeof target.loader.buildArgs !== 'function') return null;
     const binaryPath = a.modelManager.getBinaryPath();
     if (!binaryPath || !a.modelManager.isModelDownloaded(id)) return null;
@@ -766,7 +767,9 @@ class EngineManager {
       fs.writeFileSync(wavPath, wav);
       log(`EngineManager: live chunk ${options.seq ?? '?'}: ${pcm.length} samples, ${wav.length} bytes`);
 
-      const result = await adapter.transcribe(wavPath, {
+      // As in recorded mode: the resident CPU host first, so the model is not loaded for every chunk.
+      let result = adapter === this.localSidecarAdapter ? await this._tryPersistentHost(wavPath, options.model) : null;
+      if (!result) result = await adapter.transcribe(wavPath, {
         model: options.model,
         language: options.language,
         ...(adapter === this.remoteAdapter ? { filename: 'chunk.wav', contentType: 'audio/wav' } : {}),

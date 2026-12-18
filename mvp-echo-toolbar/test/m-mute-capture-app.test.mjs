@@ -64,6 +64,17 @@ describe('Cues have no mute', () => {
     assert.deepStrictEqual(heard, ['live', 'done']);
   });
 
+  test('a muted mic is warned about, not told "talk now", and the recording icon is not replaced by Ready', async () => {
+    await recording(SPOKEN);
+    heard.length = 0;
+    await new Promise((r) => setTimeout(r, 350));
+    app.audio.onCaptureMuted();
+    assert.deepStrictEqual(heard, ['warn']);
+    assert.match(app.tray.at(-1).detail, /muted/i);
+    app.audio.onCaptureReady(900);
+    assert.strictEqual(app.tray.at(-1).state, 'recording');
+  });
+
   test('"not copied" is heard', async () => {
     await recording(SPOKEN, { copied: false });
     await stop();

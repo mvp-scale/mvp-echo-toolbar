@@ -28,27 +28,116 @@ function rig({ abortOnInput = false } = {}) {
   return { clock, inj, typer, control, logs, sent, liveActive, typing, gateResets: () => gateResets };
 }
 const upd = (c, active = true) => ({ active, committed: c, tentative: '', seq: 1 });
-/** What the live hotkey handler does (main-simple.js), minus the readiness checks. */
-const press = (r) => {
-  if (r.control.exists()) return r.control.stop('hotkey');
-  r.control.requestStart();
-  return r.typer.start({ hwnd: 'A', pid: 1, processName: 'editor.exe', className: 'TestEditorWindow', elevated: false });
-};
+const SNAP = { hwnd: 'A', pid: 1, processName: 'editor.exe', className: 'TestEditorWindow', elevated: false };
+/** What the live hotkey handler does (main-simple.js), minus the readiness checks: the real control calls. */
+const press = (r) => (r.control.exists() ? r.control.stop('hotkey') : r.control.start(SNAP, true));
+/** What main's `onLiveUpdate` does with a report from the capture window (main-simple.js). */
+const report = (r, c, active = true) => { const u = upd(c, active); r.control.onRendererUpdate(u); return r.typer.onUpdate(u); };
+/** A listening session with "hello" typed. */
+async function typing() {
+  const r = rig();
+  await press(r); await flush();
+  await report(r, 'hello'); await flush();
+  return r;
+}
 
 describe('one press always stops', () => {
-  test('listening: stop ends the typer, tells the renderer, resets liveActive; a late decode types nothing', async () => {
-    const r = rig();
-    await press(r); await flush();
-    r.control.onRendererUpdate(upd('hello'));
-    await r.typer.onUpdate(upd('hello')); await flush();
-    assert.strictEqual(r.inj.buf(), 'hello');
+  test('listening: stop tells the renderer, then drains: the final decode is typed, later updates are not', async () => {
+    const r = await typing();
     const res = await press(r);
     assert.deepStrictEqual(res, { forced: false });
-    assert.strictEqual(r.typer.state(), 'idle');
+    assert.strictEqual(r.typer.state(), 'draining');
+    assert.ok(r.control.exists());
     assert.deepStrictEqual(r.sent, ['stop']);
     assert.deepStrictEqual(r.liveActive, [false]);
-    await r.typer.onUpdate(upd('hello and a late chunk')); await flush(); // the renderer's final decode
+    await report(r, 'hello there'); await flush(); // a chunk that was in flight at stop: not typed
     assert.strictEqual(r.inj.buf(), 'hello');
+    await report(r, 'hello there world', false); await flush(); // the final decode
+    assert.strictEqual(r.inj.buf(), 'hello there world');
+    assert.strictEqual(r.typer.state(), 'idle');
+    assert.ok(!r.control.exists());
+    await report(r, 'hello there world and more', false); await flush();
+    assert.strictEqual(r.inj.buf(), 'hello there world');
+  });
+
+  test('draining: the target window changed, so the rest is not typed anywhere', async () => {
+    const r = await typing();
+    await press(r);
+    r.inj.setForeground({ hwnd: 'B' });
+    await report(r, 'hello world', false); await flush();
+    assert.strictEqual(r.inj.buf('A'), 'hello');
+    assert.strictEqual(r.inj.buf('B'), '');
+    assert.strictEqual(r.typer.state(), 'idle');
+  });
+
+  test('draining: a modifier still held from the stop press is waited for', async () => {
+    const r = await typing();
+    await press(r);
+    r.inj.pressKeys([0x11]);
+    const wait = r.inj.waitModifiersReleased;
+    let waited = false;
+    r.inj.waitModifiersReleased = (o) => { waited = true; r.inj.releaseKeys([0x11]); return wait(o); };
+    await report(r, 'hello world', false); await flush();
+    assert.ok(waited);
+    assert.strictEqual(r.inj.buf(), 'hello world');
+  });
+
+  test('draining: a second press cancels the rest, nothing is stuck, and the next press starts again', async () => {
+    const r = await typing();
+    await press(r);
+    await press(r);
+    assert.strictEqual(r.typer.state(), 'idle');
+    await report(r, 'hello world', false); await flush();
+    assert.strictEqual(r.inj.buf(), 'hello');
+    assert.ok(!r.control.exists());
+    await press(r); await flush();
+    assert.strictEqual(r.typer.state(), 'listening');
+  });
+
+  test('draining is bounded: no final update within FINISHING_MS ends it', async () => {
+    const r = await typing();
+    await press(r);
+    await r.clock.advance(FINISHING_MS + 50);
+    assert.strictEqual(r.typer.state(), 'idle');
+    assert.ok(!r.control.exists());
+    await report(r, 'hello world', false); await flush();
+    assert.strictEqual(r.inj.buf(), 'hello');
+  });
+
+  test('draining: a lost capture window ends it', async () => {
+    const r = await typing();
+    await press(r);
+    r.control.rendererLost();
+    await r.control.stop('capture-lost');
+    assert.strictEqual(r.typer.state(), 'idle');
+    assert.ok(!r.control.exists());
+  });
+
+  test('a session the renderer ends by itself (auto-stop) still gets its last words', async () => {
+    const r = await typing();
+    await report(r, 'hello world', false); await flush();
+    assert.strictEqual(r.inj.buf(), 'hello world');
+    assert.strictEqual(r.typer.state(), 'idle');
+  });
+
+  test('settled() resolves only after the final words went in (main waits for it before writing the clipboard)', async () => {
+    const r = await typing();
+    await press(r);
+    const done = report(r, 'hello world', false);
+    await r.typer.settled();
+    assert.strictEqual(r.inj.buf(), 'hello world');
+    await done;
+  });
+
+  test('refused start: the renderer reports inactive, the typer stops, and the next press starts (not stops)', async () => {
+    const r = rig();
+    const started = press(r);
+    await report(r, '', false); await started; await flush();
+    assert.strictEqual(r.typer.state(), 'idle');
+    assert.ok(!r.control.exists());
+    await press(r); await flush();
+    assert.strictEqual(r.typer.state(), 'listening');
+    assert.deepStrictEqual(r.sent, []);
   });
 
   test('THE 3.2.6 SCENARIO: a click and a focus change do not pause; one press stops (it needed four presses over 48 s)', async () => {
@@ -61,8 +150,10 @@ describe('one press always stops', () => {
     await r.typer.onUpdate(upd('still typing')); await flush();
     assert.strictEqual(r.inj.buf('B'), 'still typing');
     await press(r);
-    assert.strictEqual(r.typer.state(), 'idle');
+    assert.strictEqual(r.typer.state(), 'draining');
     assert.deepStrictEqual(r.sent, ['stop'], 'exactly one stop reached the renderer, from the FIRST press');
+    await report(r, 'still typing', false);
+    assert.strictEqual(r.typer.state(), 'idle');
   });
 
   test('paused (abortOnInput): the press stops, it does not resume', async () => {
@@ -117,7 +208,7 @@ describe('one press always stops', () => {
     r.control.onRendererUpdate(upd('x'));
     await r.control.stop('hotkey');
     assert.ok(r.control.exists(), 'final decode still running');
-    r.control.onRendererUpdate(upd('x', false));
+    await report(r, 'x', false); await flush();
     assert.ok(!r.control.exists());
     // lapse
     const r2 = rig();
@@ -128,12 +219,14 @@ describe('one press always stops', () => {
     assert.ok(!r2.control.exists());
   });
 
-  test('a start the renderer never answers stops counting after START_PENDING_MS', async () => {
-    const r = rig({});
-    r.control.requestStart();
-    assert.ok(r.control.exists());
+  test('a start the renderer never answers: when START_PENDING_MS lapses the typer stops and the renderer is told', async () => {
+    const r = rig();
+    await press(r); await flush();
+    assert.strictEqual(r.typer.state(), 'listening');
     await r.clock.advance(START_PENDING_MS + 50);
+    assert.strictEqual(r.typer.state(), 'idle');
     assert.ok(!r.control.exists());
+    assert.deepStrictEqual(r.sent, ['stop']);
   });
 
   test('gate: a hotkey stop leaves the held-key guard alone; any other stop resets it', async () => {

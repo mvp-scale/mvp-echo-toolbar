@@ -98,3 +98,50 @@ test('off switch declines', async () => {
   assert.equal((await pool.transcribe(tmpWav(), ctx())).fallback, true);
   assert.equal(w.created.length, 0);
 });
+
+// The real worker host on a fake addon whose decode never returns for a negative first sample.
+const hangingAddon = () => {
+  const p = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pha-addon-')), 'fake-addon.js');
+  fs.writeFileSync(p, `class OfflineRecognizer {
+    createStream() { return { acceptWaveform(w) { this.samples = w.samples; } }; }
+    decode(s) { if (s.samples[0] < 0) for (;;) {} }
+    getResult() { return { text: 'ok' }; }
+  }
+  module.exports = { OfflineRecognizer };`);
+  return p;
+};
+const wavOf = (v) => {
+  const p = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pha-test-')), 'a.wav');
+  fs.writeFileSync(p, encodeWav16(new Float32Array(1600).fill(v), 16000));
+  return p;
+};
+/** Fails instead of hanging the run when `promise` never settles. */
+const settles = (promise, ms = 5000) => {
+  let timer;
+  return Promise.race([promise, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('never settled')), ms); })])
+    .finally(() => clearTimeout(timer));
+};
+
+test('a hung decode times out and does not block the next call', async (t) => {
+  const addonPath = hangingAddon();
+  const hosts = [];
+  const pool = new ph.PersistentHostPool({
+    createAddonHost: async (a) => { const h = await ab.createWorkerHost({ ...a, addonPath, decodeTimeoutMs: 200 }); hosts.push(h); return h; },
+    cooldownMs: 0, log: () => {},
+  });
+  t.after(() => { for (const h of hosts) h.dispose(); });
+  const hung = await settles(pool.transcribe(wavOf(-0.5), ctx()));
+  assert.equal(hung.fallback, true);
+  assert.match(hung.error, /no answer/);
+  const next = await settles(pool.transcribe(wavOf(0.5), ctx()));
+  assert.equal(next.success, true);
+  assert.equal(next.text, 'ok');
+  assert.equal(hosts.length, 2);
+});
+
+test('the pool gives its worker host a per-decode timeout by default', async (t) => {
+  let seen;
+  t.mock.method(ab, 'createWorkerHost', async (a) => { seen = a; return { decode: async () => 'x', dispose: async () => {} }; });
+  await new ph.PersistentHostPool({ callTimeoutMs: 1234, log: () => {} }).transcribe(tmpWav(), ctx());
+  assert.equal(seen.decodeTimeoutMs, 1234);
+});

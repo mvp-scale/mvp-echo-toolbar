@@ -111,3 +111,40 @@ describe('real shipped path: files from the registry row -> loader -> worker (Li
     });
   }
 });
+
+test('a decode that times out drops its worker; the next call gets a fresh one', async (t) => {
+  const threads = require('node:worker_threads');
+  const { EventEmitter } = require('node:events');
+  const workers = [];
+  class FakeWorker extends EventEmitter {
+    constructor() {
+      super();
+      this.hung = workers.length === 0; this.terminated = false;
+      workers.push(this);
+      setImmediate(() => this.emit('message', { type: 'ready', loadMs: 1, ep: 'wasm' }));
+    }
+    postMessage(m) { if (!this.hung) setImmediate(() => this.emit('message', { type: 'result', id: m.id, text: 'ok', ms: 1 })); }
+    terminate() { this.terminated = true; return Promise.resolve(); }
+    unref() {}
+  }
+  const key = require.resolve('../app/stt/adapters/loaders/ort-wasm-cpu');
+  const saved = require.cache[key];
+  delete require.cache[key];
+  const RealWorker = threads.Worker;
+  threads.Worker = FakeWorker;
+  const fresh = require(key);
+  threads.Worker = RealWorker;
+  t.after(async () => { await fresh.disposeAll(); delete require.cache[key]; if (saved) require.cache[key] = saved; });
+
+  const loader = fresh.makeLoader({ name: 'fx', kind: 'fx', roles: ['model'] });
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ort-hang-')), 'm.bin');
+  fs.writeFileSync(file, 'x');
+  const ctx = { row: { id: 'fx-hang' }, files: [{ arg: '--model', path: file }], timeoutMs: 50 };
+  const first = await loader.transcribe('a.wav', ctx);
+  assert.equal(first.success, false);
+  assert.match(first.error, /no answer/);
+  assert.equal(workers[0].terminated, true, 'the hung worker is dropped');
+  const second = await loader.transcribe('a.wav', ctx);
+  assert.equal(second.success, true, second.error);
+  assert.equal(workers.length, 2);
+});

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { planCapture, routeRetry, type CapturePlan, type EngineStateRecord } from './capture-plan';
+import { planCapture, routeRetry, FALLBACK_MODEL, type CapturePlan, type EngineStateRecord } from './capture-plan';
 import {
   trimSilence, collectRecording, runRecordingJob, createKeptRecording, createDeferredDispose,
   canRetry, shouldSalvage, emptyReason, type RecordingJob,
@@ -11,7 +11,7 @@ import {
   createLoadRequests, createModelVerdicts, type LoadRequest,
 } from './init-wiring';
 import {
-  baselineSignal, refusalSignal, retryRefusal, micErrorSignal, EVENT_SIGNALS, LIVE_SIGNALS, type Signal,
+  baselineSignal, refusalSignal, retryRefusal, micErrorSignal, EVENT_SIGNALS, MIC_MUTED_WAITING, LIVE_SIGNALS, type Signal,
 } from './state-signal';
 import { useLiveTranscribe } from './live/use-live-transcribe';
 import { describeFailure, errorForLog, type Failure } from './webgpu/failure-kind';
@@ -631,6 +631,10 @@ export default function CaptureApp() {
       ilog(`● live in ${latencyMs}ms`);
       sendDiag(`ready: keypress→live ${latencyMs}ms`);
     };
+    audioCapture.current.onCaptureMuted = () => {
+      if (!live.isBusy() && !isRecordingRef.current) return;
+      signalRef.current(MIC_MUTED_WAITING);
+    };
     audioCapture.current.onFirstFrame = (via) => {
       if (!isRecordingRef.current) return; // timing mark for dictation only
       logTiming('t_first_frame', performance.now() - hotkeyAtRef.current, { via });
@@ -893,7 +897,7 @@ export default function CaptureApp() {
         // throwing away quiet-but-valid audio.
         const job = await collectRecording({
           wasRawPcm,
-          plan: capturePlanRef.current ?? { modelId: 'local-fast' },
+          plan: capturePlanRef.current ?? { modelId: FALLBACK_MODEL },
           language: selectedLanguageRef.current,
           elapsedSec: (stoppedAt - hotkeyAtRef.current) / 1000,
           stopRaw: () => audioCapture.current.stopRawRecording(),
@@ -1102,7 +1106,7 @@ export default function CaptureApp() {
         // this plan rather than re-deriving — re-deriving at stop is exactly what
         // dispatched a CPU recording into the WebGPU adapter and lost the audio.
         const plan = planCapture(
-          engineStateRef.current ?? { engine: 'local', modelId: 'local-fast' } as EngineStateRecord,
+          engineStateRef.current ?? { engine: 'local', modelId: FALLBACK_MODEL } as EngineStateRecord,
           { orchestratorReady: orchestratorRef.current.isReady() },
         );
         // The chosen engine is not ready. Do NOT record on a different one.
@@ -1156,8 +1160,8 @@ export default function CaptureApp() {
             clearTimeout(startWatchdog);
             if (superseded()) return; // the reset already released everything
             isStartingRef.current = false;
-            // Takes down "still starting: press ignored". The CPU path has no
-            // ready cue that would repaint. Silent, and a no-op if unchanged.
+            // Takes down "still starting: press ignored" without waiting for
+            // the ready cue. Silent, and a no-op if unchanged.
             if (isRecordingRef.current) signalRef.current(EVENT_SIGNALS.recording);
             // If a watchdog/reset fired while the mic was still opening, the
             // just-acquired stream is now orphaned (isRecording was cleared) —
@@ -1180,6 +1184,7 @@ export default function CaptureApp() {
       navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange);
       audioCapture.current.onTrackEvent = undefined;
       audioCapture.current.onFirstFrame = undefined;
+      audioCapture.current.onCaptureMuted = undefined;
       audioCapture.current.onCaptureLost = undefined;
       audioCapture.current.onCaptureStalled = undefined;
       if (typeof unsubResume === 'function') unsubResume();

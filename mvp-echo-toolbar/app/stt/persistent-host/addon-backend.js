@@ -45,14 +45,15 @@ const unpacked = (p) => p.replace(`app.asar${path.sep}`, `app.asar.unpacked${pat
 /**
  * Start a worker, load the model in it, and return {decode, dispose}.
  * Rejects if the addon is not installed or the model does not load.
+ * A decode gets `decodeTimeoutMs` plus the length of its audio; past that the host is dead.
  */
-function createWorkerHost({ config, timeoutMs = 90000, addonPath }) {
+function createWorkerHost({ config, timeoutMs = 90000, decodeTimeoutMs = 120000, addonPath }) {
   return new Promise((resolve, reject) => {
     let worker;
     try {
       worker = new Worker(unpacked(path.join(__dirname, 'addon-worker.js')), { workerData: { addonPath } });
     } catch (err) { reject(err); return; }
-    let nextId = 1; const pending = new Map(); let dead = false; let ready = false;
+    let nextId = 1; const pending = new Map(); let dead = false; let hung = false; let ready = false;
     const failAll = (err) => { dead = true; for (const p of pending.values()) p.reject(err); pending.clear(); };
     const timer = setTimeout(() => { reject(new Error('addon host did not load in time')); worker.terminate(); }, timeoutMs);
     worker.on('error', (err) => { clearTimeout(timer); if (!ready) reject(err); failAll(err); });
@@ -67,11 +68,19 @@ function createWorkerHost({ config, timeoutMs = 90000, addonPath }) {
       decode(samples, sampleRate) {
         if (dead) return Promise.reject(new Error('addon worker is gone'));
         return new Promise((res, rej) => {
-          const id = nextId++; pending.set(id, { resolve: res, reject: rej });
+          const id = nextId++;
+          const limit = decodeTimeoutMs + Math.round((samples.length / sampleRate) * 1000);
+          const t = setTimeout(() => {
+            hung = true;
+            failAll(new Error(`no answer from the decode in ${Math.round(limit / 1000)}s`));
+            // Not awaited: a thread stuck in native code only exits when that call returns.
+            worker.terminate().catch(() => {});
+          }, limit);
+          pending.set(id, { resolve: (v) => { clearTimeout(t); res(v); }, reject: (e) => { clearTimeout(t); rej(e); } });
           worker.postMessage({ type: 'decode', id, samples, sampleRate }, [samples.buffer]);
         });
       },
-      async dispose() { dead = true; try { await worker.terminate(); } catch (_e) { /* gone already */ } },
+      async dispose() { dead = true; if (hung) return; try { await worker.terminate(); } catch (_e) { /* gone already */ } },
     };
     worker.postMessage({ type: 'init', config });
   });

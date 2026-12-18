@@ -5,16 +5,21 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
 
+// Log lines on stdout can corrupt the test runner's report stream.
+for (const level of ['log', 'info', 'warn']) console[level] = () => {};
+
 const { createLiveController } = await import('../app/renderer/app/live/use-live-transcribe.ts');
+const { LIVE_MAX_S } = await import('../app/renderer/app/live/live-config.ts');
+const { EVENT_SIGNALS } = await import('../app/renderer/app/state-signal.ts');
 
 const CPU = { rev: 1, engine: 'local', modelId: 'local-fixture', status: 'unknown', gpu: 'ok' };
 
-function rig({ startHangs = false } = {}) {
+function rig({ startHangs = false, noFrames = false } = {}) {
   const seen = { signals: [], updates: [], cues: 0, deliveryDings: 0, aborts: 0, cleanups: 0, stops: 0, copies: [], idle: 0 };
   let releaseStart;
   const audio = {
     async startRawRecording() { if (startHangs) await new Promise((r) => { releaseStart = r; }); },
-    async stopRawRecording() { seen.stops++; return { pcm: new Float32Array(16000 * 5).fill(0.1), sampleRate: 16000, diag: { mutedMs: 0 } }; },
+    async stopRawRecording() { seen.stops++; return { pcm: new Float32Array(noFrames ? 0 : 16000 * 5).fill(0.1), sampleRate: 16000, diag: { mutedMs: 0 } }; },
     abortRawRecording() { seen.aborts++; },
     cleanup() { seen.cleanups++; },
     readRaw: (a, b) => ({ pcm: new Float32Array(Math.max(0, Math.round((b - a) * 16000))).fill(0.1), rate: 16000 }),
@@ -92,5 +97,45 @@ describe('stopNow', () => {
     c.handleStalled(); await settle();
     assert.strictEqual(seen.cues, 0, 'never stopped normally: no ding');
     assert.strictEqual(seen.signals.filter((x) => x.cue === 'warn').length, 1, 'one warning instead');
+  });
+});
+
+describe('wall-clock time limit: frames may stop arriving', () => {
+  const past = (LIVE_MAX_S + 10) * 1000;
+
+  test('a session with no frames ends, frees the mic and tells the user', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { c, seen } = rig({ noFrames: true });
+    await c.toggle(); await settle();
+    t.mock.timers.tick(LIVE_MAX_S * 1000 - 1); await settle();
+    assert.strictEqual(c.phase(), 'live');
+    t.mock.timers.tick(past); await settle();
+    assert.strictEqual(c.phase(), 'idle');
+    assert.strictEqual(seen.stops, 1);
+    assert.strictEqual(seen.signals.at(-1), EVENT_SIGNALS.noAudio);
+    assert.strictEqual(seen.updates.at(-1).active, false);
+  });
+
+  test('frames that stopped part way: what was captured is delivered, and the limit is named', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { c, seen } = rig();
+    await c.toggle(); await settle();
+    t.mock.timers.tick(past); await settle();
+    assert.strictEqual(c.phase(), 'idle');
+    assert.strictEqual(seen.copies.length, 1);
+    assert.match(seen.signals.at(-1).detail, /time limit/i);
+  });
+
+  test('a session stopped by hand leaves no timer to stop the next one', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { c, seen } = rig();
+    await c.toggle(); await settle();
+    t.mock.timers.tick(LIVE_MAX_S * 500);
+    await c.stopNow(); await settle();
+    await c.toggle(); await settle();
+    t.mock.timers.tick(LIVE_MAX_S * 500 + 10_000); await settle();
+    assert.strictEqual(c.phase(), 'live');
+    assert.strictEqual(seen.stops, 1);
+    c.dispose();
   });
 });

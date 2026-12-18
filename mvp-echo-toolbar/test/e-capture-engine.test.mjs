@@ -8,6 +8,8 @@ import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert';
 
 const contexts = [];
+/** What the fake analyser reads (CPU / server dictation). */
+let micLevel = 0;
 class FakeContext {
   constructor() {
     this.state = 'running';
@@ -23,7 +25,9 @@ class FakeContext {
   createConstantSource() { return { connect: (n) => n, start() {}, stop() {}, disconnect() {} }; }
   createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} }; }
   createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
-  createAnalyser() { return { frequencyBinCount: 4, getByteFrequencyData() {} }; }
+  createAnalyser() {
+    return { frequencyBinCount: 4, fftSize: 2048, getByteFrequencyData() {}, getFloatTimeDomainData: (b) => b.fill(micLevel) };
+  }
 }
 const worklets = [];
 class FakeWorkletNode {
@@ -87,6 +91,7 @@ beforeEach(() => {
   worklets.length = 0;
   deviceListeners.clear();
   nextStream = () => fakeStream();
+  micLevel = 0;
 });
 
 const clock = (t) => t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
@@ -197,6 +202,7 @@ describe('CW-03 — a start with ZERO worklet frames is a stall, not "talk now"'
     const { cap, seen } = rig();
     cap.recoveryEnabled = false;
     await cap.startRawRecording();
+    push(0.0001);
     t.mock.timers.tick(2000);
     assert.deepStrictEqual([seen.cue, seen.stalled], [1, 0]);
     await cap.stopRawRecording();
@@ -250,21 +256,25 @@ describe('CW-03 — a start with ZERO worklet frames is a stall, not "talk now"'
 });
 
 describe('by default (recovery not opted into) cold start and cue are as before', () => {
-  test('zero frames: cue at 2s cold and 150ms warm, no stall, no abort, no rebuild', async (t) => {
+  test('zero frames: cue at 2s cold, no stall; with frames, warm cues at 150ms and nothing is rebuilt', async (t) => {
     clock(t);
     const { cap, seen } = rig();
     cap.recoveryEnabled = new AudioCapture().recoveryEnabled;
     await cap.startRawRecording();
     t.mock.timers.tick(2000);
     assert.deepStrictEqual([seen.cue, seen.stalled], [1, 0]);
+    await cap.stopRawRecording(); // no frames: this engine is dropped
+    await cap.startRawRecording();
+    push(0.0001);
     await cap.stopRawRecording();
-    await cap.startRawRecording(); // warm
+    await cap.startRawRecording(); // warm, no frames yet
     t.mock.timers.tick(150);
     assert.deepStrictEqual([seen.cue, seen.stalled], [2, 0]);
+    push(0.0001);
     await cap.stopRawRecording();
     cap.markEngineStale('system resume');
     await cap.startRawRecording();
-    assert.strictEqual(contexts.length, 1);
+    assert.strictEqual(contexts.length, 2);
     cap.cleanup();
   });
 });
@@ -639,5 +649,169 @@ describe('cleanup() abandons a start that is still opening the mic', () => {
     await assert.rejects(start, /capture start superseded/);
     assert.strictEqual(stream.track.readyState, 'ended', 'no live mic left behind');
     assert.strictEqual(worklets.length, 0);
+  });
+});
+
+/** Steps the clock so chained timers run at their own times. */
+const run = (t, ms) => { for (let i = 0; i < ms; i += 50) t.mock.timers.tick(Math.min(50, ms - i)); };
+function plain() {
+  const r = rig();
+  r.cap.recoveryEnabled = false; // the default
+  r.seen.muted = 0;
+  r.cap.onCaptureMuted = () => { r.seen.muted++; };
+  return r;
+}
+
+describe('a "running" context that delivers no frames is dropped (recovery off)', () => {
+  for (const end of ['stopRawRecording', 'abortRawRecording']) {
+    test(`${end}: no frames after 2s tears down; the next start makes a new context`, async (t) => {
+      clock(t);
+      const stream = fakeStream();
+      nextStream = () => stream;
+      const { cap } = plain();
+      await cap.startRawRecording();
+      t.mock.timers.tick(2000);
+      await cap[end]();
+      assert.strictEqual(contexts[0].state, 'closed');
+      assert.strictEqual(stream.track.readyState, 'ended');
+      nextStream = () => fakeStream();
+      await cap.startRawRecording();
+      assert.strictEqual(contexts.length, 2);
+      cap.cleanup();
+    });
+  }
+
+  test('kept: a press shorter than 2s, or one with any frame at all', async (t) => {
+    clock(t);
+    const { cap } = plain();
+    await cap.startRawRecording();
+    t.mock.timers.tick(1999);
+    await cap.stopRawRecording();
+    await cap.startRawRecording();
+    push(0);
+    t.mock.timers.tick(5000);
+    await cap.stopRawRecording();
+    await cap.startRawRecording();
+    assert.strictEqual(contexts.length, 1);
+    cap.cleanup();
+  });
+});
+
+describe('an interrupted context mid-recording is a lost capture', () => {
+  test('salvage is asked for while recording, and never when idle', async (t) => {
+    clock(t);
+    const { cap, seen } = plain();
+    const interrupt = () => { contexts[0].state = 'interrupted'; contexts[0].onstatechange(); };
+    await cap.startRawRecording();
+    push(0.05);
+    interrupt();
+    assert.deepStrictEqual(seen.lost, ['audio-interrupted']);
+    await cap.stopRawRecording();
+    interrupt();
+    assert.strictEqual(seen.lost.length, 1);
+    cap.cleanup();
+  });
+});
+
+describe('no "talk now" on a muted mic (raw PCM)', () => {
+  async function muted(t) {
+    clock(t);
+    const stream = fakeStream({ muted: true });
+    nextStream = () => stream;
+    const r = plain();
+    await r.cap.startRawRecording();
+    const unmute = () => { stream.track.muted = false; stream.track.onunmute(); };
+    return { ...r, stream, unmute };
+  }
+
+  test('the fallback says muted once, then cues once when unmuted audio flows', async (t) => {
+    const { cap, seen, unmute } = await muted(t);
+    push(0);
+    run(t, 6000);
+    assert.deepStrictEqual([seen.cue, seen.muted], [0, 1]);
+    unmute();
+    assert.strictEqual(seen.cue, 0, 'not on the unmute event itself');
+    push(0.05, 16000);
+    assert.strictEqual(seen.cue, 1);
+    run(t, 6000);
+    assert.deepStrictEqual([seen.cue, seen.muted], [1, 1]);
+    cap.cleanup();
+  });
+
+  test('quiet after unmute: cues a full 2s later, not at the old deadline', async (t) => {
+    const { cap, seen, unmute } = await muted(t);
+    run(t, 3900);
+    push(0);
+    unmute();
+    run(t, 1950);
+    assert.strictEqual(seen.cue, 0);
+    run(t, 50);
+    assert.strictEqual(seen.cue, 1);
+    cap.cleanup();
+  });
+
+  test('stopped while muted: a later unmute cues nothing', async (t) => {
+    const { cap, seen, unmute } = await muted(t);
+    push(0);
+    run(t, 2000);
+    await cap.stopRawRecording();
+    unmute();
+    run(t, 6000);
+    assert.strictEqual(seen.cue, 0);
+    cap.cleanup();
+  });
+});
+
+describe('CPU / server dictation gets the "talk now" cue', () => {
+  test('once, as soon as the mic carries energy', async (t) => {
+    clock(t);
+    const { cap, seen } = plain();
+    micLevel = 0.05;
+    await cap.startRecording();
+    assert.strictEqual(seen.cue, 0);
+    run(t, 300);
+    assert.strictEqual(seen.cue, 1);
+    run(t, 6000);
+    assert.strictEqual(seen.cue, 1);
+    cap.cleanup();
+  });
+
+  test('once, at 2s in a silent room', async (t) => {
+    clock(t);
+    const { cap, seen } = plain();
+    cap.recoveryEnabled = true; // the raw-PCM stall rule must not apply here
+    await cap.startRecording();
+    run(t, 1950);
+    assert.strictEqual(seen.cue, 0);
+    run(t, 50);
+    assert.deepStrictEqual([seen.cue, seen.stalled], [1, 0]);
+    cap.cleanup();
+  });
+
+  test('muted: says so, and cues only after unmute', async (t) => {
+    clock(t);
+    const stream = fakeStream({ muted: true });
+    nextStream = () => stream;
+    const { cap, seen } = plain();
+    micLevel = 0.05;
+    await cap.startRecording();
+    run(t, 6000);
+    assert.deepStrictEqual([seen.cue, seen.muted], [0, 1]);
+    stream.track.muted = false; stream.track.onunmute();
+    run(t, 300);
+    assert.strictEqual(seen.cue, 1);
+    cap.cleanup();
+  });
+
+  test('never after stop', async (t) => {
+    clock(t);
+    const { cap, seen } = plain();
+    await cap.startRecording();
+    const stopped = cap.stopRecording();
+    micLevel = 0.05;
+    run(t, 6000);
+    await stopped;
+    run(t, 6000);
+    assert.strictEqual(seen.cue, 0);
   });
 });

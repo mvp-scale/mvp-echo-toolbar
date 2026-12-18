@@ -14,6 +14,9 @@
  *    nothing typing.
  *  - While a stopped renderer session is still finishing (its final decode), a press just repeats the stop: a new
  *    session never starts over the old one.
+ *  - A hotkey stop of a listening session DRAINS: the typer waits (at most FINISHING_MS) for the final report and
+ *    types the rest into the unchanged target window. A second press, any other stop or the lapse ends the wait.
+ *  - A start the capture window refuses (`active:false`) or never answers ends the typer as well.
  *
  * Every effect is injected; tests use fakes. Dictated text never passes through here.
  */
@@ -49,11 +52,20 @@ function createLiveControl(d) {
   let timer = null;
   let stopping = null; // the stop in progress, so a repeat joins it
 
+  let draining = null; // the answer stop() gave, while the typer waits for the final report
+
   const clear = () => { if (timer !== null) { clearTimer(timer); timer = null; } };
   const arm = (ms, why) => {
     clear();
     timer = setTimer(() => {
       timer = null;
+      if (draining) {
+        draining = null; rendererOpen = false; confirmed = false;
+        log('Live: no final report in time; the rest is not typed');
+        typer.stop('drain-timeout');
+        return;
+      }
+      if (rendererOpen && !confirmed) { stop('start-unanswered'); return; }
       if (rendererOpen) { log(`Live: no end report from the capture window (${why}); treating the session as over`); }
       rendererOpen = false; confirmed = false;
     }, ms);
@@ -68,24 +80,50 @@ function createLiveControl(d) {
     arm(START_PENDING_MS, 'start not answered');
   }
 
+  /** The hotkey start: the renderer has yet to answer, the typer (unless typing is off) starts now. */
+  function start(snap, typing = true) {
+    requestStart();
+    if (!typing) return Promise.resolve({ ok: false, code: 'disabled' });
+    return typer.start(snap).catch((e) => { log(`Live typing could not start: ${e && e.message}`); return onTyperFailed('error'); });
+  }
+
   /** Every `live:update` the capture window sends (validated). */
   function onRendererUpdate(v) {
     if (!v || typeof v !== 'object') return;
-    if (v.active) { rendererOpen = true; confirmed = true; clear(); return; }
+    if (v.active) {
+      if (draining) return; // chunks still in flight: the finishing timeout keeps running
+      rendererOpen = true; confirmed = true; clear(); return;
+    }
+    draining = null; // the typer gets this same report next and types the rest
     rendererOpen = false; confirmed = false; clear();
   }
 
   /** The capture window is gone: whatever session it held is over. */
-  function rendererLost() { rendererOpen = false; confirmed = false; clear(); }
+  function rendererLost() { draining = null; rendererOpen = false; confirmed = false; clear(); }
 
   /**
    * End live typing and the renderer session. Idempotent. -> Promise<{forced: boolean}>
    * @param {string} reason 'hotkey' | 'typer-<code>' | 'tray' | ...
    */
   function stop(reason = 'stop') {
+    if (draining) {
+      const answered = draining;
+      draining = null;
+      log(`Live: stop (${reason}) while waiting for the final text; the rest is not typed`);
+      typer.stop(reason);
+      return answered;
+    }
     if (stopping) { log(`Live: stop requested again (${reason}) while stopping`); return stopping; }
     const typerState = typer.state();
     log(`Live: stop (${reason}); typer=${typerState} renderer=${rendererOpen ? (confirmed ? 'active' : 'starting') : 'none'}`);
+    if (reason === 'hotkey' && confirmed && typer.drain()) {
+      try { sendStop(); } catch (e) { log(`Live: could not tell the capture window to stop (${e && e.message})`); }
+      arm(FINISHING_MS, 'final decode');
+      try { setLiveActive(false); } catch (_e) { /* popup gone */ }
+      try { setTyping(false); } catch (_e) { /* tray gone */ }
+      draining = Promise.resolve({ forced: false });
+      return draining;
+    }
     let p;
     try { p = Promise.resolve(typer.stop(reason)); } catch (e) { log(`Live: typer stop threw (${e && e.message})`); p = Promise.resolve({ forced: true }); }
     if (rendererOpen) {
@@ -106,7 +144,7 @@ function createLiveControl(d) {
     return stop(`typer-${code}`);
   }
 
-  return { exists, requestStart, onRendererUpdate, rendererLost, stop, onTyperFailed, _renderer: () => ({ rendererOpen, confirmed }) };
+  return { exists, start, requestStart, onRendererUpdate, rendererLost, stop, onTyperFailed, _renderer: () => ({ rendererOpen, confirmed }) };
 }
 
 module.exports = { createLiveControl, START_PENDING_MS, FINISHING_MS };

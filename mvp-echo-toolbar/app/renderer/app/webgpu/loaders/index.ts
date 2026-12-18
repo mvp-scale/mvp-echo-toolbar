@@ -10,13 +10,36 @@ import { earshot } from './earshot';
 import { whistleJs } from './whistle-js';
 import { fluidMini } from './fluid-mini';
 import { cohere } from './cohere';
+import { gateSpeech } from '../speech-gate';
+
+/**
+ * The one speech gate of the capture window, so recorded and live pass through it alike: a spec with `speechGate`
+ * (from the registry row) never decodes audio without speech.
+ */
+function gated(loader: WebGpuLoader): WebGpuLoader {
+  return {
+    name: loader.name,
+    runtime: loader.runtime,
+    async load(spec, env) {
+      const r = await loader.load(spec, env);
+      if (r.ok && spec.speechGate) {
+        const model = r.model; // patched in place: the worker may already hold it (env.adopt)
+        const run = model.transcribe.bind(model);
+        model.transcribe = async (audio, sampleRate, options) => (gateSpeech(audio, sampleRate).speech
+          ? run(audio, sampleRate, options)
+          : { text: '', metrics: { noSpeech: 1 }, processingTimeMs: 0 });
+      }
+      return r;
+    },
+  };
+}
 
 export const WEBGPU_LOADERS: Readonly<Record<string, WebGpuLoader>> = {
-  'parakeet-js': parakeetJs,
-  earshot,
-  'whistle-js': whistleJs,
-  'fluid-mini': fluidMini,
-  cohere,
+  'parakeet-js': gated(parakeetJs),
+  earshot: gated(earshot),
+  'whistle-js': gated(whistleJs),
+  'fluid-mini': gated(fluidMini),
+  cohere: gated(cohere),
 };
 
 export function getLoader(name: unknown): WebGpuLoader | null {

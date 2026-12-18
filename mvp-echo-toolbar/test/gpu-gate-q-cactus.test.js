@@ -8,7 +8,8 @@ const { EventEmitter } = require('events');
 const { PassThrough } = require('stream');
 const { installElectronStub, silenceLogger } = require('../testkit/electron-stub');
 installElectronStub(); silenceLogger();
-const cactus = require('../app/stt/adapters/loaders/cactus');
+const cactus = require('../app/stt/adapters/loaders').getLoader('cactus'); // the gate sits on the loader table
+const registry = require('../app/stt/model-registry');
 
 function wav(pcm) {
   const b = Buffer.alloc(44 + pcm.length * 2);
@@ -26,7 +27,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'q-gate-'));
 const quiet = path.join(dir, 'quiet.wav'); const loud = path.join(dir, 'loud.wav');
 fs.writeFileSync(quiet, wav(new Float32Array(48000).map((_, i) => 0.004 * Math.sin(i / 3))));
 fs.writeFileSync(loud, wav(new Float32Array(48000).map((_, i) => 0.2 * Math.sin(i / 3))));
-const ctx = (extra) => ({ row: { id: 'local-whistle' }, files: [{ arg: '--model', path: '/m/w.cact' }], cactusPath: '/bin/cactus.exe', ...extra });
+const ctx = (extra) => ({ row: registry.get('local-whistle'), files: [{ arg: '--model', path: '/m/w.cact' }], cactusPath: '/bin/cactus.exe', ...extra });
 
 test('Whistle CPU: non-speech audio is not decoded (empty text, reason "no speech")', async () => {
   const calls = { n: 0 };
@@ -45,4 +46,22 @@ test('Whistle CPU: the load proof runs the model even on silence', async () => {
 });
 test('the adapter load proof passes loadProof:true to the loader', () => {
   assert.match(fs.readFileSync(path.join(__dirname, '../app/stt/adapters/local-sidecar-adapter.js'), 'utf8'), /loadProof: true/);
+});
+
+test('speechGate is a registry flag on the Whistle and Cohere rows, and only there', () => {
+  assert.deepStrictEqual(registry.list().filter((r) => r.speechGate === true).map((r) => r.id).sort(),
+    ['local-cohere-nano', 'local-whistle', 'webgpu-cohere-nano', 'webgpu-whistle', 'webgpu-whistle-gpu']);
+});
+test('Cohere CPU: non-speech audio never reaches the model', async () => {
+  const cohere = require('../app/stt/adapters/loaders').getLoader('cohere-ort');
+  const r = await cohere.transcribe(quiet, { row: registry.get('local-cohere-nano'), files: [] });
+  assert.deepStrictEqual([r.success, r.text, r.reason], [true, '', 'no speech']);
+});
+test('the GPU spec carries the flag to the capture window', () => {
+  const { buildLoadSpec } = require('../app/stt/adapters/loaders/webgpu-specs');
+  for (const [id, want] of [['webgpu-whistle-gpu', true], ['webgpu-parakeet-0.6b', undefined]]) {
+    const row = registry.get(id);
+    const built = buildLoadSpec(row, row.defaultVariant, registry.filesFor(id, row.defaultVariant), (f) => 'x://' + f.store);
+    assert.strictEqual(built.spec && built.spec.speechGate, want, id);
+  }
 });

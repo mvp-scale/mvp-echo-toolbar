@@ -9,6 +9,7 @@
  *  - Nothing partial ever sits in the models root. The archive and its extraction
  *    live in a temp folder INSIDE the root (same drive, so the final move is a
  *    rename); a file reaches its final name only after every file is verified.
+ *    The move is all-or-nothing: a rename that keeps failing puts the old files back.
  *  - Only the listed members are extracted, each by its exact name under the
  *    archive's top folder, so an archive cannot place anything else. An extracted
  *    file must be a plain file (not a link) of the recorded size.
@@ -26,6 +27,9 @@ const { sha256File } = require('./model-downloader');
 
 const TMP_PREFIX = '.archive-';
 const STDERR_MAX = 300;
+/** Windows refuses a rename while a scanner or a reader holds the file; these clear by themselves or not at all. */
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const RENAME_DELAYS_MS = [50, 100, 200, 400, 800];
 
 /** Error with a machine code: 'EXTRACT_FAILED' (tar or content check) or the downloader's own. */
 function archiveError(message, code = 'EXTRACT_FAILED') {
@@ -78,14 +82,52 @@ function extractWithTar({ archive, dest, strip, members, signal, tarBin = defaul
   });
 }
 
+/** Temp folders of installs still running in this process. */
+const inUse = new Set();
+
 /** Remove leftover temp folders of this model (a killed run); never anything else. */
 function sweepTemp(root, storeKey) {
   let names = [];
   try { names = fs.readdirSync(root); } catch { return; }
   for (const n of names) {
-    if (n.startsWith(`${TMP_PREFIX}${storeKey}-`)) {
+    if (n.startsWith(`${TMP_PREFIX}${storeKey}-`) && !inUse.has(path.join(root, n))) {
       try { fs.rmSync(path.join(root, n), { recursive: true, force: true }); } catch { /* best effort */ }
     }
+  }
+}
+
+async function renameRetrying(from, to) {
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(from, to); return; } catch (e) {
+      if (!RENAME_RETRY_CODES.has(e.code) || i >= RENAME_DELAYS_MS.length) throw e;
+      await new Promise((r) => setTimeout(r, RENAME_DELAYS_MS[i]));
+    }
+  }
+}
+
+/**
+ * Move every `{from, to}` into place, or none: each file already at `to` is first set
+ * aside in `backupDir`, and a failure puts everything back before rethrowing.
+ * A step that cannot be undone is logged and marks the error `keepTemp`.
+ */
+async function moveAll(moves, backupDir, log) {
+  fs.mkdirSync(backupDir);
+  const done = []; // [from, to] of each rename that happened
+  const move = async (from, to) => { await renameRetrying(from, to); done.push([from, to]); };
+  try {
+    for (const [i, { from, to }] of moves.entries()) {
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      if (fs.existsSync(to)) await move(to, path.join(backupDir, String(i)));
+      await move(from, to);
+    }
+  } catch (error) {
+    for (const [from, to] of done.reverse()) {
+      try { await renameRetrying(to, from); } catch (e) {
+        log(`could not undo a model file move: ${e.message}`);
+        error.keepTemp = true;
+      }
+    }
+    throw error;
   }
 }
 
@@ -113,6 +155,8 @@ async function installFromArchive(o) {
   fs.mkdirSync(root, { recursive: true });
   sweepTemp(root, row.storeKey);
   const tmp = fs.mkdtempSync(path.join(root, `${TMP_PREFIX}${row.storeKey}-`));
+  inUse.add(tmp);
+  let keepTemp = false; // it holds old files that could not be put back
   try {
     const archivePath = path.join(tmp, 'archive');
     const outDir = path.join(tmp, 'out');
@@ -146,16 +190,17 @@ async function installFromArchive(o) {
       }
     }
 
-    const moved = [];
-    for (const f of files) {
-      const dest = storePath(root, f.name);
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.renameSync(path.join(outDir, ...f.upstream.split('/')), dest);
-      moved.push(f.name);
-    }
-    return { moved };
+    await moveAll(
+      files.map((f) => ({ from: path.join(outDir, ...f.upstream.split('/')), to: storePath(root, f.name) })),
+      path.join(tmp, 'old'), log,
+    );
+    return { moved: files.map((f) => f.name) };
+  } catch (error) {
+    keepTemp = Boolean(error?.keepTemp);
+    throw error;
   } finally {
-    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best effort */ }
+    inUse.delete(tmp);
+    if (!keepTemp) try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best effort */ }
   }
 }
 

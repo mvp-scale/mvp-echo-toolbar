@@ -5,13 +5,13 @@
  :root{--bg:#fff;--fg:#252525;--muted:#f2f2f2;--mfg:#8e8e8e;--border:#e5e5e5;--primary:#1a43ff;--ok:#16a34a;--warn:#d97706;--bad:#ef4444;--slate:#e2e8f0;--slate-b:#cbd5e1;--slate-fg:#0f172a}
  *{box-sizing:border-box} body{margin:0;padding:24px;background:#f7f7f7;color:var(--fg);font:12px/1.4 'Segoe UI',system-ui,-apple-system,sans-serif}
  .wrap{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
- .panel{width:400px;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:0 0 6px}
+ .panel{width:380px;flex:none;overflow:hidden;box-shadow:0 8px 24px rgba(0,0,0,.08);background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:0}
  .top{display:flex;align-items:center;justify-content:space-between;height:30px;padding:0 10px;border-bottom:1px solid var(--border);font-size:12px}
  .seg{display:inline-flex}
  .seg button{background:transparent;color:var(--mfg);border:1px solid transparent;border-radius:4px;padding:2px 9px;margin-left:4px;cursor:pointer;font:inherit;font-size:10px;font-weight:500}
  .seg button.on{background:var(--slate);color:var(--slate-fg);border-color:var(--slate-b)}
  .hd{display:flex;align-items:center;padding:8px 10px 3px;color:var(--mfg);font-size:9px;text-transform:uppercase;letter-spacing:.06em}
- .hd .sp{flex:1}.hd .c{width:52px;text-align:center}.hd .s{width:46px;text-align:right}.hd .x{width:44px}
+ .hd .sp{flex:1}.hd .c{flex:none;width:52px;text-align:center}.hd .s{flex:none;width:46px;white-space:nowrap;text-align:right}.hd .x{width:44px}
  .row{display:flex;align-items:center;padding:4px 10px}
  .row:hover{background:var(--muted)}
  .row.sel{background:#fff}
@@ -24,98 +24,157 @@
  .badge.gr{background:#f2f2f2;color:var(--mfg)}
  .c{width:52px;text-align:center;letter-spacing:0;font-size:10px}.st{color:var(--primary)} .st .e{color:#d4d4d4}
  .s{width:46px;text-align:right;color:var(--mfg);font-size:10px;font-variant-numeric:tabular-nums}
- .x{width:44px;display:flex;justify-content:flex-end;gap:0}
+ .x{flex:none;width:44px;display:flex;justify-content:flex-end;gap:0}
  .ic{background:transparent;border:0;color:var(--mfg);cursor:pointer;padding:2px 3px;border-radius:4px;line-height:0}
  .ic:hover{background:var(--muted);color:var(--fg)} .ic[disabled]{opacity:.3;cursor:not-allowed}
  svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
- .det{display:none;margin:2px 10px 6px 31px;padding:7px 9px;background:#f7f7f7;border:1px solid var(--border);border-radius:5px}
- .det.open{display:block}
- .grid{display:grid;grid-template-columns:100px 1fr;gap:2px 8px;font-size:10px}.grid b{color:var(--mfg);font-weight:500}
- .note{margin-top:5px;color:var(--mfg);font-size:10px}
  .hidden-bar{display:flex;align-items:center;gap:5px;padding:5px 10px;color:var(--mfg);cursor:pointer;font-size:10px;margin-top:2px}
  .hidden-bar:hover{color:var(--fg)} .hidden-bar .sp{flex:1}
  .hrow{display:flex;align-items:center;padding:2px 10px 2px 31px;color:var(--mfg);font-size:11px}.hrow .s{width:46px}
  .hrow .nm{color:#8e8e8e;font-size:11px} .hrow small{color:var(--mfg);font-size:10px}
  .hrow a{color:var(--primary);cursor:pointer;margin-left:10px;font-size:10px;text-decoration:underline}
+ .title{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border);background:#fafafa;font-weight:600}
+ .logo{width:16px;height:16px;border-radius:4px;background:var(--primary);display:flex;align-items:center;justify-content:center;color:#fff}.logo svg{width:10px;height:10px;fill:currentColor;stroke:none}
+ .title .close{margin-left:auto;color:var(--mfg);font-weight:400}
+ .sv{display:flex;align-items:center;height:26px;padding:0 10px}.sv .rad{cursor:default}
+ .set{padding:4px 12px 8px}.lb{font-size:9px;font-weight:500;color:var(--mfg);margin:8px 0 2px}
+ .ln{display:flex;align-items:center;gap:6px;padding:2px 8px;font-size:10px}
+ .field.mono,.mono{font-family:Consolas,monospace}.tiny{font-size:8px;color:var(--mfg)}
+ .dot{width:6px;height:6px;border-radius:50%;background:#4ade80;flex:none}.dot.off{background:none;border:1px solid #bbb}
+ .field{border:1px solid var(--border);border-radius:4px;padding:1px 5px;font-family:inherit;font-size:10px;background:#fff;max-width:300px}
+ .opt{display:flex;align-items:center;gap:6px;padding:4px 8px;border-radius:4px}.opt.on{background:#e8edff}
+ .chips{display:flex;gap:4px;padding:4px 8px 0;font-size:9px;color:var(--mfg);align-items:center}.chips i{font-style:normal;padding:2px 5px;border-radius:4px}.chips i.on{background:#e8edff;color:var(--fg)}
+ .foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;border-top:1px solid var(--border);background:#fafafa;font-size:10px}
+ .foot .l{display:flex;align-items:center;gap:5px;color:var(--ok);font-weight:500;white-space:nowrap}.foot .r{display:flex;gap:4px;font-size:9px;color:var(--mfg)}.foot .r span{padding:2px 8px;border-radius:4px;border:1px solid transparent}.foot .r span.on{background:var(--slate);border-color:var(--slate-b);color:var(--slate-fg)}
+ .btn{border:1px solid var(--border);background:#fff;border-radius:4px;padding:2px 8px;font-family:inherit;font-size:10px;cursor:pointer}.path{word-break:break-all;flex:1}
+ .foot .r span{cursor:pointer;padding:2px 6px}.foot .r{flex:none;gap:2px}.foot .l{min-width:0;overflow:hidden}.foot{padding:6px 8px}
+ .foot .r span{padding:2px 6px}
+ .sig{display:flex;align-items:center;gap:8px;padding:2px 8px;font-size:11px}.sig img{width:18px;height:18px}.sig .btn{width:104px;text-align:left}.sig>.tiny{width:104px;padding-left:9px}
+ .lb{text-transform:uppercase;letter-spacing:.06em}
+ .sv{cursor:pointer}.sv:hover,.or:hover{background:var(--muted)}
+ .or{display:flex;align-items:center;justify-content:space-between;height:26px;padding:0 10px;font-size:12px}
+ .or .field{width:170px}.or+.or{margin-bottom:6px}
+ .form{padding:2px 10px 4px 31px}.form label{display:block;font-size:9px;font-weight:500;color:var(--mfg);margin-bottom:4px}
+ .form input{display:block;width:100%;margin-top:2px;border:1px solid var(--border);border-radius:4px;padding:3px 6px;font-size:10px}
+ .test{display:flex;align-items:center;gap:6px}.primary{margin-left:auto;border:0;border-radius:4px;background:var(--primary);color:#fff;font-family:inherit;font-size:9px;font-weight:600;padding:3px 8px;cursor:pointer}
+ .sw{width:28px;height:15px;border:0;border-radius:8px;background:#cbd5e1;position:relative;cursor:pointer;padding:0}.sw::after{content:"";position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:#fff}.sw.on{background:var(--primary)}.sw.on::after{left:15px}
+ .ver{font-weight:400;font-size:10px;color:var(--mfg)}
+ .help{margin-left:auto;width:16px;height:16px;padding:0;border:1px solid var(--mfg);border-radius:50%;background:none;color:var(--mfg);font:600 10px/14px 'Segoe UI',system-ui,sans-serif;cursor:pointer}
+ .title .close{margin-left:2px}
+ .title .help:hover{color:var(--primary);border-color:var(--primary)}
+ .foot .l{font-weight:400;white-space:nowrap;line-height:1.35}.foot .l b{font-weight:600}
  .side{max-width:420px;color:#555;font-size:12px} .side h3{color:var(--fg);font-size:13px;margin:0 0 8px}
  .side li{margin:0 0 6px} code{background:var(--muted);padding:0 4px;border-radius:3px}
 </style></head><body>
 <div class="wrap">
 <div class="panel" id="panel"></div>
-<div class="side">
- <h3>Mock-up, not in the app</h3>
- <ul>
-  <li>Switch <b>Recorded | Live</b> to change the Speed stars.</li>
-  <li>Eye icon hides a row. The selected row can't be hidden.</li>
-  <li>"N hidden" opens the hidden rows: eye = show, trash = remove the download.</li>
- </ul>
-</div>
 </div>
 <script>
 const R=(s,t)=>({s,t});            // stars, text
 const rows={
  cpu:[
-  {id:'p110',n:'Parakeet 110M',size:'built in',acc:R(2,'3.15% WER'),rec:R(3,'~2-4 s'),live:R(2,'9% busy, 6.4% emitted WER'),all:{recC:'~2-4 s',recG:'not run',liveC:'9% busy, 6.4% emitted WER',liveG:'not run'},note:'Built in. Fastest. Lower accuracy than the others.'},
-  {id:'v2',n:'Parakeet v2',size:'0.62 GB',acc:R(3,'1.71% WER'),rec:R(2,'~7 s'),live:R(3,'38% busy, 234 ms'),all:{recC:'~7 s',recG:'CUDA 0.3 s, WebGPU ~6 s',liveC:'38% busy, 234 ms',liveG:'CUDA 14% busy; WebGPU not simulated'},note:'Best all-round. Robust on long recordings.'},
-  {id:'mini',n:'Fluid Mini',size:'0.28 GB',acc:R(3,'1.90% WER'),rec:R(2,'~8 s'),live:R(2,'72% busy, 430 ms'),all:{recC:'~8 s',recG:'WebGPU ~36 s',liveC:'72% busy, 430 ms',liveG:'from its speed'},note:'Small. Busy in live mode on CPU.'},
-  {id:'redux',n:'Redux',size:'0.62 GB',acc:R(3,'2.03% WER (packed build)'),rec:R(2,'~9 s'),live:R(3,'30% busy, 327 ms'),all:{recC:'~9 s',recG:'WebGPU ~33 s',liveC:'30% busy, 327 ms',liveG:'from its speed'},note:'Shipped CPU file is the int8 archive; accuracy measured on the packed build.'},
-  {id:'pro',n:'Fluid Pro',size:'0.75 GB',acc:R(3,'1.78% WER (FP32 build)'),rec:R(2,'~10 s'),live:R(2,'78% busy'),all:{recC:'~10 s',recG:'CUDA <1 s',liveC:'78% busy',liveG:'CUDA 14% busy'},note:'Large and slow to load. Shipped file is int8.'},
-  {id:'cohere',n:'Cohere Nano 2',size:'0.33 GB',acc:R(2,'with a VAD'),rec:R(2,'35 s limit per pass'),live:R(null,'not simulated'),all:{recC:'limited to 35 s per pass',recG:'WebGPU ~50 s',liveC:'not simulated',liveG:'from its speed'},note:'Hallucinates on silence without a VAD.'},
-  {id:'whistle',n:'Whistle',size:'16 MB',acc:R(1,'weakest'),rec:R(2,'~6 s, hallucinates'),live:R(1,'hallucinates'),all:{recC:'~6 s, hallucinates',recG:'WebGPU ~14 s',liveC:'hallucinates',liveG:'hallucinates'},note:'Tiny, but says words on silence.'},
+  {id:'p110',n:'Parakeet 110M',size:'built in',ra:R(2,'3.15%'),rs:R(3,'2.4 s'),la:R(2,'6.4%'),ls:R(3,'9% busy, 413 ms')},
+  {id:'v2',n:'Parakeet v2',size:'0.62 GB',ra:R(3,'1.71%'),rs:R(2,'7.8 s'),la:R(3,'3.5%'),ls:R(3,'38% busy, 234 ms')},
+  {id:'mini',n:'Fluid Mini',size:'0.28 GB',ra:R(3,'1.9%'),rs:R(2,'7.7 s'),la:R(3,'4.2%'),ls:R(2,'72% busy, 430 ms')},
+  {id:'redux',n:'Redux',size:'0.62 GB',ra:R(3,'2.03%'),rs:R(2,'9.6 s'),la:R(3,'4.4%'),ls:R(3,'30% busy, 327 ms')},
+  {id:'pro',n:'Fluid Pro',size:'0.75 GB',ra:R(3,'1.78%'),rs:R(2,'9.9 s'),la:R(3,'3.3%'),ls:R(2,'78% busy, 360 ms')},
+  {id:'cohere',n:'Cohere Nano 2',size:'0.33 GB',ra:R(2,'1.95%'),rs:R(2,'6.55 s'),la:R(3,'3.1%'),ls:R(3,'28% busy, 234 ms')},
+  {id:'whistle',n:'Whistle',size:'16 MB',ra:R(1,'4.35%'),rs:R(2,'5.53 s'),la:R(1,'8.1%'),ls:R(3,'25% busy, 228 ms')},
  ],
  gpu:[
-  {id:'g_v2',n:'Parakeet v2',size:'1.16 GB',acc:R(2,'3.08% WER on the hard set'),rec:R(2,'~6 s'),live:R(null,'WebGPU not simulated'),all:{recC:'~7 s',recG:'WebGPU ~6 s (CUDA 0.3 s)',liveC:'38% busy, 234 ms',liveG:'WebGPU not simulated'},note:'fp16 hybrid: about 0.5 points worse than CPU. 59 s first load.'},
-  {id:'g_redux',n:'Redux',size:'0.34 GB',acc:R(3,'2.31% WER'),rec:R(1,'~33 s'),live:R(1,'from its speed'),all:{recC:'~9 s',recG:'WebGPU ~33 s',liveC:'30% busy, 327 ms',liveG:'from its speed'},note:'Accurate but slow on a 1650; the CPU row is faster.'},
-  {id:'g_mini',n:'Fluid Mini',size:'0.28 GB',acc:R(2,'2.89% WER'),rec:R(1,'~36 s'),live:R(1,'from its speed'),all:{recC:'~8 s',recG:'WebGPU ~36 s',liveC:'72% busy, 430 ms',liveG:'from its speed'},note:'Small. Slower than its CPU row on this GPU.'},
-  {id:'g_cohere',n:'Cohere Nano 2',size:'0.33 GB',acc:R(2,'2.31% WER, with a VAD'),rec:R(1,'~50 s'),live:R(1,'from its speed'),all:{recC:'limited to 35 s per pass',recG:'WebGPU ~50 s',liveC:'not simulated',liveG:'from its speed'},note:'Needs a VAD.'},
-  {id:'g_whistle',n:'Whistle',size:'17 MB',acc:R(1,'weakest'),rec:R(2,'~14 s'),live:R(1,'hallucinates'),all:{recC:'~6 s',recG:'WebGPU ~14 s',liveC:'hallucinates',liveG:'hallucinates'},note:'Tiny, but says words on silence.'},
-  {id:'g_phonon',n:'Phonon 2.5',size:'1.17 GB',acc:R(3,'~2.0% WER (CUDA)'),rec:R(null,'WebGPU not measured'),live:R(null,'WebGPU not measured'),all:{recC:'~7 s',recG:'CUDA ~1 s; WebGPU not measured',liveC:'42% busy, 297 ms',liveG:'CUDA 5% busy'},note:'Great on CUDA; the WebGPU build has no measurement yet.'},
+  {id:'g_v2',n:'Parakeet v2',size:'1.16 GB',ra:R(2,'3.08%'),rs:R(3,'1.4 s'),la:R(3,'3.5%'),ls:R(3,'19% busy, 259 ms')},
+  {id:'g_redux',n:'Redux',size:'0.34 GB',ra:R(3,'2.31%'),rs:R(2,'5.2 s'),la:R(3,'3.7%'),ls:R(3,'27% busy, 356 ms')},
+  {id:'g_mini',n:'Fluid Mini',size:'0.28 GB',ra:R(2,'2.89%'),rs:R(2,'8.7 s'),la:R(3,'4.4%'),ls:R(3,'33% busy, 368 ms')},
+  {id:'g_cohere',n:'Cohere Nano 2',size:'0.33 GB',ra:R(2,'2.31%'),rs:R(1,'32.0 s'),la:R(3,'3.1%'),ls:R(1,'91% busy, 564 ms')},
+  {id:'g_whistle',n:'Whistle',size:'17 MB',ra:R(1,'6.74%'),rs:R(2,'14 s'),la:R(1,'8.3%'),ls:R(2,'54% busy, 335 ms')},
+  {id:'g_phonon',n:'Phonon 2.5',size:'1.17 GB',ra:R(2,'3.08%'),rs:R(2,'7.3 s'),la:R(3,'3.7%'),ls:R(2,'79% busy, 480 ms')},
+  {id:'g_nemo',n:'Nemotron',size:'0.72 GB',ra:R(3,'2.3%'),rs:R(null,'n/a -'),la:R(3,'2.3%'),ls:R(2,'31% busy, 988 ms')},
  ]};
-const st={mode:'rec',sel:'g_mini',hidden:new Set(['redux','pro','cohere','whistle','g_cohere','g_whistle','g_phonon']),open:new Set(),showHidden:{cpu:false,gpu:false}};
+const st={mode:'rec',view:(['debug','help'].includes(location.hash.slice(1))?location.hash.slice(1):'settings'),sel:{rec:'g_mini',live:'v2'},liveWin:true,server:location.hash==='#server',url:'',key:'',mic:'Keep ready · 5 min',hidden:new Set(['redux','pro','cohere','whistle','g_cohere','g_whistle','g_phonon']),open:new Set(),showHidden:{cpu:false,gpu:false}};
 const star=n=>n==null?'<span class="e">n/a</span>':'★'.repeat(n)+'<span class="e">'+'★'.repeat(3-n)+'</span>';
 const eye=h=>h?'<svg viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 6.2A10 10 0 0 1 12 6c5 0 9 6 9 6a15 15 0 0 1-3.2 3.7M6.6 7.6A15 15 0 0 0 3 12s4 6 9 6a9 9 0 0 0 3.2-.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>':'<svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
 const trash='<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>';
 const chev=o=>'<svg viewBox="0 0 24 24"><path d="'+(o?'M6 15l6-6 6 6':'M6 9l6 6 6-6')+'"/></svg>';
-function speedOf(r,sec){return st.mode==='rec'?r.rec:r.live}
-function sorted(list){return list.slice().sort((a,b)=>(b.acc.s-a.acc.s)||((speedOf(b).s||0)-(speedOf(a).s||0)))}
+const used=id=>st.sel.rec===id||st.sel.live===id;
+const nameOf=id=>[...rows.cpu,...rows.gpu].find(r=>r.id===id).n;
+const modelLabel=id=>`${nameOf(id)} · ${id.startsWith('g_')?'GPU':'CPU'}`;
+function speedOf(r){return st.mode==='rec'?r.rs:r.ls}
+function accOf(r){return st.mode==='rec'?r.ra:r.la}
+const wer=t=>parseFloat(t)||99;
+// one order in both modes (recorded figures); only the Top pick badge follows the mode
+function sorted(list){return list.slice().sort((a,b)=>((b.ra.s||0)-(a.ra.s||0))||((b.rs.s||0)-(a.rs.s||0))||(wer(a.ra.t)-wer(b.ra.t)))}
+const topOf=list=>list.slice().sort((a,b)=>(accOf(b).s-accOf(a).s)||(speedOf(b).s-speedOf(a).s)||(wer(accOf(a).t)-wer(accOf(b).t)))[0];
 function rowHtml(r,sec,i,top){
-  const sp=speedOf(r),dim=false,sel=st.sel===r.id,o=st.open.has(r.id);
-  const lbl=sec==='cpu'?['recC','liveC']:['recG','liveG'];
+  const sp=speedOf(r),dim=false,sel=st.sel[st.mode]===r.id;
   return `<div class="row ${sel?'sel':''} ${dim?'dim':''}" data-id="${r.id}">
    <div class="rad" data-act="sel" data-id="${r.id}"></div>
    <div class="nm"><span class="t">${r.n}</span>${top?'<span class="badge">Top pick</span>':''}</div>
-   <div class="c st" title="Accuracy: ${r.acc.t}">${star(r.acc.s)}</div>
+   <div class="c st" title="${accOf(r).t}">${star(accOf(r).s)}</div>
    <div class="c st" title="${sp.t}">${star(sp.s)}</div>
    <div class="s">${r.size}</div>
-   <div class="x"><button class="ic" data-act="hide" data-id="${r.id}" title="${sel?'Selected: cannot hide':'Hide this model'}" ${sel?'disabled':''}>${eye(false)}</button><button class="ic" data-act="open" data-id="${r.id}" title="All scores">${chev(o)}</button></div>
-  </div>
-  <div class="det ${o?'open':''}"><div class="grid">
-   <b>Accuracy</b><span>${r.acc.s?'★'.repeat(r.acc.s):'n/a'} &nbsp;${r.acc.t}</span>
-   <b>Recorded, CPU</b><span>${r.all.recC}</span><b>Recorded, GPU</b><span>${r.all.recG}</span>
-   <b>Live, CPU</b><span>${r.all.liveC}</span><b>Live, GPU</b><span>${r.all.liveG}</span></div>
-   <div class="note">${r.note}</div></div>`;
+   <div class="x"><button class="ic" data-act="hide" data-id="${r.id}" title="${used(r.id)?'In use: cannot hide':'Hide this model'}" ${used(r.id)?'disabled':''}>${eye(false)}</button></div>
+  </div>`;
 }
 function sectionHtml(sec,title){
-  const list=rows[sec], vis=sorted(list.filter(r=>!st.hidden.has(r.id))), hid=list.filter(r=>st.hidden.has(r.id));
+  const list=rows[sec].filter(r=>speedOf(r).s!=null), vis=sorted(list.filter(r=>!st.hidden.has(r.id))), hid=list.filter(r=>st.hidden.has(r.id));
   let h=`<div class="hd"><span class="sp">${title}</span><span class="c">Accuracy</span><span class="c">${st.mode==='rec'?'Speed':'Live'}</span><span class="s">Size</span><span class="x"></span></div>`;
-  h+=vis.map((r,i)=>rowHtml(r,sec,i,i===0)).join('');
+  h+=vis.map((r,i)=>rowHtml(r,sec,i,r===topOf(vis))).join('');
   if(hid.length){
     h+=`<div class="hidden-bar" data-act="toggleHidden" data-sec="${sec}"><span>${eye(true)}</span>&nbsp;${hid.length} hidden<span class="sp"></span>${chev(st.showHidden[sec])}</div>`;
     if(st.showHidden[sec]) h+=hid.map(r=>`<div class="hrow"><span class="nm"><span class="t">${r.n}</span></span><span class="s">${r.size}</span><span class="x"><button class="ic" data-act="show" data-id="${r.id}" title="Show">${eye(false)}</button>${r.size==='built in'?'':`<button class="ic" data-act="remove" data-id="${r.id}" title="Remove download (frees ${r.size})">${trash}</button>`}</span></div>`).join('');
   }
   return h;
 }
+const TITLE=`<div class="title"><span class="logo"><svg viewBox="0 0 24 24"><path d="M12 2a2 2 0 0 0-2 2v8a2 2 0 0 0 4 0V4a2 2 0 0 0-2-2zM18 12a6 6 0 0 1-12 0H4a8 8 0 0 0 16 0z"/></svg></span>MVP-Echo Toolbar<span class="ver">3.2.7</span><button class="help" data-act="view" data-v="help" title="Help" aria-label="Help">?</button><span class="close">✕</span></div>`;
+const ICON={ready:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABcklEQVR4nO2XO07EMBCGfYM9xt5j2pU4AP0egEO4pLAEHQ0SBQUHQDSRKKkg0nY0aBt6vA8eIegPM8h4zZI4zmaLjDSKNc54vrHHlq2UI6TtiLSdkLaGtM1I25y0nbXUnMcyPPZI+ULaQsf805y0LUjbMrEWPLbhWL8AYLgkbdcdBPZ1zbHG7rSbHQV3IUy1HLwu8x0GF0XMiWKSLta8Tk0YxRUaNcjRxarSFhCZ4m3SyPHgeFE+PhelCNqwRQDkivdqI8fTm9fSF9giAGZRAPdPHxsAsA0AA8AA0AmAiGu7fnjfAIDtP78oADnxpmfLHxvavoT64dsa4OrurRoMX9eOIMga6gbf5hMFcHiyCGb5l7qzA98kRXh++53Ry+pzKwT68A8EPkl3gVt4mFp/zWXaQwWZBEBmQjIMCfpqZh4HIDWBIP59ALYaax4EaHwhEcXhE3kAieatrmQJALK9uJT2fi3v92HS+9NsLx6nfT7PvwCfeQZwZT5AcQAAAABJRU5ErkJggg==',recording:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABdElEQVR4nO2XsU7DMBCG/QZ9jD6BXwCPlcoDdEfMvAeDBxY2JliYmJjyBEgoUgcktm5XQSUqoAKVoD+6Q8Y1JXGcpkNOOsU65+4+22fLVsoRMnpARo/IaEtGZ2R0TkZPG2rOsSzHHihfyGjokH+akdFrMrpIrGuObTnXLwAYrsjoVQuJfV1xrqE77XZHyV0IWy4Hr8tsh8lFkXOkmKSNNa9SE1ZxhUYFWZwcl9oAIlO8TWo5zg8Pis/Hh0IEbdgiAHLFe7WW4/LstPAFtgiAaRTAx/3dBgBsPUAP0AO0AiDi2t5vbzYAYPvPLwpATrzno8mPDW1fQv3wbQzwdn1ZBsPXtSMJRg11k2/ziQJ4moyDo/xL3dmBb5IifL04LwN+LV+2QqAP/0Dgk3QXuIWHqfXXXKY9VJBJAGQmZIQhQV/FkccBSE0giX8fgK3CmgcBal9IRHH4RB5AonmjK1kCgGwvLqWdX8u7fZh0/jTbi8dpl8/zb3uyzagDQbV6AAAAAElFTkSuQmCC',processing:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABbklEQVR4nO2XsU7DMBCG7w3KI7B15RHY+zI8wA0MjEiVh46oKy/ASraOIEXqylKJlena0CoE/eGMXDeUxHGaDjnppOic8313Pls2kSPCNBKmiTAZYUqEKRWmZUtNdS6jc4/IF+FSx/rTSphyYSoia65zG421BwDDozBlHQT2NdNYY7fs5kTBXQhTLoeuy+qEwa0i5oSUpIs1r9MThrRDgybJHq5LbQGRkG6TRo7ru4sif38trOAbtgCAlHSvNnL8fLopfIEtAGAZBJC/JQcAsA0AA8AA0AmAFde2e5kfAMD2n18QgD3xNrOrXxu+fakah29rgN1i+pPhYrpnRxBkDXWDH/MJAljfX1Zm+Ze61YFvlCbcPt+WE35tPo5CYAz/QOATdRe4jYfS+mtuy17VkFEAbCVshlWCsZqZhwHYnkAQ/z4AW401rwRofCGxisMn8ACymra6kkUASM7iUtr7tbzfh0nvT7OzeJz2+Tz/BrYcAl1tdjFgAAAAAElFTkSuQmCC',done:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABdElEQVR4nO2XsU7DMBCG/QZ9jL7AvQBzxXQbAytiZucNGLwyMKJjYCoDE3kBxBC1Q5cydGJCQgwVUhX0R2dkXFMSJ2k65KRTrHPu7rN9tmxjPCHhEQlPSNiScEbCOQnPG2qusazGHplQSBg61p9WJLwh4aJl3Whsq7l+AcAgJLzuIHGoa8019qfd7im5D2HL5dB1We0xuVPknBgl6WLNq9SENVqhSUHOni5LbQCRGd0mtRyP7k+Lxftr4QRt2BIAcqN7tZbj1ctNEQpsCQDzJIDnt9kWAGwDwAAwAHQC4MS3TZfZFgBs//klAbgT7+Tx4seGdiixfvg2BrhdPJTB8PXtSIJRQ/3ku3ySAI6n59FR/qX+7MC3lSK8nt2VAT++PndCoA//QODT6i7wCw9TG665m/ZYQbYC4GbCjTAm6Ks48jQAVxNIEt4HYKuw5lGA2hcSpzh8Eg8gp3mjK1kLANlBXEp7v5b3+zDp/Wl2EI/TPp/n3x3/Glxh0iQyAAAAAElFTkSuQmCC',error:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABa0lEQVR4nO2XsWrDMBCG9QZ5jDxMnk6rppuuHdKh7dAMBW8dCoHiYGgpdAmkFJrO8RBcfnMqqqKmtizHGXxwWJx8d5+kk5CUcsQQTwzxzBBrQ5wZ4twQFx01l1haYk+UL4YYOpWf1oZ4b4irxLqX2Fpy/QKA4dIQ73pI7OtOck3dadcnSu5C6Ho5ZF3WJ0xuFTlnSkj6WPMmNaGVVGhUkNvFfa0dIDIl26SVI/G8+tx+VVbQhi0CIFeyV1s5PjwuK19giwAoogA27x8HALCNACPACNALgBXX9vL6dgAA239+UQD2xLu6ufuxoe1LqB++nQFWxXMdDF/XjiQYNdRNfswnCuBifh0c5V/qzg58kxTh8mlVByzL8igE+vAPBD5Jd4FbeJhaf83ttIcKMgmAnQk7wpCgr+HI4wBsTSCJfx+ArcGaBwFaX0is4vCJPICs5p2uZAkAsrO4lA5+LR/2YTL40+wsHqdDPs+/ASy2iHg2bCFoAAAAAElFTkSuQmCC'};
+// Sounds: same notes, levels and 0.12 s lead-in as app/renderer/app/audio/*.ts
+let AC;
+function tone(t,hz,len,vol,end=0.001){const o=AC.createOscillator(),g=AC.createGain();o.connect(g);g.connect(AC.destination);o.frequency.setValueAtTime(hz,t);g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(end,t+len);o.start(t);o.stop(t+len);return o}
+const SOUND={
+ chirp:t=>{const o=AC.createOscillator(),g=AC.createGain();o.connect(g);g.connect(AC.destination);o.frequency.setValueAtTime(523,t);o.frequency.setValueAtTime(784,t+.09);g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.07,t+.012);g.gain.exponentialRampToValueAtTime(.02,t+.085);g.gain.setValueAtTime(.07,t+.092);g.gain.exponentialRampToValueAtTime(.0001,t+.2);o.start(t);o.stop(t+.22)},
+ ding:t=>tone(t,880,.5,.08),
+ nothing:t=>{tone(t,392,.16,.07);tone(t+.18,294,.18,.07)},
+ blip:t=>tone(t,220,.15,.1),
+ warble:t=>{const o=AC.createOscillator(),g=AC.createGain(),l=AC.createOscillator(),lg=AC.createGain();o.connect(g);g.connect(AC.destination);l.connect(lg);lg.connect(o.frequency);o.frequency.setValueAtTime(660,t);l.frequency.setValueAtTime(8,t);lg.gain.setValueAtTime(30,t);g.gain.setValueAtTime(.12,t);g.gain.setValueAtTime(.12,t+.8);g.gain.exponentialRampToValueAtTime(.001,t+1.2);l.start(t);o.start(t);l.stop(t+1.2);o.stop(t+1.2)},
+};
+function play(n){AC=AC||new AudioContext();AC.resume().then(()=>SOUND[n](AC.currentTime+.12))}
+const SIGNALS=[['ready','Ready'],['recording','Listening (start talking)','chirp','Start chirp'],['processing','Working'],['done','Done','ding','Ding'],['processing','No speech heard','nothing','Two low notes'],['processing','Not ready yet','blip','Blip'],['recording','Time almost up','warble','Warble'],['error','Problem','warble','Warble']];
+const sig=([i,label,snd,name])=>`<div class="sig"><img src="${ICON[i]}" alt="${i}"><span class="nm">${label}</span>${snd?`<button class="btn" data-act="play" data-s="${snd}">▶ ${name}</button>`:'<span class="tiny">silent</span>'}</div>`;
+const ICONS=`<div class="lb">Tray icon and sound</div>${SIGNALS.map(sig).join('')}`;
+const LOG='%TEMP%\\mvp-echo-toolbar-debug.log', CFG='%APPDATA%\\mvp-echo-toolbar\\app-config.json';
+const path=(l,v)=>`<div class="lb">${l}</div><div class="ln"><span class="mono path">${v}</span><button class="btn">Copy</button></div>`;
+const DEBUG=`<div class="set"><div class="lb">Console output</div><div class="ln"><button class="btn">Open console</button></div>${path('Log file (on)',LOG)}</div>`;
+const key=(n,k)=>`<div class="ln">${n} <span class="mono">${k}</span><span class="dot"></span><span class="tiny">Working</span></div>`;
+const HELP=`<div class="set">${ICONS}<div class="lb">Shortcuts</div>${key('Dictate','Ctrl+Alt+Z')}${key('Live','Ctrl+Alt+X')}${path('Config file (restart to apply)',CFG)}${path('Log file',LOG)}</div>`;
+const esc=v=>v.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+const hold=['30 sec','1 min','2 min','5 min','10 min','30 min','1 hour'].map(t=>`Keep ready · ${t}`).concat('Release after each use');
+const settingsHtml=()=>`<div class="hd">External server</div>
+<div class="sv" data-act="server"><span class="rad"></span><span class="nm">Server URL…</span></div>
+${st.server?`<div class="form"><label>Endpoint URL<input class="mono" id="url" value="${esc(st.url)}" placeholder="http://192.168.1.10:20300/v1/audio/transcriptions"></label>
+<label>API Key<input type="password" id="key" value="${esc(st.key)}" placeholder="sk-..."></label>
+<div class="test"><span class="dot off"></span><span class="tiny" id="srv">${st.url?'Not tested':'Not configured'}</span><button class="primary">Test Connection</button></div></div>`:''}
+<div class="hd">Options</div>
+<div class="or"><span>Live preview window</span><button class="sw ${st.liveWin?'on':''}" data-act="liveWin" role="switch" aria-checked="${st.liveWin}" aria-label="Live preview window"></button></div>
+<div class="or"><span>Microphone standby</span><select class="field" id="mic">${hold.map(h=>`<option ${h===st.mic?'selected':''}>${h}</option>`).join('')}</select></div>`;
 function render(){
-  document.getElementById('panel').innerHTML=`<div class="top"><b>Model</b><div class="seg"><button data-act="mode" data-m="rec" class="${st.mode==='rec'?'on':''}">Recorded</button><button data-act="mode" data-m="live" class="${st.mode==='live'?'on':''}">Live</button></div></div>`
-   +sectionHtml('cpu','CPU (this PC)')+sectionHtml('gpu','GPU (WebGPU)');
+  const model=`<div class="top"><b>Model</b><div class="seg"><button data-act="mode" data-m="rec" class="${st.mode==='rec'?'on':''}">Recorded</button><button data-act="mode" data-m="live" class="${st.mode==='live'?'on':''}">Live</button></div></div>`
+   +sectionHtml('cpu','CPU (this PC)')+sectionHtml('gpu','GPU (WebGPU)')+settingsHtml();
+  const tab=(v,n)=>`<span data-act="view" data-v="${v}" class="${st.view===v?'on':''}">${n}</span>`;
+  document.getElementById('panel').innerHTML=TITLE+(st.view==='debug'?DEBUG:st.view==='help'?HELP:model)
+   +`<div class="foot"><span class="l"><span class="dot"></span><span><b>Ready</b> · Recorded: ${modelLabel(st.sel.rec)}<br>Live: ${modelLabel(st.sel.live)}</span></span><span class="r">${tab('debug','Debug')}${tab('settings','Settings')}</span></div>`;
 }
+document.getElementById('panel').addEventListener('input',e=>{const i=e.target.id;if(i==='url'){st.url=e.target.value;document.getElementById('srv').textContent=st.url?'Not tested':'Not configured'}if(i==='key')st.key=e.target.value;if(i==='mic')st.mic=e.target.value});
 document.getElementById('panel').addEventListener('click',e=>{
   const t=e.target.closest('[data-act]'); if(!t)return; const a=t.dataset.act,id=t.dataset.id;
-  if(a==='mode')st.mode=t.dataset.m;
-  else if(a==='sel')st.sel=id;
-  else if(a==='hide'&&id!==st.sel)st.hidden.add(id);
+  if(a==='liveWin')st.liveWin=!st.liveWin;
+  else if(a==='server')st.server=!st.server;
+  if(a==='liveWin'||a==='server'){render();return}
+  if(a==='play'){play(t.dataset.s);return}
+  if(a==='view')st.view=(t.dataset.v==='help'&&st.view==='help')?'settings':t.dataset.v;
+  else if(a==='mode')st.mode=t.dataset.m;
+  else if(a==='sel')st.sel[st.mode]=id;
+  else if(a==='hide'&&!used(id))st.hidden.add(id);
   else if(a==='show')st.hidden.delete(id);
-  else if(a==='open')st.open.has(id)?st.open.delete(id):st.open.add(id);
   else if(a==='toggleHidden')st.showHidden[t.dataset.sec]=!st.showHidden[t.dataset.sec];
   else if(a==='remove'){st.hidden.delete(id);st.hidden.add(id);}
   render();

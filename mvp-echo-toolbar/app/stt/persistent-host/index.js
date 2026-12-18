@@ -66,7 +66,7 @@ class PersistentHostPool {
    */
   constructor(o = {}) {
     this.backend = o.backend || 'addon';
-    this.createAddonHost = o.createAddonHost || ((a) => addonBackend.createWorkerHost({ ...a, timeoutMs: o.startTimeoutMs || START_TIMEOUT_MS }));
+    this.createAddonHost = o.createAddonHost || ((a) => addonBackend.createWorkerHost({ ...a, timeoutMs: o.startTimeoutMs || START_TIMEOUT_MS, decodeTimeoutMs: this.callTimeoutMs }));
     this.enabled = o.enabled !== undefined ? !!o.enabled : process.env.MVP_PERSISTENT_HOST !== '0';
     this.spawnImpl = o.spawnImpl || spawn;
     this.WebSocketImpl = o.WebSocketImpl || globalThis.WebSocket;

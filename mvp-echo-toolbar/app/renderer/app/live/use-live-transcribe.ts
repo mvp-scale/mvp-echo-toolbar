@@ -102,6 +102,8 @@ const LIVE_SUPPORT_DEADLINE_MS = 3_000;
 /** One chunk is at most 20 s of audio; a slow CPU model still answers well inside this. */
 const LIVE_CHUNK_DEADLINE_MS = 120_000;
 const RATE = 16000;
+/** Past LIVE_MAX_S by wall clock, so the frame count wins while frames arrive. */
+const LIVE_WALL_GRACE_MS = 5_000;
 
 const copyOf = (pcm: Float32Array): Float32Array => pcm.slice();
 
@@ -131,11 +133,18 @@ export function createLiveController(d: LiveDeps): LiveController {
   let warned = false;
   let firstPartialLogged = false;
   let terminalReason: string | null = null;
+  let wallLimit: ReturnType<typeof setTimeout> | undefined;
 
   const log = (line: string) => { try { ilog(line); } catch { /* logging must not break live */ } };
 
   function sendView(v: LiveView) {
     try { Promise.resolve(api().liveUpdate?.(v)).catch(() => {}); } catch { /* popup view is best-effort */ }
+  }
+
+  /** A press that will not become a session: say why, and tell main, which has already started the typer. */
+  function refuse(signal: Signal) {
+    d.signal(signal);
+    sendView({ active: false, committed: '', tentative: '', seq: 0 });
   }
 
   /** Back to idle from any path. The popup is told live ended, whatever else failed. */
@@ -153,6 +162,7 @@ export function createLiveController(d: LiveDeps): LiveController {
   /** Throw the session away: nothing it still returns will land. */
   function abortAll(opts: { audio?: boolean } = {}) {
     gen++;
+    clearTimeout(wallLimit);
     const s = session;
     d.audio.onPcmProgress = undefined;
     try { s?.abort(); } catch { /* ok */ }
@@ -161,7 +171,16 @@ export function createLiveController(d: LiveDeps): LiveController {
 
   /** CPU and remote models may not be able to do short offline calls; ask main, bounded. */
   async function decide(p: CapturePlan): Promise<{ cfg: LiveConfig } | { refuse: string }> {
-    if (p.engine === 'webgpu') return { cfg: liveConfigFor('webgpu') };
+    if (p.engine === 'webgpu') {
+      // Only the mode is read (`supported` is about main's chunk channel). Unanswered: timestamps, as for Parakeet.
+      let gpuMode: LiveMode | undefined;
+      try {
+        const ask = api().liveSupport;
+        const r = ask && await withDeadline(ask(p.modelId), LIVE_SUPPORT_DEADLINE_MS, 'live:support');
+        if (r && r.mode === 'text') gpuMode = 'text';
+      } catch { /* unanswered */ }
+      return { cfg: liveConfigFor('webgpu', gpuMode) };
+    }
     let mode: LiveMode | undefined;
     try {
       const ask = api().liveSupport;
@@ -240,7 +259,7 @@ export function createLiveController(d: LiveDeps): LiveController {
     const p = planCapture(state, { orchestratorReady: d.orchestrator.isReady() });
     if (p.blocked) {
       log(`live: not recording — ${p.reason}`);
-      d.signal(d.refusal());
+      refuse(d.refusal());
       return;
     }
     const myGen = ++gen;
@@ -256,7 +275,7 @@ export function createLiveController(d: LiveDeps): LiveController {
     if (myGen !== gen) return;
     if ('refuse' in decided) {
       log('live: refused by the model');
-      d.signal(liveRefusedSignal(decided.refuse));
+      refuse(liveRefusedSignal(decided.refuse));
       finish();
       return;
     }
@@ -311,6 +330,13 @@ export function createLiveController(d: LiveDeps): LiveController {
       return;
     }
     phase = 'live';
+    // The frame-driven limit never fires if frames stop arriving.
+    wallLimit = setTimeout(() => {
+      if (myGen !== gen || phase !== 'live') return;
+      log('live: auto-stopping at the wall-clock limit');
+      terminalReason ??= 'the time limit was reached';
+      void stop();
+    }, LIVE_MAX_S * 1000 + LIVE_WALL_GRACE_MS);
     d.signal(cfg.mode === 'none' ? LIVE_SIGNALS.noPreview : LIVE_SIGNALS.recording);
     // A terminal answer that arrived while the mic was still opening.
     if (terminalReason) queueMicrotask(() => { if (myGen === gen) void stop(); });
@@ -324,6 +350,7 @@ export function createLiveController(d: LiveDeps): LiveController {
     const p = plan;
     const t0 = now();
     phase = 'finishing';
+    clearTimeout(wallLimit);
     // The ding is the stop confirmation: immediate, once (stop() runs once per session). Delivery stays silent.
     try { d.stopCue?.(); } catch { /* a cue must not break live */ }
     d.audio.onPcmProgress = undefined;
@@ -423,12 +450,12 @@ export function createLiveController(d: LiveDeps): LiveController {
   return {
     async toggle() {
       if (phase === 'starting') { d.signal(EVENT_SIGNALS.busyStarting); return; }
-      if (phase === 'finishing') { d.signal(EVENT_SIGNALS.busyProcessing); return; }
+      if (phase === 'finishing') { refuse(EVENT_SIGNALS.busyProcessing); return; }
       if (phase === 'live') { await stop(); return; }
       // idle: a live session never starts over a dictation
-      if (d.batch.processing()) { d.signal(EVENT_SIGNALS.busyProcessing); return; }
-      if (d.batch.starting()) { d.signal(EVENT_SIGNALS.busyStarting); return; }
-      if (d.batch.recording()) { d.signal(LIVE_SIGNALS.blockedByDictation); return; }
+      if (d.batch.processing()) { refuse(EVENT_SIGNALS.busyProcessing); return; }
+      if (d.batch.starting()) { refuse(EVENT_SIGNALS.busyStarting); return; }
+      if (d.batch.recording()) { refuse(LIVE_SIGNALS.blockedByDictation); return; }
       await start();
     },
     async stopNow() {

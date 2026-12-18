@@ -147,6 +147,7 @@ async function assemble(h) {
   process.resourcesPath = h.resources;
 
   h.engine = new EngineManager({ registry: REGISTRY });
+  h.engine.persistentHost.enabled = false; // the model files here are fakes: never hand them to the real sherpa addon
   h.engine.remoteAdapter.maxRetries = 1;
   h.engine.remoteAdapter.retryBaseDelayMs = 1;
   h.engine.setStateBroadcaster((s) => {

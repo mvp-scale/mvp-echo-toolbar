@@ -63,3 +63,24 @@ test('a WebGPU dispatch never touches the host', async () => {
   const r = await m.processAudio(new Uint8Array([1]), { model: 'g' });
   assert.equal(r.text, 'gpu'); assert.equal(calls.host, 0);
 });
+
+test('live chunk: the resident host answers first; the model is not spawned per chunk', async () => {
+  const { m, calls } = rig({ hostResult: () => ({ success: true, text: 'from host', processingTime: 5 }) });
+  const r = await m.processPcm(new Float32Array(16000).fill(0.1), { model: 'x' });
+  assert.equal(r.success, true); assert.equal(r.text, 'from host');
+  assert.equal(calls.host, 1); assert.equal(calls.adapter, 0);
+});
+
+test('live chunk: the host declines, spawn-per-call answers', async () => {
+  const { m, calls } = rig({ hostResult: () => ({ success: false, fallback: true, error: 'x' }) });
+  const r = await m.processPcm(new Float32Array(16000).fill(0.1), { model: 'x' });
+  assert.equal(r.text, 'from spawn'); assert.equal(calls.adapter, 1);
+});
+
+test('a speechGate row is never hosted: the gate sits on the loader', async () => {
+  const { m, calls } = rig({ hostResult: () => ({ success: true, text: 'from host', processingTime: 5 }) });
+  const t = m.localSidecarAdapter._target();
+  m.localSidecarAdapter._target = () => ({ ...t, row: { id: 'x', speechGate: true } });
+  await m.processPcm(new Float32Array(16000).fill(0.1), { model: 'x' });
+  assert.equal(calls.host, 0); assert.equal(calls.adapter, 1);
+});

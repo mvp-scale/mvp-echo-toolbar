@@ -97,6 +97,11 @@ export const EVENT_SIGNALS = {
   noAudio: problem('No audio captured: press the hotkey again'),
 } satisfies Record<string, Signal>;
 
+/** The mic-muted signal while still recording: no flash, so the tray does not fall back to Ready. */
+export const MIC_MUTED_WAITING: Signal = {
+  ...EVENT_SIGNALS.micMuted, detail: 'Microphone is muted: unmute to talk', flashMs: undefined,
+};
+
 /**
  * Live transcribe (plan 3c). Kept apart from EVENT_SIGNALS: test/f-state-signals
  * asserts one matrix row per event signal, and live adds states, not rows there.

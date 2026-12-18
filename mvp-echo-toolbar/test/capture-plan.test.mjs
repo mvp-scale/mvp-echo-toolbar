@@ -271,3 +271,8 @@ describe('capture-plan / engine-state must agree on the status vocabulary', () =
     }
   });
 });
+
+test('CaptureApp names the fallback model only through FALLBACK_MODEL', async () => {
+  const src = (await import('node:fs')).readFileSync(new URL('../app/renderer/app/CaptureApp.tsx', import.meta.url), 'utf8');
+  assert.ok(!src.includes("'local-fast'"));
+});

@@ -284,3 +284,9 @@ describe('live:update', () => {
     assert.strictEqual((await ipc.transcribeChunk({}, buf(100), {})).success, false);
   });
 });
+
+test('GPU mode follows the loader capability: only word-timestamp models overlap chunks', () => {
+  const { ipc } = liveWith(engineWith().m);
+  assert.strictEqual(ipc.support('webgpu-parakeet-0.6b').mode, 'timestamps');
+  for (const id of ['webgpu-cohere-nano', 'webgpu-whistle-gpu', 'webgpu-fluid-speech-mini']) assert.strictEqual(ipc.support(id).mode, 'text', id);
+});

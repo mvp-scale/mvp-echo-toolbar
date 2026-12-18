@@ -17,6 +17,7 @@ installFakeGpu(); // a non-software adapter for the stub-ORT tests; the loaders 
 
 const require = createRequire(import.meta.url);
 globalThis.self ??= globalThis; // the loader runs in a worker; node has no self
+const { loadWithSpec } = await import('../app/renderer/app/webgpu/loaders/index.ts');
 
 test('registry row: every file name is a path that exists upstream (graphs live under onnx/)', () => {
   const row = registryRow();
@@ -121,6 +122,20 @@ test('wasm backend (explicit): both sessions on wasm, EPs say so', async () => {
     assert.equal(r.ok, true, r.error);
     assert.deepEqual(calls.eps, ['wasm', 'wasm']);
     assert.deepEqual(r.model.executionProviders, { encoder: 'wasm', decoder: 'wasm' });
+  } finally { W.__setOrtForTest(null); h.srv?.close(); }
+});
+
+test('a speechGate spec loaded through the loader table: non-speech is not decoded, speech is', async () => {
+  const h = {}; const calls = { eps: [], devices: [], graphs: [], external: [], maxLive: 0 };
+  try {
+    const spec = { ...(await specFor('fp32', h)), speechGate: true };
+    W.__setOrtForTest(stubOrt({ withDevice: true, calls }));
+    const r = await loadWithSpec(spec, envFor('webgpu-hybrid'));
+    assert.equal(r.ok, true, r.error);
+    const hiss = new Float32Array(16000).map((_, i) => 0.004 * Math.sin(i / 3)); // above whistle's own silence floor
+    assert.equal((await r.model.transcribe(hiss, 16000)).metrics.noSpeech, 1);
+    const loud = new Float32Array(16000).map((_, i) => 0.2 * Math.sin(i / 3));
+    assert.equal((await r.model.transcribe(loud, 16000)).metrics.noSpeech, undefined);
   } finally { W.__setOrtForTest(null); h.srv?.close(); }
 });
 

@@ -140,11 +140,37 @@ describe('live toggle', () => {
     assert.strictEqual(live.seen.stored.at(-1).engine, 'live · webgpu (webgpu-fixture)');
   });
 
+  test('a GPU model without word timestamps gets text chunks with no overlap', async () => {
+    const posted = [];
+    const live = await mountLive({
+      secondsAtStop: 9,
+      // main's answer for a GPU row: it serves no chunks, it only names the mode
+      support: { success: true, supported: false, mode: 'text' },
+      worker: replying((msg) => {
+        posted.push(msg);
+        if (msg.type === 'init') return { type: 'ready' };
+        return msg.type === 'transcribe' ? { type: 'transcription-result', text: 'alpha', processingTime: 5 } : null;
+      }),
+    });
+    await app.engineState(gpu());
+    await app.engineState(gpu({ rev: 2, status: 'ready' }));
+    await live.press();
+    await live.audioAt(3.2);
+    assert.strictEqual(posted.filter((m) => m.type === 'transcribe').length, 0, 'no 3 s overlapping chunk');
+    await live.audioAt(6.5);
+    await live.press();
+    const transcribes = posted.filter((m) => m.type === 'transcribe');
+    assert.ok(transcribes.length >= 1 && transcribes.every((m) => !m.words));
+    const samples = transcribes.reduce((n, m) => n + m.audio.length, 0);
+    assert.ok(samples <= 9 * 16000, 'no audio sent twice');
+  });
+
   test('a model that cannot do live is refused with its own reason, and nothing records', async () => {
     const live = await mountLive({ support: { success: true, supported: false, mode: 'none', reason: 'This model cannot run live' } });
     await app.engineState(CPU);
     await live.press();
     assert.strictEqual(live.seen.starts, 0);
+    assert.deepStrictEqual(live.seen.updates.at(-1), { active: false, committed: '', tentative: '', seq: 0 }, 'a refused start is reported to main');
     assert.strictEqual(live.tooltip(), liveRefusedSignal('This model cannot run live').detail);
     assert.match(live.tooltip(), /Live not available: This model cannot run live/);
     // not locked out: the next press asks again
@@ -169,6 +195,7 @@ describe('live toggle', () => {
     await app.engineState(gpu());
     await live.press();
     assert.strictEqual(live.seen.starts, 0);
+    assert.deepStrictEqual(live.seen.updates.at(-1), { active: false, committed: '', tentative: '', seq: 0 }, 'a refused start is reported to main');
     assert.match(live.tooltip(), /GPU model is still loading|Loading|loading/);
   });
 
@@ -311,6 +338,7 @@ describe('live and batch never run together', () => {
     assert.strictEqual(live.seen.batchStarts, 1);
     await live.press();
     assert.strictEqual(live.seen.starts, 0, 'live did not open a second capture');
+    assert.deepStrictEqual(live.seen.updates.at(-1), { active: false, committed: '', tentative: '', seq: 0 }, 'a refused start is reported to main');
     assert.strictEqual(live.tooltip(), LIVE_SIGNALS.blockedByDictation.detail);
     // the dictation is untouched: its stop still works
     await app.toggle();

@@ -17,7 +17,6 @@ import { parsePack, buildModelData } from './whistle-vendor/pack.mjs';
 import { Tokenizer, Engram, transcribe } from './whistle-vendor/whistle.mjs';
 import { OrtBackend } from './whistle-vendor/backend.mjs';
 import { acquireOrtDevice, assertSessionOnDevice, gpuSessionOptions, releaseOrtDevice, type OrtDevice } from '../ort-device';
-import { gateSpeech } from '../speech-gate';
 import { limitsModeOf } from './limits-mode';
 import type { LoadResult, LoadSpec, LoadedModel, LoaderEnv, WebGpuLoader } from './types';
 
@@ -195,10 +194,6 @@ function wrap(b: Built): WhistleLoaded {
       const run = busy.then(async (): Promise<{ text: string; metrics: Record<string, number>; processingTimeMs: number }> => {
         const t0 = performance.now();
         const pcm = resampleTo16k(audio, sampleRate);
-        // Whistle emits words on non-speech: no 100 ms frame above RMS 0.006 means no decode (CPU row: cactus.js).
-        if (!gateSpeech(pcm, RATE).speech) {
-          return { text: '', metrics: { noSpeech: 1, steps: 0, decodeMs: 0, encodeMs: 0, encoderOnWebgpu: b.encEp === 'webgpu' ? 1 : 0 }, processingTimeMs: Math.round(performance.now() - t0) };
-        }
         const texts: string[] = [];
         let steps = 0, decodeMs = 0, encodeMs = 0;
         for (const [s, e] of planWindows(pcm, RATE, GPU_PASS_SECONDS)) {

@@ -34,7 +34,8 @@ const LOADERS = Object.freeze({
   },
   cactus: { engine: 'local', runtime: true, reason: null },
   'remote-http': { engine: 'remote', runtime: true, reason: null },
-  'parakeet-js': { engine: 'webgpu', runtime: true, reason: null },
+  // wordTimestamps: chunks come back with timed words, so live may overlap them and de-duplicate.
+  'parakeet-js': { engine: 'webgpu', runtime: true, reason: null, wordTimestamps: true },
   earshot: {
     engine: 'webgpu', runtime: false,
     reason: 'Needs the Earshot WebGPU decoder, which this version does not include.',
@@ -104,6 +105,9 @@ function validate(doc) {
         err(`${at}: loader ${row.loader} has no runtime, so status must be unavailable or retired`);
       }
     }
+
+    // speechGate: the model writes words on non-speech, so audio without speech never reaches it (speech-gate.js).
+    if (row.speechGate !== undefined && typeof row.speechGate !== 'boolean') err(`${at}: speechGate must be true or false`);
 
     if (!STATUSES.includes(row.status)) err(`${at}: invalid status ${row.status}`);
     if (['unavailable', 'unproven'].includes(row.status) && !isStr(row.statusReason)) {

@@ -18,7 +18,8 @@
  *       terminal === false: that chunk failed (transport, timeout, run); mark a gap and carry on.
  *       Only for the CPU sidecar and remote models. WebGPU is renderer-side: main refuses it
  *       with code `live-unsupported`. A model that cannot stream is refused the same way.
- *   liveSupport(modelId?)        capture -> main. Channel `live:support`.
+ *   liveSupport(modelId?)        capture -> main. Channel `live:support`. For a WebGPU model only `mode` matters
+ *                                (`timestamps` when its loader has wordTimestamps, else `text`).
  *       -> {success: true, supported: boolean, mode: 'timestamps'|'text'|'none', engine: string,
  *           code?: string, reason?: string}
  *   liveUpdate(v)                capture -> main. Channel `live:update`.
@@ -158,7 +159,10 @@ function createLiveIpc(deps) {
     const id = modelId || (engine.state && engine.state.modelId) || null;
     const group = id ? engineForModel(id) : (engine.state && engine.state.engine) || 'local';
     if (group === 'webgpu') {
-      return { supported: false, mode: 'timestamps', engine: 'webgpu', code: 'live-unsupported',
+      // The mode is still answered: the capture window overlaps chunks only for a loader with word timestamps.
+      const loader = registry.get(id)?.loader;
+      const timed = require('../stt/model-registry').LOADERS[loader]?.wordTimestamps === true;
+      return { supported: false, mode: timed ? 'timestamps' : 'text', engine: 'webgpu', code: 'live-unsupported',
         reason: 'This model runs in the capture window; main only relays its state.' };
     }
     const row = id && registry && typeof registry.get === 'function' ? registry.get(id) : null;

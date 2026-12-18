@@ -18,6 +18,8 @@ export interface LoadSpec {
   /** Upstream graph names; parakeet.js derives `<encoder>.data` from them. */
   filenames?: { encoder: string; decoder: string };
   loaderOptions?: Record<string, unknown>;
+  /** The registry row's flag: audio without speech is not decoded (loaders/index.ts). */
+  speechGate?: boolean;
   /**
    * Debug only (`--no-model-store`): there are no urls, fetch from the hub. Nothing
    * sets this on a normal path, and a failed model store never turns it on.

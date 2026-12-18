@@ -1,6 +1,6 @@
 /**
  * CommonJS twin of app/renderer/app/webgpu/speech-gate.ts (same rule; test/speech-gate.test.mjs asserts they agree).
- * 100 ms frames, speech if any frame RMS > threshold, samples float [-1, 1]. Whistle rows only.
+ * 100 ms frames, speech if any frame RMS > threshold, samples float [-1, 1]. Rows with `speechGate` only.
  * Also reads a PCM16 mono/stereo WAV (the dictation temp file) so the main process can gate a file.
  */
 const SPEECH_RMS_THRESHOLD = 0.006;

@@ -302,6 +302,71 @@ describe('archive install with a fake extractor', () => {
   });
 });
 
+describe('the files move into place all together or not at all', () => {
+  const ARC = Buffer.from('pretend this is a tar.bz2');
+  const NAMES = Object.keys(BODIES);
+  const OLD = (n) => Buffer.from(`old ${n}`);
+  const putOld = (root) => {
+    fs.mkdirSync(path.join(root, 'cpu/fxarc'), { recursive: true });
+    for (const n of NAMES) fs.writeFileSync(path.join(root, 'cpu/fxarc', n), OLD(n));
+  };
+  /** Windows-style refusal when the NEW mid.bin is renamed into place, `times` times. */
+  const refuseMid = (t, code, times = Infinity) => {
+    const real = fs.renameSync;
+    let left = times;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (to.endsWith(path.join('fxarc', 'mid.bin')) && from.includes(`${path.sep}out${path.sep}`) && left > 0) {
+        left -= 1;
+        throw Object.assign(new Error(`${code}: rename refused`), { code });
+      }
+      return real(from, to);
+    });
+  };
+
+  test('a rename that keeps failing leaves every old file in place and no temp folder', async (t) => {
+    const { root, installs, installer } = setup(ARC, { extract: fakeExtract(goodEntries()) });
+    putOld(root);
+    refuseMid(t, 'EPERM');
+    const res = await installer.install('local-fx-arc', 'int8');
+    assert.strictEqual(res.success, false);
+    for (const n of NAMES) assert.deepStrictEqual(read(root, `cpu/fxarc/${n}`), OLD(n), `${n} is still the old one`);
+    assert.deepStrictEqual(rootEntries(root), ['cpu', 'cpu/fxarc', 'cpu/fxarc/big.bin', 'cpu/fxarc/mid.bin', 'cpu/fxarc/tok.txt']);
+    assert.deepStrictEqual(installs.recs, {});
+  });
+
+  test('a first install that cannot finish leaves no model file behind', async (t) => {
+    const { root, installer } = setup(ARC, { extract: fakeExtract(goodEntries()) });
+    refuseMid(t, 'EBUSY');
+    const res = await installer.install('local-fx-arc', 'int8');
+    assert.strictEqual(res.success, false);
+    assert.deepStrictEqual(rootEntries(root).filter((e) => /\.(bin|txt)$/.test(e)), []);
+  });
+
+  test('a short-lived refusal is retried and the new files land', async (t) => {
+    const { root, installer, host } = setup(ARC, { extract: fakeExtract(goodEntries()) });
+    putOld(root);
+    refuseMid(t, 'EBUSY', 2);
+    const res = await installer.install('local-fx-arc', 'int8', { force: true });
+    assert.strictEqual(res.success, true, JSON.stringify(res));
+    for (const n of NAMES) assert.deepStrictEqual(read(root, `cpu/fxarc/${n}`), BODIES[n]);
+    assert.strictEqual(host.gets.length, 1, 'retried the rename, not the download');
+  });
+});
+
+describe('two installs of one model at once', () => {
+  test('neither sweeps away the other\'s temp folder', async () => {
+    const { installFromArchive } = require('../app/main/model-archive');
+    const root = mk('mvp-arc-race-');
+    const opts = {
+      root, row: { storeKey: 'fxarc' }, files: [{ name: 'cpu/a.bin', upstream: 'a.bin' }], archive: { url: URL_, bytes: 1, strip: 1, root: '' },
+      download: async (_u, p) => { await new Promise((r) => setTimeout(r, 20)); fs.writeFileSync(p, 'x'); },
+      extract: fakeExtract({ 'a.bin': 'x' }),
+    };
+    await Promise.all([installFromArchive(opts), installFromArchive(opts)]);
+    assert.deepStrictEqual(fs.readdirSync(root), ['cpu']);
+  });
+});
+
 describe('the system tar extractor', () => {
   test('builds the tar command: -xf archive -C dest --strip-components N and exact members', async () => {
     const seen = [];
