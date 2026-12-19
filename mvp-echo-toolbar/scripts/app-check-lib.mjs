@@ -148,6 +148,10 @@ export async function launchApp({ modelBase, electronArgs = [], env = {}, binDir
   const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
   fs.writeFileSync(path.join(userData, 'welcome-config.json'), JSON.stringify({ dismissedVersion: version }));
   if (preseed) preseed({ userData, localAppData, tmp });
+  // The checks read the log file, which the app writes only with `logging: true`.
+  const appConfig = path.join(userData, 'app-config.json');
+  const seeded = fs.existsSync(appConfig) ? JSON.parse(fs.readFileSync(appConfig, 'utf8')) : {};
+  fs.writeFileSync(appConfig, JSON.stringify({ ...seeded, logging: true }));
   const cdp = nextPort++;
   const inspect = nextPort++;
   const proc = spawn(ELECTRON, [

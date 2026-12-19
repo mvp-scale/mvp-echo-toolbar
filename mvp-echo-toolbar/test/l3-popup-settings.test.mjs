@@ -85,16 +85,52 @@ describe('PopupApp — hotkey banner', () => {
 });
 
 describe('PopupApp — footer', () => {
-  test('two lines: the state, then each hotkey\'s model by its compact catalog name and where it runs', async (t) => {
+  const state = { rev: 1, engine: 'local', modelId: 'local-fixture', recordedModelId: 'local-fixture', liveModelId: GPU_ID, status: 'ready', reason: null, gpu: 'indeterminate' };
+  const footer = (ui) => ui.text(byClass(ui, 'l')[0]);
+
+  test('one line for the view chosen in the picker; Recorded by default and again once the picker is closed', async (t) => {
     clock(t);
-    const state = { rev: 1, engine: 'local', modelId: 'local-fixture', recordedModelId: 'local-fixture', liveModelId: GPU_ID, status: 'ready', reason: null, gpu: 'indeterminate' };
-    const { ui } = await render(PopupApp, {
-      ipc: { 'engine:get-state': () => state },
-      handlers: {},
+    const { ui } = await render(PopupApp, { ipc: { 'engine:get-state': () => state } });
+    const button = (name) => ui.one((n) => n.tag === 'button' && ui.text(n) === name, name);
+    assert.strictEqual(footer(ui), 'Ready · CPU English · CPU');
+    assert.strictEqual(ui.all((n) => n.tag === 'br').length, 0);
+    await ui.click(button('Settings'));
+    await ui.click(ui.one((n) => n.props?.['data-mode'] === 'live', 'live tab'));
+    assert.strictEqual(footer(ui), 'Ready · GPU English · GPU');
+    await ui.click(button('Settings'));
+    assert.strictEqual(footer(ui), 'Ready · CPU English · CPU');
+  });
+});
+
+describe('PopupApp — 3.2.9', () => {
+  test('a problem main holds is shown with what to do, and goes when main clears it', async (t) => {
+    clock(t);
+    const { ui, page } = await render(PopupApp, { ipc: { 'notice:get': () => 'No microphone found. Plug one in, then press the hotkey again.' } });
+    const alerts = () => ui.all((n) => n.props.role === 'alert').map((n) => ui.text(n));
+    assert.deepStrictEqual(alerts(), ['No microphone found. Plug one in, then press the hotkey again.']);
+    page.emit('ipc:notice:changed', {}, null);
+    await settle();
+    assert.deepStrictEqual(alerts(), []);
+  });
+
+  test('milliseconds are shown rounded', async (t) => {
+    clock(t);
+    const { ui } = await render(PopupApp, { api: { getLastTranscription: async () => ({ text: 'x', processingTime: 123.40000000000327 }) } });
+    assert.match(ui.text(), /123ms/);
+    assert.doesNotMatch(ui.text(), /123\.4/);
+  });
+
+  test('Debug: the log file says off unless switched on, and Save log shows where it went', async (t) => {
+    clock(t);
+    const { ui, page } = await render(PopupApp, {
+      ipc: { 'app:get-paths': () => ({ config: 'C', log: 'L', logging: false }), 'debug:save-log': () => ({ success: true, path: 'D\\mvp.txt' }) },
     });
-    const footer = () => ui.text();
-    assert.match(footer(), /Ready · Recorded: CPU English · CPULive: GPU English · GPU/);
-    assert.doesNotMatch(footer(), /local-fixture|webgpu-fixture/);
+    const button = (name) => ui.one((n) => n.tag === 'button' && ui.text(n) === name, name);
+    await ui.click(button('Debug'));
+    assert.match(ui.text(), /Log file \(off\)L/);
+    await ui.click(button('Save log'));
+    assert.strictEqual(page.asked('debug:save-log').length, 1);
+    assert.match(ui.text(), /Saved to.*D\\mvp\.txt/);
   });
 });
 
@@ -317,7 +353,7 @@ describe('PopupApp — the card', () => {
 
   test('footer: Debug then Settings; each toggles its view, the transcript is the view under them', async (t) => {
     clock(t);
-    const { ui, page } = await render(PopupApp, { ipc: { 'app:get-paths': () => ({ config: 'C', log: '%TEMP%\\x.log' }) } });
+    const { ui, page } = await render(PopupApp, { ipc: { 'app:get-paths': () => ({ config: 'C', log: '%TEMP%\\x.log', logging: true }) } });
     assert.match(ui.text(byClass(ui, 'foot')[0]), /DebugSettings$/);
     assert.match(ui.text(), /No transcription yet/);
     await ui.click(footButton(ui, 'Settings'));
@@ -326,7 +362,7 @@ describe('PopupApp — the card', () => {
     assert.match(ui.text(), /No transcription yet/);
     await ui.click(footButton(ui, 'Debug'));
     assert.strictEqual(view(ui, 'debug-view'), 1);
-    assert.match(ui.text(), /Console output.*Open console.*Log file \(on\)%TEMP%\\x\.log/);
+    assert.match(ui.text(), /Console output.*Open console.*Save log.*Log file \(on\)%TEMP%\\x\.log/);
     await ui.click(footButton(ui, 'Open console'));
     assert.strictEqual(page.asked('debug:open-devtools').length, 1);
   });

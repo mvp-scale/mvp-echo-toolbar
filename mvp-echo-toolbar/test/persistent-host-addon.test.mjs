@@ -234,3 +234,42 @@ test('the pool gives its worker host a per-decode timeout by default', async (t)
   await new ph.PersistentHostPool({ callTimeoutMs: 1234, log: () => {} }).transcribe(tmpWav(), ctx());
   assert.equal(seen.decodeTimeoutMs, 1234);
 });
+
+/** A host that takes a while to load, and remembers which are still alive. */
+const slowWorld = () => {
+  const w = { live: new Set(), loads: [] };
+  w.createAddonHost = async ({ config }) => {
+    const name = config.modelConfig.nemoCtc.model;
+    w.loads.push(name);
+    await new Promise((r) => setTimeout(r, 20));
+    const host = { decode: async () => { await new Promise((r) => setTimeout(r, 40)); if (!w.live.has(host)) throw new Error('addon host disposed'); return 'ok'; }, dispose: async () => { w.live.delete(host); } };
+    w.live.add(host);
+    return host;
+  };
+  return w;
+};
+const model = (id) => ctx({ modelId: id, args: [`--nemo-ctc-model=/m/${id}.onnx`, '--tokens=/m/tokens.txt', '/tmp/in.wav'] });
+
+test('switching models while one is still loading leaves one host, not an orphan', async () => {
+  const w = slowWorld();
+  const pool = mk(w);
+  await Promise.all([pool.prewarm(model('a')), pool.prewarm(model('b'))]);
+  assert.equal(w.live.size, 1, 'no orphaned engine process');
+  assert.equal(pool.stateFor('b').persistent, true);
+  await pool.dispose();
+  assert.equal(w.live.size, 0);
+});
+
+test('switching models during a decode does not kill it', async () => {
+  const w = slowWorld();
+  const pool = mk(w);
+  await pool.prewarm(model('a'));
+  const decoding = pool.transcribe(tmpWav(), model('a'));
+  await new Promise((r) => setTimeout(r, 5));
+  const switched = pool.prewarm(model('b'));
+  const result = await decoding;
+  assert.equal(result.success, true, result.error);
+  await switched;
+  assert.equal(pool.stateFor('b').persistent, true);
+  assert.equal(w.live.size, 1);
+});

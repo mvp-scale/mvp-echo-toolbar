@@ -25,10 +25,13 @@ export function dlog(...args: any[]): void {
   if (enabled) console.log(...args);
 }
 
+/** The one line per dictation, the only one of these the console shows (app/main/logger.js keeps the same list). */
+const DICTATION_LINE = /^(✓|∅|⚠|✗|↻|live: \d)/;
+
 /**
- * Minimal ALWAYS-ON info log — one concise line per recording for everyday
- * observability, with NO --diag flag needed. Reaches the persisted debug log
- * (via main) and the live console. Distinct from dlog() (verbose, diag-only).
+ * Minimal ALWAYS-ON info log — concise lines for everyday observability, with NO
+ * --diag flag needed. All of them reach main's log; only a dictation's line is
+ * printed in the console. Distinct from dlog() (verbose, diag-only).
  *
  * Keep these lines METRICS-ONLY — never the transcript text — so spoken words
  * never land in the on-disk log; the full text lives in the popup/clipboard (and
@@ -36,7 +39,8 @@ export function dlog(...args: any[]): void {
  * visible in default mode, and invokes the always-on debug-log channel directly.
  */
 export function ilog(line: string): void {
-  try { console.info(line); } catch { /* ok */ }
+  // Everything else is detail: main keeps it (Save log), the console does not show it.
+  if (DICTATION_LINE.test(line)) { try { console.info(line); } catch { /* ok */ } }
   const ipc = (globalThis as any).window?.electron?.ipcRenderer;
   try { ipc?.invoke('debug:renderer-log', line); } catch { /* best-effort */ }
 }

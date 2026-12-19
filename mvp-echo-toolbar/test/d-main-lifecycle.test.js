@@ -9,6 +9,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { loggerStub } = require('../testkit/electron-stub');
 
 const MAIN = require.resolve('../app/main/main-simple.js');
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
@@ -163,12 +164,11 @@ async function loadMain({ t, argv = [], gotLock = true, files = {}, register, tm
   const electronId = require.resolve('electron');
   require.cache[electronId] = { id: electronId, filename: electronId, loaded: true, exports: electron };
   stubModule('../app/stt/engine-manager', { EngineManager });
-  stubModule('../app/main/logger', {
-    log: (...a) => h.logs.push(a.map(String).join(' ')),
+  stubModule('../app/main/logger', loggerStub((...a) => h.logs.push(a.map(String).join(' ')), {
     clearLog: () => { h.clearLogs++; },
     getLogPath: () => path.join(tmp, 'x.log'),
     flushSync: () => { h.flushes++; },
-  });
+  }));
   delete require.cache[require.resolve('../app/main/tray-manager')];
   delete require.cache[MAIN];
   const processListeners = ['uncaughtException', 'unhandledRejection'].map((e) => [e, process.listeners(e)]);

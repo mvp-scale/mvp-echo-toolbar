@@ -55,7 +55,11 @@ type State = EngineStateRecord & { recordedModelId?: string; liveModelId?: strin
  * in main, so closing and reopening this panel mid-download shows it again.
  * `engineState` carries the choices until the first push.
  */
-export default function SettingsPanel({ engineState = null }: { engineState?: State | null } = {}) {
+export default function SettingsPanel({ engineState = null, onModeChange }: {
+  engineState?: State | null;
+  /** Which view the picker shows: the popup's footer follows it. */
+  onModeChange?: (mode: Mode) => void;
+} = {}) {
   // Starts EMPTY. It used to be seeded with a real LAN address, so the field
   // displayed a URL that had never been saved — the endpoint looked configured
   // while the adapter had none, and selecting a hosted model failed with
@@ -71,6 +75,7 @@ export default function SettingsPanel({ engineState = null }: { engineState?: St
   const [selection, setSelection] = useState<Selection | null>(null);
   /** Which hotkey's model the rows are choosing. */
   const [mode, setMode] = useState<Mode>('recorded');
+  useEffect(() => { onModeChange?.(mode); }, [mode, onModeChange]);
   /** The user's own hidden list (app-config); null: the registry's default. */
   const [savedHidden, setSavedHidden] = useState<string[] | null>(null);
   const [showHidden, setShowHidden] = useState<Record<string, boolean>>({});

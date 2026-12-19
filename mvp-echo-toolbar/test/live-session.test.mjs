@@ -13,10 +13,10 @@ const bad = (terminal = false) => ({ ok: false, code: 'run-failed', error: 'it f
  * A recording described as spans of sound: `[[from, to], ...]` seconds are loud,
  * the rest silent. `reply(call)` answers each decode.
  */
-function rig({ sound = [[0, 600]], soft = [], reply = () => ok('words'), cfg = liveConfigFor('local'), to16k, vad } = {}) {
+function rig({ sound = [[0, 600]], soft = [], reply = () => ok('words'), cfg = liveConfigFor('local'), to16k, vad, level = () => 0.1 } = {}) {
   const calls = []; const views = []; const logs = []; const terminals = [];
   const within = (spans, i) => spans.some(([a, b]) => i >= a * SR && i < b * SR);
-  const sample = (i) => (within(sound, i) ? 0.1 : within(soft, i) ? 0.04 : 0);
+  const sample = (i) => (within(sound, i) ? level(i / SR) : within(soft, i) ? 0.04 : 0);
   const span = (from, to) => {
     const out = new Float32Array(Math.max(0, Math.round(to * SR) - Math.round(from * SR)));
     for (let i = 0; i < out.length; i++) out[i] = sample(Math.round(from * SR) + i);
@@ -45,6 +45,24 @@ function rig({ sound = [[0, 600]], soft = [], reply = () => ok('words'), cfg = l
 }
 
 describe('buffered live', () => {
+  test('a soft-cap cut never repeats or loses words already released past it', async () => {
+    // One word every 0.5 s of speech; the level carries the time, so the decoder knows which words it was given.
+    const sound = [[0, 9], [9.4, 20]];
+    const loud = (t) => sound.some(([a, b]) => t >= a && t < b);
+    const words = Array.from({ length: 40 }, (_, k) => k).filter((k) => loud(k * 0.5 + 0.25));
+    const reply = (_n, pcm) => {
+      const i0 = pcm.findIndex((v) => v > 0.01);
+      if (i0 < 0) return ok('');
+      const t0 = (pcm[i0] - 0.05) * 1000 - i0 / SR;
+      const t1 = t0 + pcm.length / SR;
+      return ok(words.filter((k) => k * 0.5 + 0.25 >= t0 && k * 0.5 + 0.25 < t1).map((k) => `w${k}`).join(' '));
+    };
+    const r = rig({ sound, reply, level: (t) => 0.05 + t / 1000 });
+    await r.to(22);
+    const out = await r.stop(22);
+    assert.strictEqual(out.text, words.map((k) => `w${k}`).join(' '));
+  });
+
   test('the whole open buffer is decoded again every 300 ms, once it holds 400 ms', async () => {
     const r = rig();
     await r.to(0.3);
@@ -192,6 +210,17 @@ describe('none mode', () => {
 });
 
 describe('native streaming', () => {
+  test('audio of a failed decode is fed again, and a recovered failure is not counted', async () => {
+    let fail = true;
+    const r = rig({ cfg: liveConfigFor('webgpu', { streaming: true }), reply: () => { if (fail) { fail = false; return bad(); } return ok('hello there'); } });
+    await r.to(3);
+    const fed = r.calls.reduce((n, c) => n + c.seconds, 0) - r.calls[0].seconds;
+    assert.ok(Math.abs(fed - 3) < 1.2, `everything but the unsent tail was fed once: ${fed}`);
+    const out = await r.stop(3);
+    assert.strictEqual(out.failedChunks, 0);
+    assert.ok(Math.abs(r.calls.reduce((n, c) => n + c.seconds, 0) - r.calls[0].seconds - 3) < 0.05, 'all 3 s reached the model');
+  });
+
   const stream = (over = {}) => liveConfigFor('webgpu', { streaming: true, ...over });
   /** The model's cumulative text, by seconds of audio heard. */
   function streaming({ says, cfg = stream(), sound } = {}) {

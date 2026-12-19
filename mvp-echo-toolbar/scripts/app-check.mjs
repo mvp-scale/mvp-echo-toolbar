@@ -38,7 +38,7 @@ const missing = prerequisites();
 if (missing.length) { console.error(`app-check cannot run: ${missing.join(', ')}`); process.exit(2); }
 
 const report = path.join(os.tmpdir(), `mvp-app-check-report-${process.pid}.json`);
-const run = spawnSync(process.execPath, ['--test', '--test-reporter=spec', path.join(ROOT, 'test/app-e2e/app-e2e.test.mjs')], {
+const run = spawnSync(process.execPath, ['--test', '--test-reporter=spec', path.join(ROOT, 'test/app-e2e/app-e2e.test.mjs'), path.join(ROOT, 'test/app-e2e/drills.test.mjs')], {
   cwd: ROOT,
   stdio: 'inherit',
   env: { ...process.env, MVP_APPCHECK_REPORT: report, MVP_APPCHECK_SHOTS: args.has('--no-shots') ? '0' : '1' },

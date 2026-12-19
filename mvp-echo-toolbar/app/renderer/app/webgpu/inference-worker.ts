@@ -19,6 +19,7 @@
  *   { type: 'error', message, phase?, code? }   code = why a loader refused
  */
 
+import './worker-console';
 import { LoadError, createDeviceLossWatch, errorForLog } from './failure-kind';
 import { getLoader, loadWithSpec, specFromMessage } from './loaders';
 import type { LoadSpec, LoadedModel, LoaderEnv } from './loaders';

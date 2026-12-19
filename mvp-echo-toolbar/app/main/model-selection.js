@@ -497,6 +497,13 @@ function createModelSelection(deps) {
         setJob(report.modelId, j.jobId, { phase: 'ready' });
       }
     } else if (report.kind === 'failed' && (report.failure || {}).kind !== 'cancelled') {
+      // A swap or restore load nobody else is waiting for: the row must not stay "loading".
+      const j = jobs.get(report.modelId);
+      if (j && j.phase === 'loading' && !(run && run.modelId === report.modelId)) {
+        setJob(report.modelId, j.jobId, {
+          phase: 'failed', failedPhase: 'loading', code: 'load-failed', reason: shortText((report.failure || {}).reason) || 'The model could not be loaded.',
+        });
+      }
       if (probation && probation.modelId === report.modelId && !(run && run.modelId === report.modelId)) {
         revert('the capture window could not run it');
       }

@@ -68,6 +68,7 @@ export function createLiveSession(d: LiveSessionDeps): LiveSession {
   let capturedS = 0;
   let startS = 0; // the open buffer (buffered) / the open sentence (stream)
   let decodedToS = 0;
+  let triedToS = 0; // stream: the end of the last feed, so a failed one is not retried on every frame
   let lastWords: string[] = []; // the latest decode of the open utterance
   let doneWords = 0; // stream: words of the model's text already committed
   let seq = 0;
@@ -160,8 +161,8 @@ export function createLiveSession(d: LiveSessionDeps): LiveSession {
     return res;
   }
 
-  function commit(words: string[], toS: number) {
-    emitter.commit(words);
+  function commit(words: string[], toS: number, more = false) {
+    emitter.commit(words, more);
     lastWords = [];
     startS = toS;
     decodedToS = toS;
@@ -201,7 +202,7 @@ export function createLiveSession(d: LiveSessionDeps): LiveSession {
     const ends = forced || cut || full || quietTail(toS);
     // Speech that still decodes to nothing keeps its audio while there is room.
     if (ends && !words.length && !forced && !full) { decodedToS = endS; return; }
-    if (ends) commit(words.length ? words : lastWords, toS);
+    if (ends) commit(words.length ? words : lastWords, toS, cut || (forced && !final));
     else {
       emitter.partial(words);
       lastWords = words;
@@ -214,14 +215,16 @@ export function createLiveSession(d: LiveSessionDeps): LiveSession {
   async function decodeStream(endS: number, read: Read16k, final: boolean): Promise<void> {
     const pcm = await read(decodedToS, endS);
     if (aborted) return;
-    decodedToS = endS;
+    triedToS = endS;
     const res = await call(pcm.slice(), final);
     if (aborted) return;
     if (!res.ok) {
-      failed++;
+      // Fed again with the next piece. Counted only when there is no next time, or the piece got too long.
+      if (final || terminal || endS - decodedToS >= cfg.hardCapS) { failed++; decodedToS = endS; }
       if (final) commit(lastWords, endS);
       return;
     }
+    decodedToS = endS;
     const words = split(res.text).slice(doneWords);
     lastWords = words;
     if (final || (words.length && quietTail(endS) && hasSpeech(startS, endS))) {
@@ -240,7 +243,7 @@ export function createLiveSession(d: LiveSessionDeps): LiveSession {
     await listen(now, readLive);
     if (aborted || stopping) return;
     if (cfg.mode === 'stream') {
-      if (now - decodedToS >= cfg.stepS - EPS) await decodeStream(now, readLive, false);
+      if (now - Math.max(decodedToS, triedToS) >= cfg.stepS - EPS) await decodeStream(now, readLive, false);
       return;
     }
     if (!hasSpeech(startS, now)) {

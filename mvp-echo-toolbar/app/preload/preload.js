@@ -3,6 +3,10 @@ const { contextBridge, ipcRenderer } = require('electron');
 console.log('MVP-Echo Toolbar: Preload script loaded');
 
 // Expose APIs for both hidden capture window and popup window
+// Main's console lines (start-up, state changes, errors), printed where Debug → Open
+// console looks. console.info only: main forwards warnings and errors to its log.
+ipcRenderer.on('log:console', (_event, line) => console.info(line));
+
 contextBridge.exposeInMainWorld('electronAPI', {
   /**
    * ON by default since the loopback server was verified on Windows
@@ -201,7 +205,7 @@ contextBridge.exposeInMainWorld('electron', {
         'model:ensure',
         'model:catalog', 'model:install', 'model:cancel', 'model:remove', 'model:select', 'model:get-selection',
         'model:activate', 'app:get-version', 'app:get-paths', 'popup:set-height',
-        'debug:open-devtools', 'debug:renderer-log',
+        'debug:open-devtools', 'debug:renderer-log', 'debug:save-log', 'notice:get',
         'webgpu:check-availability',
         'webgpu:model-ready', 'webgpu:download-progress',
         'webgpu:model-failed', 'webgpu:model-loaded', 'webgpu:backend',

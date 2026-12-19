@@ -7,7 +7,7 @@ import HelpView from './components/HelpView';
 import DebugView from './components/DebugView';
 import LiveTranscript, { type LivePartial } from './components/LiveTranscript';
 import type { EngineStateRecord } from './capture-plan';
-import { footerLines, type FooterName } from './engine-status-label';
+import { footerLine, type FooterName } from './engine-status-label';
 import { popupHeight, POPUP_MIN_HEIGHT } from './popup-height';
 import { getModelBridge, callModel } from './model-api';
 import { normalizeCatalog, displayName } from './model-catalog-view';
@@ -103,7 +103,25 @@ export default function PopupApp() {
     return () => ipc.removeListener?.('engine:state', onState);
   }, []);
 
-  // The footer names each mode's model by its compact catalog name, never its id.
+  // What the tray says about a problem is said here too, with what to do (main: notice-advice.js).
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    const ipc = (window as any).electron?.ipcRenderer;
+    if (!ipc) return;
+    let alive = true;
+    const onNotice = (_e: unknown, text: unknown) => { setNotice(typeof text === 'string' && text ? text : null); };
+    ipc.on?.('notice:changed', onNotice);
+    Promise.resolve()
+      .then(() => ipc.invoke('notice:get'))
+      .then((text: unknown) => { if (alive) onNotice(null, text); })
+      .catch(() => {});
+    return () => { alive = false; ipc.removeListener?.('notice:changed', onNotice); };
+  }, []);
+
+  /** The view the picker shows, while it is open. */
+  const [pickerMode, setPickerMode] = useState<'recorded' | 'live'>('recorded');
+
+  // The footer names the model by its compact catalog name, never its id.
   const [modelNames, setModelNames] = useState<FooterName[]>([]);
   const choices = engineState as (EngineStateRecord & { recordedModelId?: string; liveModelId?: string }) | null;
   useEffect(() => {
@@ -304,6 +322,12 @@ export default function PopupApp() {
         </div>
       )}
 
+      {notice && (
+        <div role="alert" className="flex-shrink-0 px-3 py-1.5 text-[10px] bg-red-500/10 text-red-500 border-b border-border">
+          {notice}
+        </div>
+      )}
+
       {/* Title and footer stay pinned; the body scrolls when the screen is too short for the card. */}
       <div className="body" ref={bodyRef}>
         <div ref={contentRef} className={card ? '' : 'h-full'}>
@@ -312,7 +336,7 @@ export default function PopupApp() {
           ) : shown === 'live' ? (
             <LiveTranscript partial={livePartial!} />
           ) : shown === 'settings' ? (
-            <SettingsPanel engineState={engineState} />
+            <SettingsPanel engineState={engineState} onModeChange={setPickerMode} />
           ) : shown === 'help' ? (
             <HelpView />
           ) : shown === 'debug' ? (
@@ -330,7 +354,7 @@ export default function PopupApp() {
       </div>
 
       <Footer
-        lines={footerLines(engineState, modelNames)}
+        line={footerLine(engineState, modelNames, shown === 'settings' ? pickerMode : 'recorded')}
         view={view}
         onDebug={() => toggle('debug')}
         onSettings={() => toggle('settings')}

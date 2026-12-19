@@ -381,6 +381,8 @@ export function createLiveController(d: LiveDeps): LiveController {
       plan: { modelId: p.modelId }, language: d.getLanguage(), durationSec, mutedMs, pcm, sampleRate: RATE,
     };
 
+    // Raw PCM can be retried on a CPU or GPU model; a server takes only the recorder's webm.
+    const holdable = p.engine !== 'remote';
     let result: { text: string; chunks: number; failedChunks: number };
     try {
       result = await withDeadline(s.stop({ pcm16k: pcm }), safetyTimeoutMs(durationSec), 'live-finish');
@@ -389,7 +391,7 @@ export function createLiveController(d: LiveDeps): LiveController {
       log('live: finishing took too long');
       abortAll();
       sendView({ active: false, committed: '', tentative: '', seq: 0 });
-      if (p.engine === 'webgpu') d.kept.keep(job);
+      if (holdable) d.kept.keep(job);
       d.signal(EVENT_SIGNALS.timedOut);
       finish();
       return;
@@ -401,11 +403,10 @@ export function createLiveController(d: LiveDeps): LiveController {
     logTiming('t_live_final', now() - t0, { chunks: result.chunks, failed: result.failedChunks, chars: text.length });
 
     if (!text) {
+      if (holdable && (failed || terminalReason)) d.kept.keep(job);
       if (terminalReason) d.signal(liveStoppedSignal(terminalReason));
-      else if (failed) {
-        d.signal(EVENT_SIGNALS.transcriptionFailed);
-        if (p.engine === 'webgpu') d.kept.keep(job);
-      } else if (emptyReason(mutedMs, durationSec) === 'muted') d.signal(EVENT_SIGNALS.micMuted);
+      else if (failed) d.signal(EVENT_SIGNALS.transcriptionFailed);
+      else if (emptyReason(mutedMs, durationSec) === 'muted') d.signal(EVENT_SIGNALS.micMuted);
       else d.signal(EVENT_SIGNALS.nothingHeard);
       finish();
       return;
@@ -432,9 +433,9 @@ export function createLiveController(d: LiveDeps): LiveController {
       })).catch(() => {});
     } catch { /* ok */ }
 
-    // Only a GPU recording can be retried (batch routes held PCM to the GPU).
-    if (p.engine === 'webgpu' && (failed || !copied)) d.kept.keep(job, { transcribed: copied || !failed });
-    log(`live: ${text.length} chars · ${result.chunks} chunks · ${result.failedChunks} failed · ${copied ? 'copied' : 'copy FAILED'}`);
+    // Spare audio (all of it is text) never replaces another recording's only copy.
+    if (holdable && (failed || (!copied && !d.kept.isOnlyCopy()))) d.kept.keep(job, { transcribed: !failed });
+    log(`live: ${text.length} chars · ${result.chunks} chunks · ${result.failedChunks} failed · ${copied ? 'copied' : 'copy FAILED'} · rec ${durationSec.toFixed(1)}s`);
 
     if (!copied) d.signal(EVENT_SIGNALS.copyFailed);
     else if (terminalReason) d.signal(liveStoppedSignal(terminalReason));

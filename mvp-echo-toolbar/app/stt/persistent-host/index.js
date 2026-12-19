@@ -288,8 +288,19 @@ class PersistentHostPool {
     });
   }
 
-  /** Start the server for a model ahead of its first dictation. Never throws; resolves true when resident. */
-  async prewarm(ctx) {
+  /**
+   * Start the server for a model ahead of its first dictation. Never throws; resolves true when resident.
+   * Queued with the decodes: starting one model stops the other, which must not happen mid-decode or
+   * mid-load (that left an orphaned engine process). Only the latest model asked for is started.
+   */
+  prewarm(ctx) {
+    this._wanted = ctx.modelId;
+    const run = this._chain.then(() => (this._wanted === ctx.modelId ? this._prewarm(ctx) : false));
+    this._chain = run.catch(() => {});
+    return run;
+  }
+
+  async _prewarm(ctx) {
     try {
       if (!this.enabled || DECLINED_LOADERS.has(ctx.loaderName)) return false;
       if (this.backend === 'addon') {
@@ -308,7 +319,7 @@ class PersistentHostPool {
     }
   }
 
-  async dispose() { await this._stopHost(); }
+  async dispose() { this._wanted = null; await this._stopHost(); }
 }
 
 module.exports = { PersistentHostPool, ...wire };

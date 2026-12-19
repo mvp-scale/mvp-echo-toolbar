@@ -227,6 +227,40 @@ describe('live toggle', () => {
   });
 });
 
+describe('audio a live session could not put into text is held for retry', () => {
+  const failing = { success: false, error: 'no answer', code: 'timeout' };
+
+  test('CPU: nothing transcribed at all keeps the recording, as the message says', async () => {
+    const live = await mountLive({ chunks: [failing, failing, failing, failing] });
+    await app.engineState(CPU);
+    await live.press();
+    await live.press();
+    assert.ok(app.kept.get()?.pcm?.length, 'the audio is held');
+    assert.strictEqual(app.kept.isOnlyCopy?.() ?? app.kept.get() !== null, true);
+  });
+
+  test('CPU: part of the speech missing keeps the audio as the only copy of that part', async () => {
+    const live = await mountLive({ chunks: [{ success: true, text: 'kept words' }, failing] });
+    await app.engineState(CPU);
+    await live.press();
+    await live.audioAt(8.5);
+    await live.press();
+    assert.ok(app.kept.get(), 'the audio is held');
+    assert.strictEqual(app.kept.isOnlyCopy(), true);
+  });
+
+  test('a clipboard failure does not replace an earlier recording that is the only copy', async () => {
+    const live = await mountLive({ chunks: same('all of it'), api: { copyToClipboard: async () => ({ success: false }) } });
+    await app.engineState(CPU);
+    const earlier = { plan: { modelId: 'local-fixture' }, language: 'en', durationSec: 5, mutedMs: 0, pcm: new Float32Array(80000) };
+    app.kept.keep(earlier);
+    await live.press();
+    await hear(live, 0.5, 0.9, 1.3, 1.7);
+    await live.press();
+    assert.strictEqual(app.kept.get(), earlier);
+  });
+});
+
 describe('failures', () => {
   test('a failed chunk keeps the earlier text, and the signal says part was missed', async () => {
     const live = await mountLive({ chunks: [{ success: true, text: 'kept words' }, { success: false, error: 'no answer', code: 'timeout' }] });

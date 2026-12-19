@@ -64,4 +64,14 @@ function silenceLogger() {
   };
 }
 
-module.exports = { installElectronStub, silenceLogger };
+/** Everything main-simple.js takes from the logger, around one `write` sink. */
+function loggerStub(write, extra = {}) {
+  const log = (...a) => write(...a);
+  Object.assign(log, { event: log, fromRenderer: log });
+  return {
+    log, clearLog() {}, getLogPath: () => '/dev/null', flushSync() {},
+    setFileLogging() {}, isFileLogging: () => false, setConsoleSink() {}, consoleLines: () => [], saveLog: () => '', ...extra,
+  };
+}
+
+module.exports = { installElectronStub, silenceLogger, loggerStub };

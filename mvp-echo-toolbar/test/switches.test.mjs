@@ -84,7 +84,7 @@ describe('the table', () => {
 describe('preload hands the renderer what main resolved', () => {
   const preload = (argv) => {
     const exposed = {};
-    const electron = { contextBridge: { exposeInMainWorld: (n, api) => { exposed[n] = api; } }, ipcRenderer: {} };
+    const electron = { contextBridge: { exposeInMainWorld: (n, api) => { exposed[n] = api; } }, ipcRenderer: { on() {} } };
     const load = Module._load;
     const saved = process.argv;
     const log = console.log;

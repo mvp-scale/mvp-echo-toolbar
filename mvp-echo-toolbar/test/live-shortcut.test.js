@@ -10,6 +10,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { loggerStub } = require('../testkit/electron-stub');
 
 const { sameAccelerator, liveShortcutPlan, sanitizeAppConfig, LIVE_SAME_AS_DICTATE } = require('../app/main/lifecycle');
 
@@ -115,10 +116,9 @@ async function loadMain({ t, files = {}, register, boot = true } = {}) {
   const electronId = require.resolve('electron');
   require.cache[electronId] = { id: electronId, filename: electronId, loaded: true, exports: electron };
   stubModule('../app/stt/engine-manager', { EngineManager });
-  stubModule('../app/main/logger', {
-    log: (...a) => h.logs.push(a.map(String).join(' ')),
-    clearLog() {}, getLogPath: () => path.join(tmp, 'x.log'), flushSync() {},
-  });
+  stubModule('../app/main/logger', loggerStub((...a) => h.logs.push(a.map(String).join(' ')), {
+    getLogPath: () => path.join(tmp, 'x.log'),
+  }));
   delete require.cache[require.resolve('../app/main/tray-manager')];
   delete require.cache[MAIN];
   const processListeners = ['uncaughtException', 'unhandledRejection'].map((e) => [e, process.listeners(e)]);

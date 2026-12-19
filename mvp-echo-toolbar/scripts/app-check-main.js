@@ -79,7 +79,7 @@ const blocked = (via) => Object.assign(new Error(`app-check: non-loopback reques
 }
 
 // Reachable from the node inspector (--inspect): the driver clicks the tray and lists windows.
-const hooks = { tray: null, wins: [], keys: new Map() };
+const hooks = { tray: null, wins: [], keys: new Map(), tooltips: [], balloons: [] };
 globalThis.__appCheck = {
   trayClick: () => { for (const fn of (hooks.tray?.handlers.click || [])) fn(); return true; },
   trayTooltip: () => hooks.tray?.tooltip ?? null,
@@ -102,6 +102,13 @@ globalThis.__appCheck = {
   /** Crash it the way a native fault would, from outside. */
   crashEngineProcess: () => { const pids = globalThis.__appCheck.engineProcesses(); for (const pid of pids) process.kill(pid, 'SIGSEGV'); return pids; },
   gpuInfo: () => require('electron').app.getGPUFeatureStatus(),
+  /** For the break-it drills (test/app-e2e/drills.test.mjs): everything the tray told the user. */
+  tooltips: () => hooks.tooltips.slice(),
+  balloons: () => hooks.balloons.slice(),
+  /** Click an item of the tray's context menu by its label. */
+  menuClick: (label) => { const item = hooks.tray?.menu?.items.find((i) => i.label === label); if (item) item.click(); return !!item; },
+  signalEngineProcess: (signal) => { const pids = globalThis.__appCheck.engineProcesses(); for (const pid of pids) process.kill(pid, signal); return pids; },
+  crashCaptureWindow: () => { const w = hooks.wins.find((x) => !x.isDestroyed() && x.webContents.getURL().endsWith('/index.html')); if (w) w.webContents.forcefullyCrashRenderer(); return !!w; },
 };
 
 {
@@ -154,10 +161,10 @@ globalThis.__appCheck = {
     // No display server means no GTK status icon: a do-nothing Tray keeps tray-manager running.
     class NullTray {
       constructor() { this.destroyed = false; this.handlers = {}; hooks.tray = this; }
-      setContextMenu() {} setToolTip(t) { this.tooltip = t; } setImage() {}
+      setContextMenu(m) { this.menu = m; } setToolTip(t) { this.tooltip = t; hooks.tooltips.push(t); } setImage() {}
       on(ev, fn) { (this.handlers[ev] = this.handlers[ev] || []).push(fn); return this; } once() { return this; }
       removeListener() { return this; } destroy() { this.destroyed = true; } isDestroyed() { return this.destroyed; }
-      getBounds() { return { x: 0, y: 0, width: 16, height: 16 }; } displayBalloon() {} popUpContextMenu() {}
+      getBounds() { return { x: 0, y: 0, width: 16, height: 16 }; } displayBalloon(b) { hooks.balloons.push(b.content); } popUpContextMenu() {}
     }
     // With no notification daemon, libnotify's show() blocks the main process for minutes: do nothing.
     class NullNotification {

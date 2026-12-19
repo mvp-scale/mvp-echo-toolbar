@@ -38,6 +38,7 @@ import { playRefusedSound, playNothingHeardSound } from './audio/notice-sounds';
 import { createCuePlayer } from './audio/cue-player';
 import { InferenceOrchestrator, AlreadyLoadingError } from './webgpu/inference-orchestrator';
 import { setDiagEnabled, isDiagEnabled, sendDiag, saveDiagAudio, ilog, decodeWav, shortHash } from './diag';
+import { routeEngineWarnings } from './engine-warnings';
 
 // ── Countdown timing constants ──
 const MAX_RECORDING_S = 600;    // Server limit (10 min)
@@ -650,14 +651,14 @@ export default function CaptureApp() {
       origLog(...args);
       if (ipc) ipc.invoke('debug:renderer-log', args.map(String).join(' ')).catch(() => {});
     };
-    console.error = (...args: any[]) => {
-      origError(...args);
-      if (ipc) ipc.invoke('debug:renderer-log', 'ERROR: ' + args.map(String).join(' ')).catch(() => {});
-    };
     console.warn = (...args: any[]) => {
       origWarn(...args);
       if (ipc) ipc.invoke('debug:renderer-log', 'WARN: ' + args.map(String).join(' ')).catch(() => {});
     };
+    console.error = routeEngineWarnings((...args: any[]) => {
+      origError(...args);
+      if (ipc) ipc.invoke('debug:renderer-log', 'ERROR: ' + args.map(String).join(' ')).catch(() => {});
+    }, console.warn);
 
     // Diagnostics wiring: learn whether deep capture is on (launch flag), and
     // stream async source/device events to the diagnostics file when it is.
@@ -805,7 +806,7 @@ export default function CaptureApp() {
       const { text } = await transcribeLong(
         pcm16k, await recordedLimits(modelId), cpu ? onCpu : onGpu, cpu ? undefined : onGpuBatch,
       );
-      return { success: true, text, processingTime: performance.now() - started };
+      return { success: true, text, processingTime: Math.round(performance.now() - started) };
     };
 
     /**

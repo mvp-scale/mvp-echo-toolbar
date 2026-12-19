@@ -27,4 +27,33 @@ function loadConfigJson(file, label) {
   return result;
 }
 
-module.exports = { loadConfigJson };
+/** Changes whenever the file does (an atomic save replaces it: new inode). */
+function fileStamp(file) {
+  try {
+    const s = fs.statSync(file);
+    return `${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * loadConfigJson that reads the file only when it has changed. `fresh` is true
+ * when this call read it. A missing or unreadable file is asked again each time.
+ *
+ * @returns {() => {value: object|null, source: string, fresh: boolean}}
+ */
+function createConfigReader(file, label) {
+  let cached = null;
+  return () => {
+    const stamp = fileStamp(file);
+    if (cached && stamp !== null && cached.stamp === stamp) {
+      return { value: structuredClone(cached.value), source: cached.source, fresh: false };
+    }
+    const { value, source } = loadConfigJson(file, label);
+    cached = stamp !== null && value ? { stamp, value: structuredClone(value), source } : null;
+    return { value, source, fresh: true };
+  };
+}
+
+module.exports = { loadConfigJson, createConfigReader };

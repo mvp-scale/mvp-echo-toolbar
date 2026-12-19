@@ -7,8 +7,43 @@ const MAX_LOG_BYTES = 5 * 1024 * 1024; // 5 MB ceiling within a session
 
 /**
  * Centralized logging for the main process.
- * Writes to both console and the debug log file.
+ *
+ * Three levels. `event` (start-up, state changes, one line per dictation) and
+ * `error` also go to the Debug console; `detail` does not. Every line is kept in
+ * a bounded memory ring ("Save log"), detail in its own so per-decode lines cannot
+ * push the errors out. The log FILE is off unless app-config.json
+ * has `logging: true`. Callers never pass dictated text, only its length.
  */
+const RING_LINES = 500;
+const MAX_LINE_CHARS = 2000;
+/** @type {{level: string, line: string, n: number}[]} events and errors */
+let notable = [];
+/** @type {{level: string, line: string, n: number}[]} */
+let detail = [];
+let lineNo = 0;
+let fileOn = false;
+let consoleSink = null;
+
+/** onnxruntime prints its warnings on stderr, so they arrive as errors. */
+const ENGINE_WARNING = /\[W:onnxruntime/;
+/** The renderer's one line per dictation (app/renderer/app/diag.ts keeps the same list). */
+const DICTATION_LINE = /^\[capture\] (✓|∅|⚠|✗|↻|live: \d)/;
+const ERROR_LINE = /\b(error|failed|failure|uncaught|unhandled|refused|critical|could not|cannot|crashed|lost|not working|unavailable|timed out)\b/i;
+const RENDERER_ERROR = /^(\[capture\] ERROR:|\[console:[^\]]*:error\])/;
+const RENDERER_WARNING = /^(\[capture\] WARN:|\[console:[^\]]*:warning\])/;
+
+function classify(message) {
+  if (ENGINE_WARNING.test(message)) {
+    return {
+      level: 'detail',
+      message: message.replace(/^\[capture\] ERROR:/, '[capture] WARN:').replace(/^(\[console:[^\]]*):error\]/, '$1:warning]'),
+    };
+  }
+  if (DICTATION_LINE.test(message)) return { level: 'event', message };
+  if (RENDERER_WARNING.test(message)) return { level: 'detail', message };
+  if (RENDERER_ERROR.test(message) || ERROR_LINE.test(message)) return { level: 'error', message };
+  return { level: 'detail', message };
+}
 // Pending lines, flushed on a microtask. The renderer forwards every
 // console.error/warn through here, so a burst used to mean a burst of
 // SYNCHRONOUS disk writes on the main process — blocking the tray, the popup
@@ -61,7 +96,12 @@ function flushQueue() {
   }
 }
 
-function log(...parts) {
+/**
+ * @param {unknown[]} parts
+ * @param {{level?: 'event', echo?: boolean}} [how]  echo false: the line came from
+ *   the console it would be sent to.
+ */
+function write(parts, { level, echo = true } = {}) {
   // Variadic: callers pass `log('label:', value)` in several places and the
   // single-parameter version silently dropped everything after the first,
   // producing log lines that ended in a bare colon.
@@ -84,11 +124,27 @@ function log(...parts) {
       try { return JSON.stringify(p); } catch { return String(p); }
     })
     .join(' ');
+  const classed = level ? { level, message } : classify(message);
   const timestamp = new Date().toISOString();
-  console.log(message);
-  queue.push(`[${timestamp}] ${message}\n`);
+  console.log(classed.message);
+  const line = `[${timestamp}] ${classed.message.slice(0, MAX_LINE_CHARS)}`;
+  const ring = classed.level === 'detail' ? detail : notable;
+  ring.push({ level: classed.level, line, n: ++lineNo });
+  if (ring.length > RING_LINES) ring.shift();
+  if (echo && consoleSink && classed.level !== 'detail') {
+    try { consoleSink(line); } catch (_e) { /* the window is going away */ }
+  }
+  if (!fileOn) return;
+  queue.push(`${line}\n`);
   scheduleFlush();
 }
+
+/** A detail line, or an error when it reads as one. */
+function log(...parts) { write(parts); }
+/** Start-up and state changes. */
+log.event = (...parts) => write(parts, { level: 'event' });
+/** A line the capture window already printed: not sent back to it. */
+log.fromRenderer = (...parts) => write(parts, { echo: false });
 
 /** Flush synchronously — for shutdown, where a microtask may never run. */
 function flushSync() {
@@ -100,16 +156,44 @@ function flushSync() {
 }
 
 /**
- * Clear the log file (called on app startup).
+ * Start a fresh log file (called on app startup). Nothing is written while file
+ * logging is off.
  */
 function clearLog() {
-  try {
-    queue = [];
-    writtenBytes = 0;
-    fs.writeFileSync(logPath, '');
-  } catch (err) {
-    // Ignore
-  }
+  queue = [];
+  writtenBytes = 0;
+  if (!fileOn) return;
+  try { fs.writeFileSync(logPath, ''); } catch (_e) { /* ignore */ }
+}
+
+/** Switching the file on starts it with the lines kept in memory so far. */
+function setFileLogging(on) {
+  const next = !!on;
+  if (next === fileOn) return;
+  if (!next) flushSync();
+  fileOn = next;
+  if (!next) return;
+  clearLog();
+  queue = getLines().map((r) => `${r.line}\n`);
+  scheduleFlush();
+}
+
+const isFileLogging = () => fileOn;
+/** Where event and error lines go as they happen: the Debug console. */
+function setConsoleSink(fn) { consoleSink = fn; }
+/** The event and error lines kept so far, for a window that has just loaded. */
+const consoleLines = () => notable.map((r) => r.line);
+/** Both rings, oldest first. */
+function getLines() {
+  return [...notable, ...detail].sort((a, b) => a.n - b.n).map(({ level, line }) => ({ level, line }));
+}
+
+/** "Save log": write the memory ring into `dir`. Returns the file. */
+function saveLog(dir, now = new Date()) {
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+  const file = path.join(dir, `mvp-echo-toolbar-log-${stamp}.txt`);
+  fs.writeFileSync(file, `${getLines().map((r) => r.line).join('\n')}\n`);
+  return file;
 }
 
 /**
@@ -119,4 +203,7 @@ function getLogPath() {
   return logPath;
 }
 
-module.exports = { log, clearLog, getLogPath, flushSync };
+module.exports = {
+  log, clearLog, getLogPath, flushSync,
+  setFileLogging, isFileLogging, setConsoleSink, consoleLines, getLines, saveLog,
+};

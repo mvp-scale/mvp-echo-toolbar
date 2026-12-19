@@ -6,7 +6,10 @@ const fs = require('fs');
 const { EngineManager } = require('../stt/engine-manager');
 const TrayManager = require('./tray-manager');
 const { createNotices } = require('./notices');
-const { log, clearLog, getLogPath, flushSync } = require('./logger');
+const {
+  log, clearLog, getLogPath, flushSync, setFileLogging, isFileLogging, setConsoleSink, consoleLines, saveLog,
+} = require('./logger');
+const { popupNotice } = require('./notice-advice');
 const { modelDir } = require('./model-store');
 const { createModelIpc } = require('./model-ipc');
 const { createModelSelection } = require('./model-selection');
@@ -26,7 +29,7 @@ const { switchOn, switchesOff, RENDERER_ARG } = require('./switches');
 const { fitPopup, popupWorkAreaHeight } = require('./popup-size');
 const { displayPaths } = require('./app-paths');
 const { writeJsonAtomic, readJsonWithBackup } = require('../stt/atomic-json');
-const { loadConfigJson } = require('../stt/config-store');
+const { createConfigReader } = require('../stt/config-store');
 const {
   UNRESPONSIVE_RECOVERY_MS, QUIT_WATCHDOG_MS,
   createRebuildBudget, invalidConfigKeys, sanitizeAppConfig, registerShortcut, shortcutDisplayLabel,
@@ -129,6 +132,9 @@ const DEFAULT_SHORTCUT = 'CommandOrControl+Alt+Z';
 /** Z records; X is the live version that types into the focused app (3.2.4). Was Ctrl+Alt+Shift+Z before 3.2.4. */
 const DEFAULT_LIVE_SHORTCUT = 'CommandOrControl+Alt+X';
 
+/** Reads app-config.json again only when the file has changed. Built on first use. */
+let configReader = null;
+
 /** @returns {{config: object, source: string}} `source` as in readJsonWithBackup. */
 function readAppConfig() {
   const configPath = path.join(app.getPath('userData'), 'app-config.json');
@@ -137,12 +143,14 @@ function readAppConfig() {
   };
 
   // A damaged file is copied aside first: the next save replaces it.
-  const { value, source } = loadConfigJson(configPath, 'app-config.json');
+  configReader ??= createConfigReader(configPath, 'app-config.json');
+  const { value, source, fresh } = configReader();
   if (value) {
     // Merge with defaults so new keys are always present
     const { config, invalid } = sanitizeAppConfig(value, defaults);
-    if (invalid.length) log(`app-config.json: invalid value for ${invalid.join(', ')}; using the default`);
-    log('Loaded app config: ' + JSON.stringify(config));
+    // Said once per change of the file, not once per key press.
+    if (fresh && invalid.length) log(`app-config.json: invalid value for ${invalid.join(', ')}; using the default`);
+    if (fresh) log('Loaded app config: ' + JSON.stringify(config));
     return { config, source };
   }
   // Only a missing file gets the defaults written.
@@ -205,8 +213,9 @@ if (typeof app.setAppUserModelId === 'function') app.setAppUserModelId('com.mvpe
 
 // ── Startup Cleanup (Boy Scout: leave no trace) ──
 
-// Fresh log file each session
+// Fresh log file each session, only with `logging: true` in app-config.json (restart to apply).
 clearLog();
+setFileLogging(loadAppConfig().logging === true);
 
 // Sweep orphaned audio temp files from previous sessions
 try {
@@ -219,19 +228,19 @@ try {
   }
 } catch (_e) { /* ignore */ }
 
-log(`MVP-Echo Toolbar: Starting, log file: ${logPath}`);
+log.event(`MVP-Echo Toolbar: Starting, log file: ${isFileLogging() ? logPath : 'off'}`);
 // Print where config actually lands. engine-state.json was reported missing
 // from %APPDATA%\mvp-echo-toolbar while the legacy configs were being READ from
 // there successfully — a contradiction that no amount of reasoning at a
 // distance resolved, so the app now states the path it resolves.
-log(`MVP-Echo Toolbar: userData = ${app.getPath('userData')}`);
+log.event(`MVP-Echo Toolbar: userData = ${app.getPath('userData')}`);
 
 // Diagnostics: announce status + start a fresh diagnostics file when enabled.
 if (DIAG_ENABLED) {
   try { fs.writeFileSync(diagPath, `# MVP-Echo diagnostics — session start ${new Date().toISOString()}\n`); } catch (_e) { /* ignore */ }
-  log(`MVP-Echo Toolbar: DIAGNOSTICS ON → ${diagPath}`);
+  log.event(`MVP-Echo Toolbar: DIAGNOSTICS ON → ${diagPath}`);
 } else {
-  log('MVP-Echo Toolbar: diagnostics OFF (launch with --diag or MVP_DEBUG=1 to enable)');
+  log.event('MVP-Echo Toolbar: diagnostics OFF (launch with --diag or MVP_DEBUG=1 to enable)');
 }
 
 
@@ -290,7 +299,7 @@ let liveGate = null;
 
 // ── Automatic behaviour. Off switches: ./switches.js ──
 const offAtStartup = switchesOff();
-log(`Automatic behaviour switches: ${offAtStartup.length ? `OFF: ${offAtStartup.join(', ')}` : 'all on'}`);
+log.event(`Automatic behaviour switches: ${offAtStartup.length ? `OFF: ${offAtStartup.join(', ')}` : 'all on'}`);
 // Rebuilding a lost capture window, at most 3 times per 10 minutes.
 const CAPTURE_RECOVERY_ENABLED = switchOn('captureRecovery');
 // Forcing the process out when a quit stalls.
@@ -466,7 +475,8 @@ function forwardConsole(win, label) {
     if (!isWarnOrError) return;
 
     const where = source ? ` (${source}:${line})` : '';
-    log(`[console:${label}:${level}] ${message}${where}`);
+    // The capture window's own console is the Debug console: not sent back to it.
+    (label === 'capture' ? log.fromRenderer : log)(`[console:${label}:${level}] ${message}${where}`);
   });
 }
 
@@ -757,6 +767,9 @@ function createHiddenWindow() {
     // Chromium's error page also "finishes loading".
     if (hiddenWindow !== win || loadFailed) return;
     captureState = 'up';
+    // What was said before this window could listen, then every later line.
+    for (const line of consoleLines()) win.webContents.send('log:console', line);
+    consoleWindow = win;
     if (engineInitialized) trayManager.showBaseline();
     else onLateCaptureUp?.();
   });
@@ -1360,7 +1373,7 @@ app.whenReady().then(async () => {
     log(`Global shortcut ${shortcutLabel} registration failed - another application may be using it. ` +
         'Rechecked on resume, unlock and a second launch.');
   } else {
-    log(`Global shortcut ${shortcutLabel} registered successfully`);
+    log.event(`Global shortcut ${shortcutLabel} registered successfully`);
   }
 
   // The live key goes through the same registration and failure path. It never
@@ -1382,7 +1395,7 @@ app.whenReady().then(async () => {
           `using ${liveRegistration.accelerator}`);
     }
     trayManager.setLiveHotkeyProblem(liveRegistration.registered ? null : liveShortcutLabel);
-    log(liveRegistration.registered
+    (liveRegistration.registered ? log.event : log)(liveRegistration.registered
       ? `Global live shortcut ${liveShortcutLabel} registered successfully`
       : `Global live shortcut ${liveShortcutLabel} registration failed - another application may be using it. ` +
         'Rechecked on resume, unlock and a second launch.');
@@ -1418,7 +1431,12 @@ app.whenReady().then(async () => {
   // popup had no state channel at all and fabricated the status it displayed;
   // the renderer kept its own copy of "which model is selected" that could sit
   // 42 seconds stale. One writer in main, broadcast to all readers.
+  let loggedState = null;
   engineManager.setStateBroadcaster((state) => {
+    // One line when the state or the model changes (download percentages do not).
+    const status = state.status === 'unknown' && state.engine !== 'webgpu' ? 'ready' : state.status;
+    const line = `State: ${status} · ${state.modelId} · ${state.engine}`;
+    if (line !== loggedState) { loggedState = line; log.event(line); }
     for (const win of [hiddenWindow, popupWindow, welcomeWindow]) {
       if (win && !win.isDestroyed()) {
         try { win.webContents.send('engine:state', state); } catch (_e) { /* window going away */ }
@@ -1427,12 +1445,12 @@ app.whenReady().then(async () => {
   });
 
   const engineStatus = await engineManager.initializeAndSignalReady();
-  log('EngineManager initialized: ' + JSON.stringify(engineStatus));
+  log.event('EngineManager initialized: ' + JSON.stringify(engineStatus));
 
   engineInitialized = true;
   // The window may have been lost while the engine was initializing.
   if (captureState === 'up') trayManager.showBaseline();
-  log('MVP-Echo Toolbar: Engine ready');
+  log.event('MVP-Echo Toolbar: Engine ready');
 
   // The launch check marks the catalog for the selected model (damaged / missing)
   // from file sizes alone. It never changes the selection and never downloads.
@@ -1659,12 +1677,15 @@ ipcMain.handle('popup:set-height', async (_event, height) => {
 });
 
 // The paths Help and Debug show.
-ipcMain.handle('app:get-paths', async () => displayPaths({
-  platform: process.platform,
-  appData: app.getPath('appData'),
-  tmp: require('os').tmpdir(),
-  config: path.join(app.getPath('userData'), 'app-config.json'),
-  log: getLogPath(),
+ipcMain.handle('app:get-paths', async () => ({
+  ...displayPaths({
+    platform: process.platform,
+    appData: app.getPath('appData'),
+    tmp: require('os').tmpdir(),
+    config: path.join(app.getPath('userData'), 'app-config.json'),
+    log: getLogPath(),
+  }),
+  logging: isFileLogging(),
 }));
 
 // Hide popup
@@ -1719,7 +1740,29 @@ ipcMain.handle('debug:open-devtools', async () => {
 
 // Debug: receive log messages from capture window renderer
 ipcMain.handle('debug:renderer-log', async (_event, message) => {
-  log(`[capture] ${message}`);
+  log.fromRenderer(`[capture] ${message}`);
+});
+
+// Debug: "Save log" writes the lines kept in memory to the Downloads folder.
+ipcMain.handle('debug:save-log', async () => {
+  try {
+    return { success: true, path: saveLog(app.getPath('downloads')) };
+  } catch (e) {
+    log('Save log failed: ' + (e && e.message));
+    return { success: false, error: (e && e.message) || 'could not write the file' };
+  }
+});
+
+// The popup's error banner: what the tray says, plus what to do (notice-advice.js).
+ipcMain.handle('notice:get', async () => popupNotice(trayManager.problem));
+trayManager.onProblem((text) => {
+  if (popupWindow && !popupWindow.isDestroyed()) popupWindow.webContents.send('notice:changed', popupNotice(text));
+});
+
+// Main's event and error lines, as they happen, to the Debug console.
+let consoleWindow = null;
+setConsoleSink((line) => {
+  if (consoleWindow && !consoleWindow.isDestroyed()) consoleWindow.webContents.send('log:console', line);
 });
 
 // Welcome screen preference handlers

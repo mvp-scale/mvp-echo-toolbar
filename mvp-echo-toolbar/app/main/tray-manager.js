@@ -40,6 +40,9 @@ const DETAILS = {
   pressUnconfirmed: 'Hotkey press not confirmed: check the recording icon before pressing again',
 };
 
+/** States that are a problem the user should read about, in the popup too. */
+const PROBLEM_STATES = new Set(['error', 'failed', 'unavailable']);
+
 /** Windows cuts a tray tooltip off after this many characters. */
 const MAX_TOOLTIP = 127;
 
@@ -65,6 +68,11 @@ class TrayManager {
     this.notice = null;
     /** True until the next state change: the tooltip carries the notice. */
     this.noticeFresh = false;
+    /** The problem the popup shows: a passing one (until the next recording), else the standing one. */
+    this.problem = null;
+    this.passingProblem = null;
+    this.standingProblem = null;
+    this.problemListener = null;
     this.doneTimeout = null;
     this.onTogglePopup = null;
     this.onQuit = null;
@@ -190,10 +198,38 @@ class TrayManager {
     this._render();
   }
 
+  /** Told the popup's problem text, or null, whenever it changes. */
+  onProblem(listener) {
+    this.problemListener = listener;
+  }
+
+  _publishProblem() {
+    const next = this.passingProblem ?? this.standingProblem;
+    if (next === this.problem) return;
+    this.problem = next;
+    this.problemListener?.(next);
+  }
+
+  _trackProblem(state, detail, isBaseline) {
+    const text = PROBLEM_STATES.has(state) ? (detail || STATES[state].tooltip.replace(/^MVP-Echo - /, '')) : null;
+    if (isBaseline) this.standingProblem = text;
+    else if (text) this.passingProblem = text;
+    // A new recording is a new action. A recovery or a success ends an error, but not a
+    // notice: main says "the recording was lost" and starts rebuilding in the same breath.
+    else if ((state === 'recording' && this.state !== 'recording')
+      || (['starting', 'done'].includes(state) && this.passingProblem !== this.notice)
+      || this.passingProblem === DETAILS.pressUnconfirmed) {
+      this.passingProblem = null;
+    }
+    this._publishProblem();
+  }
+
   /** A notice the OS cannot suppress: in the tooltip until the state moves on, and in the menu. */
   setNotice(text) {
     this.notice = text || null;
     this.noticeFresh = !!this.notice;
+    this.passingProblem = this.notice;
+    this._publishProblem();
     if (!this.tray) return;
     this.updateContextMenu();
     this._render();
@@ -209,24 +245,27 @@ class TrayManager {
   setBaseline(state, detail) {
     if (!STATES[state]) return;
     this.baseline = { state, detail };
-    this.setState(state, detail);
+    this.setState(state, detail, true);
   }
 
   /** Main's way back to normal. It must not assume that normal means Ready. */
   showBaseline() {
-    this.setState(this.baseline.state, this.baseline.detail);
+    this.setState(this.baseline.state, this.baseline.detail, true);
   }
 
   /** The capture window is gone, and so is what it last reported. */
   resetBaseline() {
     this.baseline = { state: 'ready' };
+    this.standingProblem = null;
+    this._publishProblem();
   }
 
   /**
    * Update tray state (icon + tooltip)
    */
-  setState(state, detail) {
+  setState(state, detail, isBaseline = false) {
     if (!this.tray || !STATES[state]) return;
+    this._trackProblem(state, detail, isBaseline);
 
     // Clear any pending done->ready timeout
     if (this.doneTimeout) {

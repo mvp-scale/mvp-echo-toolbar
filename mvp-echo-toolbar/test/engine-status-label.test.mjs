@@ -204,7 +204,7 @@ describe('statusLabel — a download is not a load', () => {
 
 // ── The footer names the model by its compact catalog name, never its id ──
 
-const { footerLines, modelNameFor } = await import('../app/renderer/app/engine-status-label.ts');
+const { footerLine, modelNameFor } = await import('../app/renderer/app/engine-status-label.ts');
 const CATALOG = [{ id: 'local-fast', short: 'Parakeet 110m', label: 'Parakeet TDT 110m (CPU)', group: 'cpu' }, { id: 'no-short', short: null, label: 'Long Label', group: 'webgpu' }];
 
 describe('the compact model name in the footer', () => {
@@ -217,12 +217,18 @@ describe('the compact model name in the footer', () => {
   test('before the catalog has answered a local id is left out, not shown raw', () => {
     const state = rec({ engine: 'local', modelId: 'local-fast' });
     assert.strictEqual(modelNameFor(state, []), null);
-    assert.strictEqual(footerLines(state, []).recorded, '… · CPU');
+    assert.strictEqual(footerLine(state, []).text, 'Ready · … · CPU');
   });
 
-  test('an unhealthy engine keeps its own sentence as the state', () => {
-    const state = rec({ engine: 'local', status: 'failed' });
-    assert.strictEqual(footerLines(state, CATALOG).state, statusLabel(state).label);
-    assert.strictEqual(footerLines(state, CATALOG).tone, 'error');
+  test('the state is one short word, as the state machine has it', () => {
+    const word = (o) => footerLine(rec({ engine: 'webgpu', modelId: 'no-short', ...o }), CATALOG).text.split(' · ')[0];
+    assert.strictEqual(word({ status: 'ready' }), 'Ready');
+    assert.strictEqual(word({ status: 'loading' }), 'Loading');
+    assert.strictEqual(word({ status: 'downloading', progress: { pct: 47 } }), 'Downloading 47%');
+    assert.strictEqual(word({ status: 'downloading', progress: null }), 'Downloading');
+    assert.strictEqual(word({ status: 'failed' }), 'Failed');
+    assert.strictEqual(word({ status: 'unusable' }), 'Unavailable');
+    assert.strictEqual(word({ status: 'unknown' }), 'Starting');
+    assert.strictEqual(footerLine(rec({ engine: 'local', status: 'failed' }), CATALOG).tone, 'error');
   });
 });

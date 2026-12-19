@@ -41,7 +41,7 @@ export default function TranscriptionDisplay({ text, processingTime, onCopy, dic
           <div className="flex items-center gap-2 mb-1">
             {processingTime && (
               <span className="text-[9px] px-1.5 py-0.5 bg-purple-100 text-purple-700 rounded-full font-medium">
-                {processingTime}ms
+                {Math.round(processingTime)}ms
               </span>
             )}
             {copied && (

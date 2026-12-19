@@ -33,8 +33,12 @@ export function policyWords(preset: EmitPreset, history: string[][]): string[] {
 export interface LiveEmitter {
   /** A new decode of the open utterance. Returns the newly released words. */
   partial(words: string[]): string[];
-  /** The utterance ended with these words: only what is missing is appended. */
-  commit(words: string[]): string[];
+  /**
+   * The utterance ended with these words: only what is missing is appended.
+   * `more`: the utterance was cut short of the audio already decoded, so words released past
+   * the cut stay released (they open the next utterance) and are not appended again.
+   */
+  commit(words: string[], more?: boolean): string[];
   /** Words of the open utterance already released. */
   released(): number;
   /** Everything released so far, in order. */
@@ -55,10 +59,10 @@ export function createLiveEmitter(preset: EmitPreset): LiveEmitter {
       stream.push(...fresh);
       return fresh;
     },
-    commit(words) {
+    commit(words, more = false) {
       const fresh = words.slice(open.length);
       stream.push(...fresh);
-      open = [];
+      open = more ? open.slice(words.length) : [];
       history = [];
       return fresh;
     },

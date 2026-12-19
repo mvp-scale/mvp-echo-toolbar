@@ -107,12 +107,13 @@ describe('model cache prep is bounded', () => {
 });
 
 describe('Phase 0 — t_load', () => {
+  // Detail lines are not printed: they are read where main receives them.
   const capture = async (fn) => {
     const lines = [];
-    const orig = { info: console.info, error: console.error };
-    console.info = (l) => lines.push(String(l));
+    const saved = { window: globalThis.window, error: console.error };
+    globalThis.window = { ...saved.window, electron: { ipcRenderer: { invoke: async (_channel, l) => { lines.push(String(l)); } } } };
     console.error = () => {};
-    try { await fn(); } finally { Object.assign(console, orig); }
+    try { await fn(); } finally { console.error = saved.error; globalThis.window = saved.window; }
     return lines.filter((l) => l.startsWith('[timing] t_load '));
   };
   for (const ok of [true, false]) {

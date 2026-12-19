@@ -81,6 +81,7 @@ const APP_CONFIG_RULES = {
   micReadinessMode: (v) => v === 'keep-ready' || v === 'release-each',
   micIdleReleaseMs: (v) => Number.isFinite(v) && v > 0,
   livePreviewWindow: (v) => typeof v === 'boolean',
+  logging: (v) => typeof v === 'boolean',
   hiddenModels: (v) => v === null || (Array.isArray(v) && v.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 200)),
 };
 

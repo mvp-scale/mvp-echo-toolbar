@@ -7,7 +7,7 @@ import assert from 'node:assert';
 import { row } from './model-picker-fixtures.mjs';
 
 const view = await import('../app/renderer/app/model-catalog-view.ts');
-const { footerLines } = await import('../app/renderer/app/engine-status-label.ts');
+const { footerLine } = await import('../app/renderer/app/engine-status-label.ts');
 const { popupHeight, POPUP_MIN_HEIGHT } = await import('../app/renderer/app/popup-height.ts');
 
 const r = (stars, text) => ({ stars, text });
@@ -80,23 +80,28 @@ describe('normalizeSelection: two choices', () => {
   });
 });
 
-describe('footerLines', () => {
+describe('footerLine', () => {
   const names = [{ id: 'webgpu-a', short: 'Fluid Mini', group: 'webgpu' }, { id: 'local-b', short: 'Parakeet v2', group: 'cpu' }];
   const state = { rev: 1, engine: 'webgpu', modelId: 'webgpu-a', status: 'ready', recordedModelId: 'webgpu-a', liveModelId: 'local-b' };
 
-  test('the state, then each mode\'s model and where it runs', () => {
-    assert.deepStrictEqual(footerLines(state, names), { state: 'Ready', tone: 'ok', recorded: 'Fluid Mini · GPU', live: 'Parakeet v2 · CPU' });
+  test('one line: state, the model of the chosen view (Recorded by default), where it runs', () => {
+    assert.deepStrictEqual(footerLine(state, names), { text: 'Ready · Fluid Mini · GPU', tone: 'ok' });
+    assert.strictEqual(footerLine(state, names, 'live').text, 'Ready · Parakeet v2 · CPU');
   });
 
-  test('an old record without choices names the one model for both; a server model is its own name; no raw local id', () => {
-    const old = footerLines({ ...state, recordedModelId: undefined, liveModelId: undefined }, names);
-    assert.deepStrictEqual([old.recorded, old.live], ['Fluid Mini · GPU', 'Fluid Mini · GPU']);
-    assert.strictEqual(footerLines({ ...state, liveModelId: 'whisper-large' }, names).live, 'whisper-large · Server');
-    assert.strictEqual(footerLines({ ...state, liveModelId: 'local-unknown' }, names).live, '… · CPU');
+  test('an old record without choices names the one model; a server model is its own name; no raw local id', () => {
+    assert.strictEqual(footerLine({ ...state, recordedModelId: undefined, liveModelId: undefined }, names, 'live').text, 'Ready · Fluid Mini · GPU');
+    assert.strictEqual(footerLine({ ...state, liveModelId: 'whisper-large' }, names, 'live').text, 'Ready · whisper-large · Server');
+    assert.strictEqual(footerLine({ ...state, liveModelId: 'local-unknown' }, names, 'live').text, 'Ready · … · CPU');
+  });
+
+  test('the live view\'s CPU model waits for nothing while the GPU model loads', () => {
+    assert.strictEqual(footerLine({ ...state, status: 'loading' }, names, 'live').text, 'Ready · Parakeet v2 · CPU');
+    assert.strictEqual(footerLine({ ...state, status: 'loading' }, names).text, 'Loading · Fluid Mini · GPU');
   });
 
   test('no record yet: connecting, and nothing invented', () => {
-    assert.deepStrictEqual(footerLines(null, names), { state: 'Connecting…', tone: 'idle', recorded: '…', live: '…' });
+    assert.deepStrictEqual(footerLine(null, names), { text: 'Connecting…', tone: 'idle' });
   });
 });
 

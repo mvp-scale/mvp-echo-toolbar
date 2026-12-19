@@ -1,24 +1,20 @@
-import type { FooterLines } from '../engine-status-label';
+import type { FooterLine } from '../engine-status-label';
 
 /**
- * Two status lines (the state and each hotkey's model and where it runs), then
- * Debug and Settings. Nothing here is assumed: it all comes from the engine record.
+ * One status line (state, model, CPU or GPU), then Debug and Settings. Nothing
+ * here is assumed: it all comes from the engine record.
  */
-export default function Footer({ lines, view, onDebug, onSettings }: {
-  lines: FooterLines;
+export default function Footer({ line, view, onDebug, onSettings }: {
+  line: FooterLine;
   view: string;
   onDebug: () => void;
   onSettings: () => void;
 }) {
   return (
     <div className="foot">
-      <span className={`l ${lines.tone}`} title={`${lines.state} · Recorded: ${lines.recorded}\nLive: ${lines.live}`}>
+      <span className={`l ${line.tone}`} title={line.text}>
         <span className="dot" />
-        <span className="lines">
-          <b>{lines.state}</b> · Recorded: {lines.recorded}
-          <br />
-          Live: {lines.live}
-        </span>
+        <span className="lines">{line.text}</span>
       </span>
       <span className="r">
         <button type="button" className={view === 'debug' ? 'on' : ''} onClick={onDebug}>Debug</button>

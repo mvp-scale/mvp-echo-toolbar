@@ -42,12 +42,10 @@ export function modelNameFor(
 
 export interface FooterName { id: string; short?: string | null; label?: string | null; group?: string }
 
-export interface FooterLines {
-  state: string;
+export interface FooterLine {
+  /** `Ready · Redux · GPU`: state, the chosen view's model, where it runs. */
+  text: string;
   tone: StatusTone;
-  /** `Fluid Mini · GPU` */
-  recorded: string;
-  live: string;
 }
 
 const GROUP_NAMES: Record<string, string> = { cpu: 'CPU', webgpu: 'GPU', server: 'Server' };
@@ -62,18 +60,34 @@ function footerChoice(modelId: string | undefined, entries: ReadonlyArray<Footer
   return `${name} · ${GROUP_NAMES[group] ?? group}`;
 }
 
-/** The popup footer: the state, then what each hotkey uses and where it runs. */
-export function footerLines(
+/** The state in one word, as the engine record has it. */
+function stateWord(state: EngineStateRecord): string {
+  switch (state.status) {
+    case 'ready': return 'Ready';
+    case 'loading': return 'Loading';
+    case 'downloading': {
+      const pct = state.progress?.pct;
+      return Number.isFinite(pct) ? `Downloading ${pct}%` : 'Downloading';
+    }
+    case 'failed': return 'Failed';
+    case 'unusable': return 'Unavailable';
+    // Only the GPU engine has anything to load.
+    default: return state.engine === 'webgpu' ? 'Starting' : 'Ready';
+  }
+}
+
+/** The popup footer: one line for the Recorded or Live model. */
+export function footerLine(
   state: (EngineStateRecord & { recordedModelId?: string; liveModelId?: string }) | null,
   entries: ReadonlyArray<FooterName> | null | undefined,
-): FooterLines {
-  const { label, tone } = statusLabel(state);
-  return {
-    state: label,
-    tone,
-    recorded: footerChoice(state?.recordedModelId ?? state?.modelId, entries),
-    live: footerChoice(state?.liveModelId ?? state?.modelId, entries),
-  };
+  mode: 'recorded' | 'live' = 'recorded',
+): FooterLine {
+  if (!state) return { text: 'Connecting…', tone: 'idle' };
+  const modelId = (mode === 'live' ? state.liveModelId : state.recordedModelId) ?? state.modelId;
+  const choice = footerChoice(modelId, entries);
+  // The record is about the resident model. Another view's CPU or server model loads nothing.
+  if (modelId !== state.modelId && !choice.endsWith(' · GPU')) return { text: `Ready · ${choice}`, tone: 'ok' };
+  return { text: `${stateWord(state)} · ${choice}`, tone: statusLabel(state).tone };
 }
 
 const ENGINE_NAMES: Record<string, string> = {
