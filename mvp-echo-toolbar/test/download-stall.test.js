@@ -19,7 +19,7 @@ const tmpdir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-stall-'));
 // Real disk writes happen between chunks, so yield real time (captured before
 // any test fakes the clock), not a fixed number of event-loop turns.
 const realSetTimeout = setTimeout;
-const flush = () => new Promise((r) => realSetTimeout(r, 40));
+const flush = () => new Promise((r) => realSetTimeout(r, 500));
 // Under CPU load a fixed flush can end before the disk write does (C9): wait on the result.
 async function settle(out, ms = 3000) {
   for (let waited = 0; !out.done && waited < ms; waited += 20) await new Promise((r) => realSetTimeout(r, 20));
@@ -35,13 +35,19 @@ const head = (len, ranges = false) => ({
 });
 /** A body whose chunks are released by the test. */
 function manualBody() {
-  const queue = []; let wake = null;
+  const queue = []; let wake = null; let waiting = false;
   return {
-    push(chunk) { queue.push(chunk); wake?.(); },
-    end() { queue.push(null); wake?.(); },
+    push(chunk) { waiting = false; queue.push(chunk); wake?.(); },
+    end() { waiting = false; queue.push(null); wake?.(); },
+    /** Resolves once the downloader has written what it was given and asks for more. */
+    async idle() {
+      for (let i = 0; i < 1000 && !waiting; i++) await new Promise((r) => realSetTimeout(r, 10));
+      assert.ok(waiting, 'the download never came back for the next chunk');
+    },
     async *[Symbol.asyncIterator]() {
       for (;;) {
-        while (!queue.length) await new Promise((r) => { wake = r; });
+        while (!queue.length) { waiting = true; await new Promise((r) => { wake = r; }); }
+        waiting = false;
         const c = queue.shift();
         if (c === null) return;
         yield c;
@@ -63,12 +69,12 @@ describe('stall timer', () => {
         return { ok: true, status: 200, body };
       },
     }));
-    await flush();
+    await body.idle();
     t.mock.timers.tick(STALL - 1); await flush();
     assert.strictEqual(out.done, false);
     t.mock.timers.tick(1);
     // closing and removing the .part is real disk I/O: wait for it, however slow the disk
-    for (let i = 0; i < 500 && !out.done; i++) await flush();
+    await settle(out);
     assert.match(out.error.message, /timed out/);
     assert.strictEqual(signal.aborted, true);
     assert.strictEqual(fs.existsSync(`${dest}.part`), false);
@@ -81,12 +87,12 @@ describe('stall timer', () => {
     const out = watch(downloadFile('u', dest, {
       fetchImpl: async (_u, init) => (init.method === 'HEAD' ? head(5) : { ok: true, body }),
     }));
-    await flush();
+    await body.idle();
     for (let i = 0; i < 5; i++) {
       t.mock.timers.tick(STALL - 1);
-      body.push(Buffer.from([i])); await flush();
+      body.push(Buffer.from([i])); await body.idle();
     }
-    body.end(); await flush();
+    body.end(); await settle(out);
     assert.strictEqual(out.error, undefined);
     assert.strictEqual(out.value.bytes, 5);
   });
@@ -96,7 +102,7 @@ describe('stall timer', () => {
     const out = watch(downloadFile('u', path.join(tmpdir(), 'a'), {
       fetchImpl: async (_u, init) => (init.method === 'HEAD' ? head(4) : never()),
     }));
-    await flush(); t.mock.timers.tick(STALL); await flush();
+    await flush(); t.mock.timers.tick(STALL); await settle(out);
     assert.match(out.error.message, /timed out/);
   });
 
@@ -126,12 +132,12 @@ describe('stall timer', () => {
         return { ok: true, arrayBuffer: async () => new Uint8Array(4).buffer };
       },
     }));
-    await flush();
+    await first.idle();
     for (let i = 0; i < 4; i++) {
       t.mock.timers.tick(STALL - 1);
-      first.push(Buffer.from([i])); await flush();
+      first.push(Buffer.from([i])); await first.idle();
     }
-    first.end(); release(); await flush();
+    first.end(); release(); await settle(out);
     assert.strictEqual(out.value?.bytes, 8, out.error?.message);
   });
 
@@ -147,14 +153,14 @@ describe('stall timer', () => {
     for (let i = 0; i < 20; i++) {
       // In its own scope so the test itself keeps no strong reference.
       (() => { const c = new Uint8Array([i]); refs.push(new WeakRef(c)); body.push(c); })();
-      await flush();
+      await body.idle();
     }
     // A WeakRef stays strong until the turn that made it ends.
     await flush(); gc(); await flush(); gc();
     const held = refs.filter((r) => r.deref()).length;
     const midDownload = !out.done;
     // Finish first, so a failure here does not leave the stall timer running.
-    body.end(); await flush();
+    body.end(); await settle(out);
     assert.strictEqual(midDownload, true, 'measured mid-download');
     assert.ok(held <= 2, `${held} of ${refs.length} chunks still reachable`);
     assert.strictEqual(out.value?.bytes, 20, out.error?.message);
@@ -170,7 +176,7 @@ describe('stall timer', () => {
           () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))));
       },
     }));
-    await flush(); t.mock.timers.tick(STALL); await flush();
+    await flush(); t.mock.timers.tick(STALL); await settle(out);
     assert.ok(out.error instanceof DeadlineError, out.error?.message);
   });
 
@@ -186,7 +192,7 @@ describe('stall timer', () => {
         return { ok: false, status: 500 };
       },
     }));
-    await flush();
+    await settle(out);
     assert.match(out.error.message, /HTTP 500/);
     assert.strictEqual(signal.aborted, true);
     sibling.push(Buffer.alloc(4)); await flush();
@@ -201,7 +207,7 @@ describe('stall timer', () => {
       expectedBytes: 4,
       fetchImpl: async (_u, init) => (init.method === 'HEAD' ? head(2) : { ok: true, body: manualBody() }),
     }));
-    await flush(); t.mock.timers.tick(STALL); await flush();
+    await flush(); t.mock.timers.tick(STALL); await settle(out);
     assert.match(out.error.message, /timed out/);
     assert.strictEqual(fs.existsSync(`${dest}.part`), false);
   });
@@ -216,7 +222,7 @@ describe('stall timer', () => {
         gets += 1; return { ok: true, arrayBuffer: async () => new Uint8Array(2).buffer };
       },
     }));
-    await flush(); t.mock.timers.tick(DEADLINES.DOWNLOAD_HEAD_MS); await flush();
+    await flush(); t.mock.timers.tick(DEADLINES.DOWNLOAD_HEAD_MS); await settle(out);
     assert.match(out.error.message, /could not determine the size/);
     assert.ok(out.error instanceof DeadlineError, 'a timed-out HEAD must stay a timeout');
     assert.strictEqual(gets, 0);
@@ -245,7 +251,7 @@ describe('ensureModel after a stall', () => {
     };
     const first = watch(ensureModel('fp16', opts));
     const joined = watch(ensureModel('fp16', opts));
-    await flush(); t.mock.timers.tick(STALL); await flush();
+    await flush(); t.mock.timers.tick(STALL); await settle(first); await settle(joined);
     assert.match(first.error.message, /timed out/);
     assert.match(joined.error.message, /timed out/);
     assert.strictEqual(fs.existsSync(path.join(dir, 'done.bin')), true);
@@ -253,7 +259,7 @@ describe('ensureModel after a stall', () => {
 
     stall = false;
     const second = watch(ensureModel('fp16', opts));
-    await flush();
+    await settle(second);
     assert.strictEqual(second.error, undefined);
     assert.strictEqual(second.done, true);
     assert.strictEqual(gets, 2);
