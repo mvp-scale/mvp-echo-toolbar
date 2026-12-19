@@ -33,7 +33,11 @@ describe('MP-11 — abortAllDownloads', () => {
 
     downloader.abortAllDownloads('quit');
     // Synchronous: the process may exit before any catch block runs.
-    assert.ok(!fs.existsSync(`${dest}.part`) && !fs.existsSync(`${multiDest}.part`));
+    const left = [dest, multiDest].map((d) => `${d}.part`).filter((f) => fs.existsSync(f)).map((f) => {
+      try { fs.rmSync(f, { force: true }); return `${path.basename(f)}: second remove ok, exists=${fs.existsSync(f)}`; }
+      catch (e) { return `${path.basename(f)}: ${e.code}`; }
+    });
+    assert.deepStrictEqual(left, [], `left behind on ${process.platform} node ${process.version}`);
     const results = await outcomes;
     assert.deepStrictEqual(results.map((r) => r.status), ['rejected', 'rejected']);
     assert.match(results[0].reason.message, /aborted: quit/);

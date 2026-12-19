@@ -66,7 +66,9 @@ describe('stall timer', () => {
     await flush();
     t.mock.timers.tick(STALL - 1); await flush();
     assert.strictEqual(out.done, false);
-    t.mock.timers.tick(1); await flush();
+    t.mock.timers.tick(1);
+    // closing and removing the .part is real disk I/O: wait for it, however slow the disk
+    for (let i = 0; i < 500 && !out.done; i++) await flush();
     assert.match(out.error.message, /timed out/);
     assert.strictEqual(signal.aborted, true);
     assert.strictEqual(fs.existsSync(`${dest}.part`), false);

@@ -4,6 +4,7 @@
  * tokenizer.json) plus an onnxruntime-node dir in MVP_ORT_NODE_DIR, and is skipped, with a reason,
  * otherwise. Never prints transcript text.
  */
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -124,7 +125,7 @@ test('model run (ORT-Web wasm EP in Node, Linux): reference clip in WER budget, 
   assert.equal((await m.transcribe(new Float32Array(48000), 16000)).text.trim(), '');
   const W = await import('../scripts/wine-check.mjs');
   const { readWav16k } = await import('../app/stt/adapters/loaders/fluid-mini-ort.mjs');
-  const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const r = await m.transcribe(readWav16k(new Uint8Array(fs.readFileSync(REPO + '/test/fixtures/wine-ref/ref.wav'))), 16000);
   const w = W.wer(fs.readFileSync(REPO + '/test/fixtures/wine-ref/ref.txt', 'utf8'), r.text);
   assert.ok(w <= 0.15, `WER ${w.toFixed(3)}`);
