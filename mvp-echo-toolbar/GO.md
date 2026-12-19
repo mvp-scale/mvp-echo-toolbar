@@ -1,24 +1,18 @@
 # GO — MVP-Echo Toolbar
 
-_Saved 2026-12-18 · branch `dev` at `46d759b` (3.2.8, not pushed) · paths relative to this folder_
+_Saved 2026-12-19 · branch `dev`, 3.2.9 built from `a884c0d` (not pushed) · paths relative to this folder_
 
 ## Mission
 A local, private voice-to-text toolbar for Windows that is the best in the industry for speed, reliability and ease of use on CPU and GPU. Why: dictate into any window (cmd, browser forms, Windows apps) with models that run on his PC.
 
 ## Goal now
-He tests `dist/MVP-Echo Toolbar 3.2.8.exe` on his PC and collects feedback for the next version.
+He tests `dist/MVP-Echo Toolbar 3.2.9.exe` on his PC and collects feedback.
 
 ## Next step
-Collect his feedback into the list below; fix when he says the review is done.
+Collect his feedback; fix when he says the review is done.
 
-## Next version (refined 2026-12-19)
-1. Numbers a person reads are rounded (no long decimals on milliseconds).
-2. Footer is one compact line: model, CPU or GPU, state.
-3. Settings file re-read up to three times per key press (log clutter).
-4. Harmless engine warnings logged as errors.
-5. Some error notices show only on the tray icon, not in the toolbar.
-6. Logging (approved 2026-12-19): no log file unless `logging: true` in config. Console (Debug → Open console) shows only start-up, one line per dictation, state changes, errors; no periodic heartbeat. Last few hundred detail lines kept in memory, with a Save log button on Debug. Never any spoken text.
-- Works well: overall; live typing into the command prompt.
+## Next version
+- (empty)
 
 ## Watching (his call: change nothing, learn as we go)
 - Models and picker stay as they are; users hide what they do not want.
@@ -26,7 +20,7 @@ Collect his feedback into the list below; fix when he says the review is done.
 
 ## Unproven (needs his PC)
 - Nemotron runs live on his PC (seen 2026-12-18; spells numbers out; speed/VRAM not measured). Mic mute/sleep, pop-up notices on the portable exe, batched Redux on a real GPU.
-- Log: `%TEMP%\mvp-echo-toolbar-debug.log`
+- Logs: no file unless `"logging": true` in app-config.json; otherwise Debug → Save log (writes to Downloads).
 
 ## Rules that bite
 - No guessing: official docs plus real production examples first.
