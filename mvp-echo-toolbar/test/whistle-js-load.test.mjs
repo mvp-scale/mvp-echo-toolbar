@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { whistleFiles, registryRow } from '../_review/full-scan/probes/whistle-gpu/fetch-models.mjs';
+import { whistleFiles, registryRow } from '../testkit/whistle-models.mjs';
 import * as W from '../app/renderer/app/webgpu/loaders/whistle-js.ts';
 import { installFakeGpu } from './helpers/fake-gpu.mjs';
 installFakeGpu(); // a non-software adapter for the stub-ORT tests; the loaders refuse without one

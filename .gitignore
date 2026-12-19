@@ -118,3 +118,6 @@ mvp-echo-toolbar/vite.config.d.ts
 # relative to app/main. Ignored so it can't be mistaken for the real file.
 mvp-echo-toolbar/preload.js
 mvp-echo-toolbar/_review/full-scan/research/asr_results/final_handoff.zip
+
+# local symlink to the bundled model; CI downloads it
+mvp-echo-toolbar/sherpa_onnx_models

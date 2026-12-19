@@ -71,7 +71,7 @@ describe('contract: CPU loaders on the ORT WASM CPU EP', () => {
   });
 });
 
-describe('real shipped path: files from the registry row -> loader -> worker (Linux Node, ORT-Web wasm)', () => {
+describe('real shipped path: files from the registry row -> loader -> worker (Linux Node, ORT-Web wasm)', { skip: process.platform === 'win32' }, () => {
   const cache = cacheRoot();
   for (const { id, loader } of ROWS) {
     test(`${id}: ref clip WER, 0 words on silence, two runs equal`, { timeout: 900000 }, async () => {

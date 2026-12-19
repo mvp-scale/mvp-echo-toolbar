@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { parsePack, buildModelData } from '../app/renderer/app/webgpu/loaders/whistle-vendor/pack.mjs';
 import * as W from '../app/renderer/app/webgpu/loaders/whistle-js.ts';
-import { whistleFiles, publishedData } from '../_review/full-scan/probes/whistle-gpu/fetch-models.mjs';
+import { whistleFiles, publishedData } from '../testkit/whistle-models.mjs';
 
 // Published sha256 (HF API, mrfakename/whistle-ONNX rev 14fc92c)
 const PUB = {

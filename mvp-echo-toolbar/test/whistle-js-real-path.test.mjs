@@ -13,13 +13,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { whistleFiles } from '../_review/full-scan/probes/whistle-gpu/fetch-models.mjs';
+import { whistleFiles } from '../testkit/whistle-models.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ELECTRON = path.join(REPO, 'node_modules/electron/dist/electron');
 const ESBUILD = path.join(REPO, 'node_modules/.bin/esbuild');
 
-test('shipped loader on the file:// + loopback + ORT 1.30.0 /webgpu path (SwiftShader, software)', { timeout: 900000 }, async () => {
+test('shipped loader on the file:// + loopback + ORT 1.30.0 /webgpu path (SwiftShader, software)', { timeout: 900000, skip: process.platform !== 'linux' || !fs.existsSync(path.join(REPO, '_review/full-scan/probes/whistle-gpu/real-path/main.js')) }, async () => {
   assert.ok(fs.existsSync(ELECTRON), `electron binary missing: ${ELECTRON} (npm install)`);
   assert.ok(fs.existsSync(ESBUILD), `esbuild missing: ${ESBUILD} (npm install)`);
   const { dir } = await whistleFiles('fp32'); // fails when the files cannot be fetched and verified

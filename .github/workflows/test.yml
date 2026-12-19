@@ -42,6 +42,31 @@ jobs:
         sha=$(git rev-parse HEAD)
         echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
+    - name: Download build dependencies
+      shell: bash
+      working-directory: .
+      run: |
+        echo "=== Downloading build dependencies from release ==="
+        gh release download build-deps-v0.0.0 \
+          --pattern "mvp-echo-build-deps.zip" \
+          --dir /tmp
+        echo "=== Preparing target directories ==="
+        rm -rf mvp-echo-toolbar/sherpa-onnx-bin mvp-echo-toolbar/sherpa_onnx_models
+        mkdir -p mvp-echo-toolbar/sherpa-onnx-bin
+        mkdir -p mvp-echo-toolbar/sherpa_onnx_models/sherpa-onnx-nemo-parakeet-tdt_ctc-110m-en-int8
+        echo "=== Extracting to mvp-echo-toolbar/ ==="
+        # The Windows runner image no longer ships `unzip` (2026-12-15); bsdtar reads zip files.
+        if command -v unzip >/dev/null 2>&1; then
+          unzip -o /tmp/mvp-echo-build-deps.zip -d mvp-echo-toolbar/
+        else
+          "$SYSTEMROOT/System32/tar.exe" -xf /tmp/mvp-echo-build-deps.zip -C mvp-echo-toolbar/
+        fi
+        echo "=== Build dependencies ready ==="
+        ls -la mvp-echo-toolbar/sherpa-onnx-bin/
+        ls -la mvp-echo-toolbar/sherpa_onnx_models/sherpa-onnx-nemo-parakeet-tdt_ctc-110m-en-int8/
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
     - name: Set up Node.js
       uses: actions/setup-node@v4
       with:

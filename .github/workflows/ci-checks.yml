@@ -62,7 +62,7 @@ jobs:
     - run: npm install
     - name: Fetch pinned engines
       run: node scripts/fetch-engines.mjs
-    - name: wine-check logic run natively (no Wine): load proof, silence proof, reference clip WER
+    - name: "wine-check logic run natively (no Wine): load proof, silence proof, reference clip WER"
       run: node scripts/wine-check.mjs --native
 
   # Test-strategy class 1: the packaged exe was never launched by any test.
