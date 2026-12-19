@@ -1,18 +1,22 @@
 # GO — MVP-Echo Toolbar
 
-_Saved 2026-12-19 · branch `dev`, 3.2.9 built from `a884c0d` (not pushed) · paths relative to this folder_
+_Saved 2026-12-19 · branch `dev` pushed · 3.2.11 built by GitHub (run 50453578375) · paths relative to this folder_
 
 ## Mission
 A local, private voice-to-text toolbar for Windows that is the best in the industry for speed, reliability and ease of use on CPU and GPU. Why: dictate into any window (cmd, browser forms, Windows apps) with models that run on his PC.
 
 ## Goal now
-He tests `dist/MVP-Echo Toolbar 3.2.9.exe` on his PC and collects feedback.
+He tests `dist/MVP-Echo Toolbar 3.2.11.exe` on his PC and collects feedback.
 
 ## Next step
 Collect his feedback; fix when he says the review is done.
 
 ## Next version
 - (empty)
+
+## Open
+- Public release (Release to Main, then GitHub Release) waits for his word.
+- Windows: a cancelled download left a `.part` once in CI (cause unknown; the test now reports it).
 
 ## Watching (his call: change nothing, learn as we go)
 - Models and picker stay as they are; users hide what they do not want.
