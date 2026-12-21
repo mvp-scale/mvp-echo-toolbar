@@ -1,6 +1,7 @@
 // Deterministic Whistle GPU model files for tests and the rig. No ~/.cache, no silent skip.
 // Files come from the shipped registry row `webgpu-whistle-gpu` (pinned HF revision, size and
 // sha256 from the registry) into an OS-temp cache; a missing file that cannot be fetched THROWS.
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -11,6 +12,8 @@ export const ROW_ID = 'webgpu-whistle-gpu';
 // One folder per test process: the test runner starts each file in its own process, and two writers to one
 // folder delete each other's .part files (seen on the Windows runner). MVP_WHISTLE_TEST_CACHE still wins.
 export const CACHE = process.env.MVP_WHISTLE_TEST_CACHE || path.join(os.tmpdir(), `mvp-echo-whistle-gpu-models-${process.pid}`);
+// The per-process folder is ours alone: remove it when the process ends. An explicit MVP_WHISTLE_TEST_CACHE is the caller's.
+if (!process.env.MVP_WHISTLE_TEST_CACHE) process.on('exit', () => { try { fs.rmSync(CACHE, { recursive: true, force: true }); } catch { /* best effort */ } });
 
 export function registryRow() {
   const row = require('../app/stt/model-registry').get(ROW_ID);
@@ -34,7 +37,6 @@ export async function whistleFiles(variant = 'fp32', log = () => {}) {
 
 // Published .onnx.data files (test reference only; the app never downloads them). sha256 from the
 // HF API at the pinned revision (V 2026-12-17). Fetched into CACHE, verified, FAIL when unobtainable.
-import fs from 'node:fs';
 import crypto from 'node:crypto';
 const REV = '14fc92cb09ad5c271fe9a4ec4be70274790050d2';
 const DATA = {
