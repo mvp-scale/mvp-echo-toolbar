@@ -28,17 +28,15 @@ const REGISTRY = require('../../app/stt/model-registry.json');
 const ROWS = REGISTRY.models.map((m) => m.id);
 // Rows that ship a runtime but no way to get a working model here must fail with one line and change nothing.
 const BLOCKED = REGISTRY.models.filter((m) => ['unavailable', 'retired'].includes(m.status)).map((m) => m.id);
-// The picker (approved mock-up picker-v3) lists a row in a mode only when it can run there, and
+// The picker (approved mock-up picker-v3) lists the same rows in Recorded and in Live, and
 // tucks these under "N hidden" until the user shows them. Blocked rows are not listed at all.
 const HIDDEN_DEFAULT = ['local-cohere-nano', 'local-fluid-speech-pro', 'local-parakeet-redux', 'local-whistle',
   'webgpu-cohere-nano', 'webgpu-phonon-2.5-en', 'webgpu-whistle-gpu'];
 const SELECTABLE = ROWS.filter((id) => !BLOCKED.includes(id));
-const inMode = (id, mode) => REGISTRY.models.find((m) => m.id === id).ratings?.[mode]?.speed?.stars !== null;
-const listedIn = (mode) => SELECTABLE.filter((id) => inMode(id, mode));
-/** The mode a row's click is tested in: Recorded, unless it is a Live-only model. */
-const modeFor = (id) => (inMode(id, 'recorded') ? 'recorded' : 'live');
-/** Rows on a fresh card: the visible Recorded models and "Server URL…". */
-const FRESH_ROWS = listedIn('recorded').filter((id) => !HIDDEN_DEFAULT.includes(id)).length + 1;
+/** ONE selected model serves both modes: every selectable row is listed in both, and the switch moves no row. */
+const listedIn = () => SELECTABLE;
+/** Rows on a fresh card: the visible models and "Server URL…". */
+const FRESH_ROWS = listedIn().filter((id) => !HIDDEN_DEFAULT.includes(id)).length + 1;
 const sorted = (a) => [...a].sort();
 // The only rows whose load proof can pass on this box: Whistle through the (fake) Cactus runner.
 // Redux installs from its (fake) official archive, but its scaled files are not ONNX, so sherpa
@@ -90,10 +88,11 @@ async function settle(app, { timeout = 45000 } = {}) {
 function invariants(s, where) {
   const checked = s.rows.filter((r) => r.checked && r.id !== 'server-url');
   assert.strictEqual(checked.length, 1, `${where}: exactly one radio dot, got [${checked.map((r) => r.id)}]`);
-  assert.strictEqual(checked[0].id, s.sel.choices[s.mode], `${where}: radio dot (${checked[0].id}) must equal the ${s.mode} choice (${s.sel.choices[s.mode]})`);
+  assert.strictEqual(checked[0].id, s.sel.active.modelId, `${where}: radio dot (${checked[0].id}) must equal the one selected model (${s.sel.active.modelId}), in either tab`);
+  assert.ok(!('choices' in s.sel), `${where}: main holds no per-mode choices`);
   if (s.saved) {
-    assert.strictEqual(s.saved.modelId, s.sel.active.modelId, `${where}: saved resident model must equal the active model`);
-    assert.deepStrictEqual({ recorded: s.saved.recordedModelId, live: s.saved.liveModelId }, s.sel.choices, `${where}: saved choices must equal main's`);
+    assert.strictEqual(s.saved.modelId, s.sel.active.modelId, `${where}: the saved model must equal the active model`);
+    assert.deepStrictEqual(Object.keys(s.saved).filter((k) => /^(recorded|live)ModelId$/.test(k)), [], `${where}: the saved record names ONE model`);
   }
   assert.ok(!s.rows.some((r) => r.pending), `${where}: no row may stay pending`);
   assert.ok(!s.sel.pending, `${where}: no pending selection may remain`);
@@ -112,15 +111,12 @@ async function noStrayState(app, fh, where) {
 /** Click a row, wait for the outcome, return what happened. */
 async function clickAndSettle(app, id) {
   const start = await snapshot(app);
-  const { mode } = start;
-  const other = mode === 'recorded' ? 'live' : 'recorded';
-  const before = start.sel.choices[mode];
+  const before = start.sel.active.modelId;
   const t0 = Date.now();
   assert.ok(await L.clickRow(app, id), `row ${id} exists`);
   await L.sleep(60);
   const s = await settle(app);
-  const after = s.sel.choices[mode];
-  assert.strictEqual(s.sel.choices[other], start.sel.choices[other], `clicking ${id} in ${mode} must not move the ${other} choice`);
+  const after = s.sel.active.modelId;
   const row = s.rows.find((r) => r.id === id);
   const job = s.sel.jobs?.[id];
   const outcome = after === id && before !== id ? 'became-active' : before === id ? 'already-active' : 'unchanged';
@@ -210,28 +206,32 @@ launchSuite('app check (CPU start): real Electron app, real popup DOM', { remote
     await shot(app, 'settings-gpu-group', 'webgpu-whistle');
   });
 
-  test('the fresh list: default rows visible, the rest under "N hidden", radio dot on the Recorded choice, one line per row', async () => {
+  test('the fresh list: default rows visible, the rest under "N hidden", radio dot on the one selected model, one line per row', async () => {
     const { app } = ctx;
     const s = await settle(app);
     const ids = s.rows.map((r) => r.id);
-    assert.deepStrictEqual(sorted(ids), sorted([...listedIn('recorded').filter((id) => !HIDDEN_DEFAULT.includes(id)), 'server-url']));
-    assert.deepStrictEqual(sorted(await L.readHidden(app)), sorted(listedIn('recorded').filter((id) => HIDDEN_DEFAULT.includes(id))));
+    assert.deepStrictEqual(sorted(ids), sorted([...listedIn().filter((id) => !HIDDEN_DEFAULT.includes(id)), 'server-url']));
+    assert.deepStrictEqual(sorted(await L.readHidden(app)), sorted(listedIn().filter((id) => HIDDEN_DEFAULT.includes(id))));
     assert.strictEqual(s.sel.active.modelId, 'local-fast');
-    assert.deepStrictEqual(s.sel.choices, { recorded: 'local-fast', live: 'local-fast' });
     invariants(s, 'initial');
     for (const r of s.rows) assert.ok(r.name.length > 0 && r.name.length <= 28, `${r.id}: compact name "${r.name}"`);
     const buttons = await app.popup.eval(`[...document.querySelectorAll('[data-model-id], [data-hidden-id]')].flatMap((r) => [...r.querySelectorAll('button')].map((b) => (b.getAttribute('aria-label') || b.textContent).trim()))`);
     assert.ok(buttons.length > 0 && !buttons.some((t) => /Install|Verify/i.test(t)), 'no Install / Verify buttons in the list');
   });
 
-  test('every hidden row can be shown again; blocked rows are not listed in either mode', async () => {
+  test('every hidden row can be shown again; blocked rows are not listed in either mode; the switch moves no row and no radio', async () => {
     const { app } = ctx;
     await L.showAllHidden(app);
+    let order = null;
     for (const mode of ['live', 'recorded']) {
       assert.ok(await L.setMode(app, mode), `${mode} switch`);
-      const ids = (await L.readRows(app)).map((r) => r.id);
-      assert.deepStrictEqual(sorted(ids), sorted([...listedIn(mode), 'server-url']), `${mode}: the listed rows`);
+      const rows = await L.readRows(app);
+      const ids = rows.map((r) => r.id);
+      assert.deepStrictEqual(sorted(ids), sorted([...listedIn(), 'server-url']), `${mode}: the listed rows`);
       assert.deepStrictEqual(await L.readHidden(app), [], `${mode}: nothing left hidden`);
+      assert.deepStrictEqual(rows.filter((r) => r.checked).map((r) => r.id), ['local-fast'], `${mode}: the same radio`);
+      if (order) assert.deepStrictEqual(ids, order, 'the switch reorders nothing');
+      order = ids;
     }
   });
 
@@ -269,7 +269,6 @@ launchSuite('app check (CPU start): real Electron app, real popup DOM', { remote
   test('click each listed row: ready rows install and load, others fail with one line and change nothing', async () => {
     const { app, fh } = ctx;
     for (const id of SELECTABLE) {
-      assert.ok(await L.setMode(app, modeFor(id)));
       const r = await clickAndSettle(app, id);
       invariants(r.snapshot, `cpu-start click ${id}`);
       if (LOADS.includes(id)) {
@@ -284,7 +283,6 @@ launchSuite('app check (CPU start): real Electron app, real popup DOM', { remote
       if (id === 'local-fluid-speech-pro') await shot(app, 'row-failed-cpu', id);
       if (r.after !== 'local-fast') await clickAndSettle(app, 'local-fast');
     }
-    await L.setMode(app, 'recorded');
     const became = report.matrix.filter((m) => m.start === 'cpu' && m.row !== 'local-fast' && m.outcome === 'became-active').map((m) => m.row);
     assert.deepStrictEqual(became, LOADS, 'only the rows that can pass a real load proof here become active');
     await noStrayState(app, fh, 'after the cpu-start matrix');
@@ -293,13 +291,11 @@ launchSuite('app check (CPU start): real Electron app, real popup DOM', { remote
   test('blocked rows are refused by main too: one line, nothing downloaded, nothing changed', async () => {
     const { app, fh } = ctx;
     for (const id of BLOCKED) {
-      const before = (await snapshot(app)).sel.choices;
-      for (const mode of ['recorded', 'live']) {
-        const r = await app.popup.eval(`window.electron.model.select(${JSON.stringify(id)}, ${JSON.stringify(mode)})`);
-        assert.strictEqual(r.accepted, false, `${id}: a blocked row is refused`);
-        assert.ok(r.reason && !r.reason.includes('\n'), `${id}: says why`);
-      }
-      assert.deepStrictEqual((await settle(app)).sel.choices, before, `${id}: a blocked row changes nothing`);
+      const before = (await snapshot(app)).sel.active.modelId;
+      const r = await app.popup.eval(`window.electron.model.select(${JSON.stringify(id)})`);
+      assert.strictEqual(r.accepted, false, `${id}: a blocked row is refused`);
+      assert.ok(r.reason && !r.reason.includes('\n'), `${id}: says why`);
+      assert.strictEqual((await settle(app)).sel.active.modelId, before, `${id}: a blocked row changes nothing`);
       assert.strictEqual(fh.host.requestsFor(id).filter((q) => q.method === 'GET').length, 0, `${id}: a blocked row downloads nothing`);
     }
   });
@@ -376,10 +372,7 @@ launchSuite('app check (remote start): a saved server is the starting selection'
     invariants(s0, 'remote initial');
     await shot(app, 'remote-active', 'srv-a');
     for (const id of SELECTABLE) {
-      // A Live-only model is clicked in Live, after the server is chosen for Live too.
-      const mode = modeFor(id);
-      assert.ok(await L.setMode(app, mode));
-      if ((await snapshot(app)).sel.choices[mode] !== 'srv-a') await clickAndSettle(app, 'srv-a');
+      if ((await snapshot(app)).sel.active.modelId !== 'srv-a') await clickAndSettle(app, 'srv-a');
       const r = await clickAndSettle(app, id);
       invariants(r.snapshot, `remote-start click ${id}`);
       if (LOADS.includes(id)) {
@@ -389,7 +382,6 @@ launchSuite('app check (remote start): a saved server is the starting selection'
       report.matrix.push({ start: 'remote', row: id, outcome: r.outcome, activeAfter: r.after, ms: r.ms, line: r.status, phase: r.jobPhase, reason: r.jobReason });
       if (r.after !== 'srv-a') await clickAndSettle(app, 'srv-a');
     }
-    await L.setMode(app, 'recorded');
     await noStrayState(app, ctx.fh, 'after the remote-start matrix');
   });
 
@@ -485,7 +477,7 @@ const FAKE_MIC = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media
 /** Longer than the looped 6.6 s sample, so one whole pass is heard wherever the loop stood. */
 const SPEAK_MS = 8500;
 
-describe('app check: card views, per-mode choices across a restart, dictation from a fake microphone', { skip: missing.length ? `prerequisites missing: ${missing.join(', ')}` : false, timeout: 300000 }, () => {
+describe('app check: card views, ONE model for both modes across a restart, dictation from a fake microphone', { skip: missing.length ? `prerequisites missing: ${missing.join(', ')}` : false, timeout: 300000 }, () => {
   const ctx = {};
   const launch = async (reuseDir = null) => {
     // Typing into the focused window is Windows-only: here a Live session ends on the clipboard.
@@ -534,21 +526,38 @@ describe('app check: card views, per-mode choices across a restart, dictation fr
     assert.deepStrictEqual(await inPopup('window.__errors'), [], 'no error in the popup');
   });
 
-  test('Recorded and Live are two choices; a hidden row stays hidden until shown', async () => {
+  /** Log lines that mean a model is being (re)selected, loaded or swapped. */
+  const MODEL_WORK = /ModelSelect:|EngineManager: (selected|loading)|webgpu:load|Received webgpu:load|swapped in/;
+  /** Log lines of a press that was refused. */
+  const REFUSED = /not recording|Switching GPU model|GPU model is still loading/i;
+
+  test('ONE model: choosing it, hiding and showing rows; the Recorded|Live switch moves no radio, reloads no model and refuses no press', async () => {
     const { app } = ctx;
     await openSettings();
-    // Show a row that is hidden by default, choose it for Recorded only.
+    // Show a row that is hidden by default, choose it.
     await L.readHidden(app);
     await inPopup(`document.querySelector('[data-hidden-id="local-whistle"] button[aria-label="Show"]').click()`);
     await L.waitFor(() => has('[data-model-id="local-whistle"]'), { what: 'the shown row' });
     const picked = await clickAndSettle(app, 'local-whistle');
     assert.strictEqual(picked.outcome, 'became-active', `whistle loads (${picked.jobReason})`);
     assert.strictEqual(await checkedRow(), 'local-whistle');
-    assert.ok(await L.setMode(app, 'live'));
-    assert.strictEqual(await checkedRow(), 'local-fast', 'Live keeps its own model');
-    assert.ok(await L.setMode(app, 'recorded'));
-    assert.strictEqual(await checkedRow(), 'local-whistle');
-    // Hide one that is visible by default.
+    const saved = () => JSON.parse(fs.readFileSync(path.join(app.userData, 'engine-state.json'), 'utf8'));
+    assert.strictEqual(saved().modelId, 'local-whistle');
+    assert.deepStrictEqual(Object.keys(saved()).filter((k) => /^(recorded|live)ModelId$/.test(k)), [], 'the record names one model');
+
+    // Flip the switch back and forth: nothing is selected, loaded, swapped or refused.
+    const mark = app.log().length;
+    const rev = (await inPopup('window.electron.model.selection()')).rev;
+    for (const mode of ['live', 'recorded', 'live', 'recorded']) {
+      assert.ok(await L.setMode(app, mode), `${mode} switch`);
+      assert.strictEqual(await checkedRow(), 'local-whistle', `the same radio in ${mode}`);
+      assert.match(await inPopup(`document.querySelector('.foot .l').textContent`), /^Ready · Whistle · CPU$/, `the footer in ${mode}`);
+    }
+    assert.deepStrictEqual(app.log().slice(mark).split('\n').filter((l) => MODEL_WORK.test(l) || REFUSED.test(l)), [], 'the switch caused no model work and no refusal');
+    assert.strictEqual((await inPopup('window.electron.model.selection()')).rev, rev, 'main did not even push a new selection');
+
+    // The model in use cannot be hidden; another visible one can.
+    assert.strictEqual(await inPopup(`document.querySelector('[data-model-id="local-whistle"] button[aria-label="Hide this model"]').disabled`), true);
     await inPopup(`document.querySelector('[data-model-id="local-parakeet-v2"] button[aria-label="Hide this model"]').click()`);
     await L.waitFor(() => appConfig().hiddenModels?.includes('local-parakeet-v2'), { what: 'the hidden list to be saved' });
     assert.ok(!appConfig().hiddenModels.includes('local-whistle'), 'the shown row left the saved hidden list');
@@ -556,18 +565,41 @@ describe('app check: card views, per-mode choices across a restart, dictation fr
     assert.ok((await L.readHidden(app)).includes('local-parakeet-v2'));
   });
 
-  test('both choices and the hidden list survive a restart', async () => {
+  test('the one model and the hidden list survive a restart', async () => {
     await ctx.app.quit({ keep: true });
     await launch(ctx.app.dir);
     await openSettings();
     const sel = await inPopup('window.electron.model.selection()');
-    assert.deepStrictEqual(sel.choices, { recorded: 'local-whistle', live: 'local-fast' });
+    assert.strictEqual(sel.active.modelId, 'local-whistle');
+    assert.ok(!('choices' in sel));
     assert.strictEqual(await checkedRow(), 'local-whistle');
     assert.ok(await has('[data-model-id="local-whistle"]'), 'the shown row is still shown');
     assert.ok(!(await has('[data-model-id="local-parakeet-v2"]')), 'the hidden row is still hidden');
     await L.setMode(ctx.app, 'live');
-    assert.strictEqual(await checkedRow(), 'local-fast');
+    assert.strictEqual(await checkedRow(), 'local-whistle', 'the same model in Live after a restart');
     await L.setMode(ctx.app, 'recorded');
+  });
+
+  test('a record from the two-model version is folded into ONE at startup, once, with one log line', async () => {
+    const { app } = ctx;
+    await app.quit({ keep: true });
+    const file = path.join(app.userData, 'engine-state.json');
+    // Recorded was Whistle, Live was the bundled model, and the bundled model was the resident one: Recorded wins.
+    fs.writeFileSync(file, JSON.stringify({ rev: 9, engine: 'local', modelId: 'local-fast', recordedModelId: 'local-whistle', liveModelId: 'local-fast', status: 'unknown' }));
+    await launch(app.dir);
+    await openSettings();
+    const said = ctx.app.log().split('\n').filter((l) => /saved Recorded .* and Live .* differed/.test(l));
+    assert.strictEqual(said.length, 1, said.join('\n'));
+    assert.match(said[0], /kept the Recorded one, local-whistle, for both/);
+    assert.strictEqual(await checkedRow(), 'local-whistle');
+    assert.strictEqual((await inPopup('window.electron.model.selection()')).active.modelId, 'local-whistle');
+    const record = JSON.parse(fs.readFileSync(path.join(ctx.app.userData, 'engine-state.json'), 'utf8'));
+    assert.strictEqual(record.modelId, 'local-whistle');
+    assert.deepStrictEqual(Object.keys(record).filter((k) => /^(recorded|live)ModelId$/.test(k)), [], 'the saved record names one model');
+    // Second start: nothing left to fold.
+    await ctx.app.quit({ keep: true });
+    await launch(ctx.app.dir);
+    assert.deepStrictEqual(ctx.app.log().split('\n').filter((l) => /differed/.test(l)), [], 'migrated once');
   });
 
   test('CPU recorded dictation: hotkey, fake microphone, raw PCM to sherpa-onnx, clipboard', async (t) => {
@@ -583,6 +615,7 @@ describe('app check: card views, per-mode choices across a restart, dictation fr
     // "✓ N chars · rec …" is written only for a raw-PCM recording (the webm path says nothing).
     const line = await L.waitFor(() => app.log().slice(mark).match(/✓ \d+ chars · rec [\d.]+s .*copied/)?.[0], { timeout: 60000, what: 'the dictation to finish' });
     report.timings.dictationLine = line;
+    assert.ok(!REFUSED.test(app.log().slice(mark)), 'the press was not refused');
     const last = await inPopup('window.electronAPI.getLastTranscription()');
     assert.ok(wordOverlap(last.text) >= 0.8, `the dictated text matches the sample (${(wordOverlap(last.text) * 100).toFixed(0)}%)`);
     assert.strictEqual(await app.mainEval('globalThis.__appCheck.clipboard()'), last.text, 'the text is on the clipboard');
@@ -599,6 +632,8 @@ describe('app check: card views, per-mode choices across a restart, dictation fr
     const done = await L.waitFor(() => app.log().slice(mark).match(/live: (\d+) chars · (\d+) chunks · (\d+) failed · copied/), { timeout: 60000, what: 'the live session to finish' });
     report.timings.liveLine = done[0];
     assert.ok(Number(done[1]) > 0, 'the live session produced text');
+    assert.ok(!REFUSED.test(app.log().slice(mark)), 'the live press was not refused, straight after a dictation on the same model');
+    assert.ok(!MODEL_WORK.test(app.log().slice(mark)), 'a dictation then a live session on one model reloaded nothing');
     assert.strictEqual(done[3], '0', 'no live chunk failed');
     assert.ok(!/Silero VAD unavailable/.test(app.log().slice(mark)), `Silero fell back to the energy gate: ${app.log().slice(mark).match(/.*Silero.*/)?.[0]}`);
     const fetched = await app.capture.eval('window.__fetched');

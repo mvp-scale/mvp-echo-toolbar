@@ -45,9 +45,10 @@ describe('pickerSection', () => {
     }
   });
 
-  test('a row with no speed stars in a mode is not listed there; an unavailable one is not listed unless it is in use', () => {
-    assert.deepStrictEqual(ids(view.pickerSection(CATALOG(), 'webgpu', 'recorded', none, none).visible), ['gpu']);
-    assert.deepStrictEqual(ids(view.pickerSection(CATALOG(), 'webgpu', 'live', none, none).visible), ['gpu', 'stream']);
+  test('the same rows in both modes (no exceptions per model); an unavailable one is not listed unless it is in use', () => {
+    const recorded = ids(view.pickerSection(CATALOG(), 'webgpu', 'recorded', none, none).visible);
+    assert.deepStrictEqual(recorded.slice().sort(), ['gpu', 'stream']);
+    assert.deepStrictEqual(ids(view.pickerSection(CATALOG(), 'webgpu', 'live', none, none).visible), recorded);
     assert.ok(ids(view.pickerSection(CATALOG(), 'cpu', 'recorded', none, new Set(['gone'])).visible).includes('gone'));
   });
 
@@ -71,33 +72,35 @@ describe('pickerSection', () => {
   });
 });
 
-describe('normalizeSelection: two choices', () => {
-  test('choices and the pending mode are read', () => {
+describe('normalizeSelection: one selection', () => {
+  test('the active model and the pending one are read; there are no per-mode choices', () => {
     const s = view.normalizeSelection({ rev: 1, active: { modelId: 'a' }, choices: { recorded: 'a', live: 'b' }, pending: { modelId: 'c', mode: 'live' } });
-    assert.deepStrictEqual(s.choices, { recorded: 'a', live: 'b' });
-    assert.deepStrictEqual(s.pending, { modelId: 'c', mode: 'live' });
-    assert.strictEqual(view.normalizeSelection({ rev: 1 }).choices, null);
+    assert.deepStrictEqual(s, { rev: 1, active: { modelId: 'a', engine: null }, pending: { modelId: 'c' }, jobs: {} });
   });
 });
 
 describe('footerLine', () => {
   const names = [{ id: 'webgpu-a', short: 'Fluid Mini', group: 'webgpu' }, { id: 'local-b', short: 'Parakeet v2', group: 'cpu' }];
-  const state = { rev: 1, engine: 'webgpu', modelId: 'webgpu-a', status: 'ready', recordedModelId: 'webgpu-a', liveModelId: 'local-b' };
+  const state = { rev: 1, engine: 'webgpu', modelId: 'webgpu-a', status: 'ready' };
 
-  test('one line: state, the model of the chosen view (Recorded by default), where it runs', () => {
+  test('always one line: state, the one selected model, where it runs', () => {
     assert.deepStrictEqual(footerLine(state, names), { text: 'Ready · Fluid Mini · GPU', tone: 'ok' });
-    assert.strictEqual(footerLine(state, names, 'live').text, 'Ready · Parakeet v2 · CPU');
+    assert.strictEqual(footerLine({ ...state, engine: 'local', modelId: 'local-b' }, names).text, 'Ready · Parakeet v2 · CPU');
   });
 
-  test('an old record without choices names the one model; a server model is its own name; no raw local id', () => {
-    assert.strictEqual(footerLine({ ...state, recordedModelId: undefined, liveModelId: undefined }, names, 'live').text, 'Ready · Fluid Mini · GPU');
-    assert.strictEqual(footerLine({ ...state, liveModelId: 'whisper-large' }, names, 'live').text, 'Ready · whisper-large · Server');
-    assert.strictEqual(footerLine({ ...state, liveModelId: 'local-unknown' }, names, 'live').text, 'Ready · … · CPU');
+  test('a server model is its own name; a local id with no catalog row is never shown raw', () => {
+    assert.strictEqual(footerLine({ ...state, engine: 'remote', modelId: 'whisper-large' }, names).text, 'Ready · whisper-large · Server');
+    assert.strictEqual(footerLine({ ...state, engine: 'local', modelId: 'local-unknown' }, names).text, 'Ready · … · CPU');
   });
 
-  test('the live view\'s CPU model waits for nothing while the GPU model loads', () => {
-    assert.strictEqual(footerLine({ ...state, status: 'loading' }, names, 'live').text, 'Ready · Parakeet v2 · CPU');
+  test('the state word follows the engine record', () => {
     assert.strictEqual(footerLine({ ...state, status: 'loading' }, names).text, 'Loading · Fluid Mini · GPU');
+    assert.strictEqual(footerLine({ ...state, status: 'failed' }, names).tone, 'error');
+  });
+
+  test('there is no second argument that could make a second line: the mode never reaches it', () => {
+    assert.strictEqual(footerLine.length, 2);
+    assert.ok(!footerLine(state, names).text.includes('\n'));
   });
 
   test('no record yet: connecting, and nothing invented', () => {

@@ -35,30 +35,27 @@ export function holdLabel(ms: number): string {
   return `Keep ready · ${Math.round(ms / 1000)} sec`;
 }
 
-/** The models main said were chosen before this push, and the ones it says now. */
-const chosenIds = (s: Selection): string[] => [...new Set(
-  [s.choices?.recorded, s.choices?.live, s.choices ? null : s.active?.modelId].filter(Boolean) as string[],
-)];
+/** The one model main says is selected in this push (empty before it has said). */
+const chosenIds = (s: Selection): string[] => (s.active?.modelId ? [s.active.modelId] : []);
 
 /** Long enough to cover normal typing, short enough to feel like autosave. */
 const SAVE_DEBOUNCE_MS = 700;
 
-type State = EngineStateRecord & { recordedModelId?: string; liveModelId?: string };
+type State = EngineStateRecord;
 
 /**
  * The toolbar card: the model picker, the external server and the options.
  *
  * The picker is a PURE VIEW of main's selection controller. One click is one
- * `model:select(id, mode)`; main downloads, verifies and loads, and pushes
- * `model:selection` {rev, active, choices, pending, jobs}. The radio is the
- * mode's choice; a row's phase, percent or red reason is its job. The job lives
- * in main, so closing and reopening this panel mid-download shows it again.
- * `engineState` carries the choices until the first push.
+ * `model:select(id)`; main downloads, verifies and loads, and pushes
+ * `model:selection` {rev, active, pending, jobs}. There is ONE selected model for
+ * Recorded and Live: the radio is the same in both views, and the Recorded | Live
+ * switch only changes which ratings are shown. A row's phase, percent or red
+ * reason is its job. The job lives in main, so closing and reopening this panel
+ * mid-download shows it again. `engineState` carries the selection until the first push.
  */
-export default function SettingsPanel({ engineState = null, onModeChange }: {
+export default function SettingsPanel({ engineState = null }: {
   engineState?: State | null;
-  /** Which view the picker shows: the popup's footer follows it. */
-  onModeChange?: (mode: Mode) => void;
 } = {}) {
   // Starts EMPTY. It used to be seeded with a real LAN address, so the field
   // displayed a URL that had never been saved — the endpoint looked configured
@@ -73,9 +70,8 @@ export default function SettingsPanel({ engineState = null, onModeChange }: {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   /** main's selection state (newest `rev`); null until a push or snapshot arrives. */
   const [selection, setSelection] = useState<Selection | null>(null);
-  /** Which hotkey's model the rows are choosing. */
+  /** Which ratings the rows show (Accuracy and Speed, or Accuracy and Live). It never changes the selection. */
   const [mode, setMode] = useState<Mode>('recorded');
-  useEffect(() => { onModeChange?.(mode); }, [mode, onModeChange]);
   /** The user's own hidden list (app-config); null: the registry's default. */
   const [savedHidden, setSavedHidden] = useState<string[] | null>(null);
   const [showHidden, setShowHidden] = useState<Record<string, boolean>>({});
@@ -132,11 +128,9 @@ export default function SettingsPanel({ engineState = null, onModeChange }: {
     || engineState?.modelId
     || catalog?.find((e) => e.selected)?.id
     || configModelId;
-  /** The model one hotkey uses. An old main with no choices has one model for both. */
-  const chosen = (m: Mode): string => selection?.choices?.[m]
-    || (m === 'recorded' ? engineState?.recordedModelId : engineState?.liveModelId)
-    || activeId;
-  const inUse = new Set([chosen('recorded'), chosen('live')]);
+  /** The one model both hotkeys use. */
+  const chosenId = activeId;
+  const inUse = new Set([chosenId].filter(Boolean));
   // The catalog knows which group the chosen model is in; the id prefix is only the
   // fallback for the moment before it has answered.
   const isServer = (id: string) => {
@@ -234,10 +228,10 @@ export default function SettingsPanel({ engineState = null, onModeChange }: {
   }, [patchUi, refreshCatalog]);
 
   /**
-   * One click is one `model:select` for the mode on screen. Main does the rest
-   * (download, verify, load, switch) and a newer select supersedes an older one.
-   * A click does nothing only when it would say nothing new: a row that cannot
-   * run, the row main is already bringing up, or the mode's model with nothing wrong.
+   * One click is one `model:select`. Main does the rest (download, verify, load,
+   * switch) and a newer select supersedes an older one. A click does nothing only
+   * when it would say nothing new: a row that cannot run, the row main is already
+   * bringing up, or the selected model with nothing wrong.
    */
   const handleSelect = async (entry: ModelEntry) => {
     // Clicking a server model always opens the endpoint fields, whether or not
@@ -245,13 +239,13 @@ export default function SettingsPanel({ engineState = null, onModeChange }: {
     if (entry.group === 'server') setShowEndpointForm(true);
     if (blockedReason(entry)) return;
     const sel = selectionRef.current;
-    if (sel?.pending?.modelId === entry.id && (!sel.pending.mode || sel.pending.mode === mode)) return;
+    if (sel?.pending?.modelId === entry.id) return;
     const job = sel ? sel.jobs[entry.id] ?? null : entry.job;
-    if (entry.group !== 'server' && chosen(mode) === entry.id && !jobFailed(job) && !needsDownload(entry)) return;
+    if (entry.group !== 'server' && chosenId === entry.id && !jobFailed(job) && !needsDownload(entry)) return;
     const bridge = getModelBridge();
     if (!bridge) return;
     patchUi(entry.id, { error: undefined });
-    const reply = await callSelect(() => withDeadline(bridge.select(entry.id, mode), IPC_REPLY_DEADLINE_MS, 'model:select'));
+    const reply = await callSelect(() => withDeadline(bridge.select(entry.id), IPC_REPLY_DEADLINE_MS, 'model:select'));
     if (!aliveRef.current || reply.accepted) return;
     patchUi(entry.id, { error: reply.reason || 'Selection rejected' });
   };
@@ -424,7 +418,7 @@ export default function SettingsPanel({ engineState = null, onModeChange }: {
       mode={mode}
       section={pickerSection(entries, group, mode, hidden, inUse)}
       statusOf={statusOf}
-      chosenId={chosen(mode)}
+      chosenId={chosenId}
       inUse={inUse}
       open={!!showHidden[group]}
       onToggle={() => setShowHidden({ ...showHidden, [group]: !showHidden[group] })}
@@ -436,7 +430,7 @@ export default function SettingsPanel({ engineState = null, onModeChange }: {
   );
   const serverRow = (e: ModelEntry) => {
     const status = statusOf(e);
-    const picked = e.id === chosen(mode);
+    const picked = e.id === chosenId;
     return (
       <div
         key={e.id}

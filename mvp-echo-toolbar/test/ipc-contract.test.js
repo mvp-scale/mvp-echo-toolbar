@@ -216,7 +216,8 @@ describe('IPC contract - the model picker channels', () => {
 describe('IPC contract - one selection action', () => {
   test('model:select / model:get-selection are behind preload methods the renderer calls; model:selection is pushed and listened for', () => {
     const rendererSrc = walk('app/renderer', ['.ts', '.tsx']).map(read).join('\n');
-    assert.match(preloadSrc, /select: \(modelId, mode\) => ipcRenderer\.invoke\('model:select'/);
+    assert.match(preloadSrc, /select: \(modelId\) => ipcRenderer\.invoke\('model:select', modelId\)/);
+    assert.doesNotMatch(preloadSrc, /model:activate|activateModel/, 'there is no swap: one model serves both modes');
     assert.match(preloadSrc, /selection: \(\) => ipcRenderer\.invoke\('model:get-selection'/);
     assert.match(preloadSrc, /onSelection[\s\S]*?ipcRenderer\.on\('model:selection'/);
     assert.match(read('app/main/model-selection.js'), /broadcast\('model:selection'/);
@@ -248,7 +249,7 @@ describe('IPC contract - engine:list-models is gone', () => {
 
 describe('IPC contract - live transcribe', () => {
   const { CHANNELS } = require('../app/main/live-ipc');
-  const ipcChannels = ['live:transcribe-chunk', 'live:update', 'live:support', 'hotkey:get-live-status'];
+  const ipcChannels = ['live:transcribe-chunk', 'live:update', 'live:support', 'recorded:capabilities', 'hotkey:get-live-status'];
 
   test('every live channel has a handler and a preload method that invokes it', () => {
     for (const c of ipcChannels) {

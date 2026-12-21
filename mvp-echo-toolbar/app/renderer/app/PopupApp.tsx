@@ -118,12 +118,8 @@ export default function PopupApp() {
     return () => { alive = false; ipc.removeListener?.('notice:changed', onNotice); };
   }, []);
 
-  /** The view the picker shows, while it is open. */
-  const [pickerMode, setPickerMode] = useState<'recorded' | 'live'>('recorded');
-
   // The footer names the model by its compact catalog name, never its id.
   const [modelNames, setModelNames] = useState<FooterName[]>([]);
-  const choices = engineState as (EngineStateRecord & { recordedModelId?: string; liveModelId?: string }) | null;
   useEffect(() => {
     const bridge = getModelBridge();
     if (!bridge) return;
@@ -136,7 +132,7 @@ export default function PopupApp() {
     void load();
     const off = bridge.onCatalogChanged?.(() => { void load(); });
     return () => { alive = false; if (typeof off === 'function') off(); };
-  }, [engineState?.modelId, choices?.recordedModelId, choices?.liveModelId]);
+  }, [engineState?.modelId]);
 
   useEffect(() => {
     Promise.resolve()
@@ -336,7 +332,7 @@ export default function PopupApp() {
           ) : shown === 'live' ? (
             <LiveTranscript partial={livePartial!} />
           ) : shown === 'settings' ? (
-            <SettingsPanel engineState={engineState} onModeChange={setPickerMode} />
+            <SettingsPanel engineState={engineState} />
           ) : shown === 'help' ? (
             <HelpView />
           ) : shown === 'debug' ? (
@@ -354,7 +350,7 @@ export default function PopupApp() {
       </div>
 
       <Footer
-        line={footerLine(engineState, modelNames, shown === 'settings' ? pickerMode : 'recorded')}
+        line={footerLine(engineState, modelNames)}
         view={view}
         onDebug={() => toggle('debug')}
         onSettings={() => toggle('settings')}

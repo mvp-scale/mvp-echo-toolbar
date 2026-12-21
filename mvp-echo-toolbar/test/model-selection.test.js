@@ -180,17 +180,6 @@ describe('phases', () => {
 });
 
 describe('GPU load proof', () => {
-  test('a failed swap for a press leaves the job failed with a reason, never loading', async () => {
-    const h = build({ active: 'webgpu-a' });
-    h.engine.state = { ...h.engine.state, recordedModelId: 'webgpu-b', liveModelId: 'webgpu-a' };
-    assert.deepStrictEqual(await h.sel.activate('webgpu-b'), { accepted: true });
-    h.report({ kind: 'failed', modelId: 'webgpu-b', failure: { kind: 'capability' } });
-    await flush();
-    const job = h.sel.snapshot().jobs['webgpu-b'];
-    assert.strictEqual(job.phase, 'failed');
-    assert.ok(job.reason);
-  });
-
   test('sends webgpu:load {modelId, jobId} and commits only after the window says ready', async () => {
     const h = build({ active: 'local-a' });
     const { jobId } = h.sel.select('webgpu-a');
@@ -402,7 +391,7 @@ describe('the switchModel wrapper and ipc', () => {
     const h = build();
     const handlers = new Map();
     h.sel.register({ handle: (c, fn) => handlers.set(c, fn) });
-    assert.deepStrictEqual([...handlers.keys()].sort(), ['model:activate', 'model:get-selection', 'model:select']);
+    assert.deepStrictEqual([...handlers.keys()].sort(), ['model:get-selection', 'model:select']);
     const r = await handlers.get('model:select')({}, 'local-b');
     assert.strictEqual(r.accepted, true);
     await flush();

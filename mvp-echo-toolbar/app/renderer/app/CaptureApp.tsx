@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  planCapture, routeRetry, choiceFor, engineOf, FALLBACK_MODEL,
-  type CaptureMode, type CapturePlan, type EngineStateRecord,
+  planCapture, routeRetry, engineOf, FALLBACK_MODEL,
+  type CapturePlan, type EngineStateRecord,
 } from './capture-plan';
-import { transcribeLong, type DecodeBatch, type DecodeWindow, type RecordedLimits } from './recorded/long-transcribe';
+import type { DecodeBatch, DecodeWindow } from './recorded/long-transcribe';
+import { transcribeRecording } from './recorded/transcribe-recording';
+import { getRecordedCapabilities, type FullCapabilities } from './recorded/capabilities';
 import {
   trimSilence, collectRecording, runRecordingJob, createKeptRecording, createDeferredDispose,
   canRetry, shouldSalvage, emptyReason, type RecordingJob,
@@ -15,7 +17,7 @@ import {
   createLoadRequests, createModelVerdicts, type LoadRequest,
 } from './init-wiring';
 import {
-  baselineSignal, refusalSignal, retryRefusal, swapSignal, swapRefusedSignal, micErrorSignal,
+  baselineSignal, refusalSignal, retryRefusal, micErrorSignal,
   EVENT_SIGNALS, MIC_MUTED_WAITING, LIVE_SIGNALS, type Signal,
 } from './state-signal';
 import { useLiveTranscribe } from './live/use-live-transcribe';
@@ -44,7 +46,6 @@ import { routeEngineWarnings } from './engine-warnings';
 const MAX_RECORDING_S = 600;    // Server limit (10 min)
 const COUNTDOWN_START_S = 540;  // Show countdown at 9 min (1 min warning)
 const AUTO_STOP_S = 590;        // Auto-stop at 9:50 (10s buffer)
-const RECORDED_LIMITS_DEADLINE_MS = 3_000;
 /** One recorded window on the CPU path; a slow model still answers well inside this. */
 const CPU_WINDOW_DEADLINE_MS = 120_000;
 
@@ -76,8 +77,6 @@ export default function CaptureApp() {
   const recCountRef = useRef(0);         // recording counter for diagnostics line numbering
   /** The model the init attempt in flight is for (a webgpu:load names one the record does not). */
   const attemptTargetRef = useRef<string | null>(null);
-  /** The GPU model a press asked main to swap in, until it is ready or has failed. */
-  const swappingRef = useRef<string | null>(null);
 
   /** The one way to the tray: nothing is pushed unless it would look different. */
   const pushTrayRef = useRef((tray: string, detail?: string, isBaseline = false) => {
@@ -389,37 +388,13 @@ export default function CaptureApp() {
     reconcileStaleModel();
   };
 
-  /**
-   * A press needs a GPU model that is not the resident one: ask main to swap.
-   * Fire and forget, so a press never waits on it; nothing records later.
-   */
-  const swapTo = (modelId: string): void => {
-    swappingRef.current = modelId;
-    const api = (window as any).electronAPI;
-    Promise.resolve(api?.activateModel?.(modelId)).then((r: any) => {
-      // 'busy' is the ordinary case of a swap already under way: the press said so.
-      if (r?.accepted !== false || r.code === 'busy') return;
-      swappingRef.current = null;
-      if (isRecordingRef.current || isStartingRef.current || isProcessingRef.current || live.isBusy()) return;
-      signalRef.current(swapRefusedSignal(r.reason));
-    }).catch((e) => console.warn('CaptureApp: model:activate failed:', errorForLog(e)));
-  };
+  /** What to say when the selected model cannot record yet. */
+  const refusal = (): Signal => refusalSignal(engineStateRef.current, initGate.pressCanRetry());
 
-  /** What to say when the chosen model cannot record yet. */
-  const refusal = (): Signal => {
-    const state = engineStateRef.current;
-    const swapping = !!state && swappingRef.current === state.modelId && state.gpu !== 'unusable'
-      && (state.status === 'loading' || state.status === 'unknown');
-    return swapping ? swapSignal() : refusalSignal(state, initGate.pressCanRetry());
+  /** A press lets the selected GPU model recover (a dictation and a live session want the same model). */
+  const kickInit = (): void => {
+    initOnHotkey(initGate, engineStateRef.current, orchestratorRef.current);
   };
-
-  /** A press lets the resident GPU model recover, but only when this press wants that model. */
-  const kickInit = (mode: CaptureMode): void => {
-    const state = engineStateRef.current;
-    if (state && choiceFor(state, mode) !== state.modelId) return;
-    initOnHotkey(initGate, state, orchestratorRef.current);
-  };
-
 
   /**
    * Live transcribe (plan 3c): its own shortcut, its own state machine. It and a
@@ -437,9 +412,8 @@ export default function CaptureApp() {
       starting: () => isStartingRef.current,
       processing: () => isProcessingRef.current,
     },
-    kickInit: () => kickInit('live'),
+    kickInit: () => kickInit(),
     refusal: () => refusal(),
-    swap: (modelId: string) => swapTo(modelId),
     kept: keptRecording,
     onIdle: () => idleChecks(),
     api: () => (window as any).electronAPI ?? {},
@@ -460,7 +434,6 @@ export default function CaptureApp() {
     const applyEngineState = (state: EngineStateRecord | null) => {
       if (!state) return;
       engineStateRef.current = state;
-      if (state.status === 'ready' || state.status === 'failed') swappingRef.current = null;
       loadRequests.observeState(state);
       // Bytes still moving, so model:ensure is not stalled.
       const loadedBytes = state.progress?.loaded ?? null;
@@ -763,23 +736,15 @@ export default function CaptureApp() {
       ilog(`⚠ ${why} — recording kept; use "Retry last recording" in the tray menu`);
     };
 
-    /** Per-model window limits, from main's registry. No answer: transcribeLong's defaults. */
-    const recordedLimits = async (modelId: string): Promise<RecordedLimits | null> => {
-      try {
-        const reply: any = await withDeadline(api.liveSupport?.(modelId), RECORDED_LIMITS_DEADLINE_MS, 'live:support');
-        return reply?.recorded ?? null;
-      } catch {
-        return null;
-      }
-    };
-
     /**
      * One recorded transcription from raw PCM, for the GPU model in this window
      * or the CPU model in main. A window that fails fails the whole call: the
      * audio is then kept.
      */
-    const transcribeRecorded = async (modelId: string, language: string, pcm: Float32Array, sampleRate: number) => {
+    const transcribeRecorded = async (modelId: string, language: string, pcm: Float32Array, sampleRate: number, caps: FullCapabilities) => {
       const started = performance.now();
+      // The safety timeout (or a newer run) supersedes this one: a streaming recording stops feeding then.
+      const gen = requestGenRef.current;
       const pcm16k = sampleRate === 16000 ? pcm : await resampleTo16k(pcm, sampleRate);
       let seq = 0;
       // Copies: both the worker and the IPC call take the buffer they are given.
@@ -802,10 +767,15 @@ export default function CaptureApp() {
       // Used only where the model's limits say `batch`.
       const onGpuBatch: DecodeBatch = async (windows, { words }) =>
         (await orchestratorRef.current.transcribeBatch(windows, 16000, words ? { words: true } : undefined)).map(heard);
+      // A native streaming model: the whole recording goes through the stream Live uses.
+      const onGpuStream = (samples: Float32Array, o: { start: boolean; end: boolean }) => orchestratorRef.current.stream(samples, o);
       const cpu = engineOf(modelId) === 'local';
-      const { text } = await transcribeLong(
-        pcm16k, await recordedLimits(modelId), cpu ? onCpu : onGpu, cpu ? undefined : onGpuBatch,
-      );
+      const { text } = await transcribeRecording(pcm16k, caps, {
+        decode: cpu ? onCpu : onGpu,
+        decodeBatch: cpu ? undefined : onGpuBatch,
+        feed: cpu ? undefined : onGpuStream,
+        shouldStop: () => requestGenRef.current !== gen,
+      });
       return { success: true, text, processingTime: Math.round(performance.now() - started) };
     };
 
@@ -821,7 +791,14 @@ export default function CaptureApp() {
     ) => {
       const onGpu = !!job.pcm && engineOf(job.plan.modelId) !== 'local';
       const path = onGpu ? 'webgpu' : 'engine';
+      // How this model decodes a recording (registry data). Never guessed: no answer means the recording is kept.
+      let caps: FullCapabilities | null = null;
+      let capsError: unknown = null;
+      if (job.pcm) {
+        try { caps = await getRecordedCapabilities(electronAPI, job.plan.modelId); } catch (e) { capsError = e; }
+      }
       const outcome = await runRecordingJob(job, {
+        xRealtime: caps?.xRealtime ?? null,
         kept: keptRecording,
         isStale,
         // A CPU job waits for no GPU. A GPU job needs ITS model in the slot.
@@ -830,7 +807,10 @@ export default function CaptureApp() {
           const loaded = orchestratorRef.current.getModelId();
           return orchestratorRef.current.isReady() && (!loaded || loaded === job.plan.modelId);
         },
-        transcribePcm: (pcm, sampleRate) => transcribeRecorded(job.plan.modelId, job.language, pcm, sampleRate),
+        transcribePcm: (pcm, sampleRate) => {
+          if (!caps) throw capsError instanceof Error ? capsError : new Error('The model\'s decode settings are not available');
+          return transcribeRecorded(job.plan.modelId, job.language, pcm, sampleRate, caps);
+        },
         processAudio: (audio, options) => electronAPI.processAudio(audio, options),
         // No answer is "not verified": no bell, and the audio stays held.
         copyToClipboard: (text) => withDeadline<{ success?: boolean } | undefined>(
@@ -1065,14 +1045,6 @@ export default function CaptureApp() {
       // retry keeps it for the same place.
       const route = routeRetry(job, engineStateRef.current, orchestratorRef.current.getModelId());
       if (job.pcm && engineOf(route.modelId) !== 'local') {
-        const state = engineStateRef.current;
-        // Still one of the choices, but the other one holds the GPU: swap it back.
-        if (state && route.modelId !== state.modelId
-            && (route.modelId === state.recordedModelId || route.modelId === state.liveModelId)) {
-          swapTo(route.modelId);
-          signalRef.current(swapSignal());
-          return;
-        }
         // A GPU recording needs the GPU model. Load it only if the GPU is still
         // the selection (initOnHotkey checks); the audio stays held meanwhile.
         if (!orchestratorRef.current.isReady()) {
@@ -1188,7 +1160,7 @@ export default function CaptureApp() {
         // Recovery of a failed or unloaded GPU model, without blocking the press.
         // The gate bounds this: refused within 15s of a failure; once out of
         // strikes, each press after that gap gets exactly one attempt.
-        kickInit('recorded');
+        kickInit();
 
         // Decide routing ONCE, here, and freeze it. Everything downstream reads
         // this plan rather than re-deriving — re-deriving at stop is exactly what
@@ -1203,14 +1175,9 @@ export default function CaptureApp() {
         // Nothing has been opened or announced yet, so nothing can be lost.
         if (plan.blocked) {
           console.warn(`CaptureApp: not recording — ${plan.reason}`);
-          if (plan.swapTo) {
-            swapTo(plan.swapTo);
-            signalRef.current(swapSignal());
-          } else {
-            // Says why, in the tooltip and with a cue. A wait is not an error and
-            // keeps the busy icon; a failure or an unusable GPU gets the red one.
-            signalRef.current(refusal());
-          }
+          // Says why, in the tooltip and with a cue. A wait is not an error and
+          // keeps the busy icon; a failure or an unusable GPU gets the red one.
+          signalRef.current(refusal());
           return;
         }
 

@@ -122,11 +122,22 @@ function validate(doc) {
       }
     }
 
-    if (row.modes !== undefined && !(Array.isArray(row.modes) && row.modes.length && row.modes.every((m) => MODES.includes(m)))) {
-      err(`${at}: modes must list recorded and/or live`);
-    }
+    // One selection serves Recorded and Live: a row cannot opt out of either. How it runs in each is its loader's capability.
+    if (row.modes !== undefined) err(`${at}: modes is gone: every model serves Recorded and Live`);
     if (row.recorded !== undefined && !isLimits(row.recorded, false)) err(`${at}: recorded limits are singlePassMaxS, chunkS, contextS, batch`);
+    // A streaming model's Recorded path is ONE sequential stream (its cache carries from step to step), so it has no windows to batch.
+    if (loader && loader.streaming && row.recorded !== undefined) err(`${at}: a streaming row has no Recorded windows: no recorded limits and no batch`);
     if (row.ratings !== undefined && !isRatings(row.ratings)) err(`${at}: ratings need recorded and live accuracy and speed, each {stars, text}`);
+    // speedMeasured.recorded: runs of the real adapter, and the slowest speed they showed (the long-recording budget).
+    if (row.speedMeasured !== undefined && row.speedMeasured !== null) {
+      const r = isObj(row.speedMeasured) ? row.speedMeasured.recorded : undefined;
+      if (!isObj(r) || !(Number.isFinite(r.xRealtime) && r.xRealtime > 0) || !isStr(r.machine) || !/^\d{4}-\d\d-\d\d$/.test(r.date ?? '')
+        || !Array.isArray(r.runs) || !r.runs.length || !r.runs.every((x) => isObj(x) && x.audioSeconds > 0 && x.seconds > 0)) {
+        err(`${at}: speedMeasured.recorded needs machine, date, runs [{audioSeconds, seconds}] and xRealtime`);
+      } else if (r.xRealtime > Math.min(...r.runs.map((x) => x.audioSeconds / x.seconds)) + 1e-9) {
+        err(`${at}: speedMeasured.recorded.xRealtime is faster than its slowest run`);
+      }
+    }
     if (row.hiddenByDefault !== undefined && typeof row.hiddenByDefault !== 'boolean') err(`${at}: hiddenByDefault must be true or false`);
 
     // speechGate: the model writes words on non-speech, so audio without speech never reaches it (speech-gate.js).
@@ -290,7 +301,29 @@ function createRegistry(doc) {
     return row ? { ...RECORDED_DEFAULTS, ...(doc.recordedDefaults || {}), ...(row.recorded || {}) } : null;
   }
 
-  return { get, list, forEngine, filesFor, storePath, recordedLimitsFor, LOADERS };
+  /**
+   * How a model runs in each mode, from registry data only (never its name):
+   *   streaming       the loader streams natively: Live feeds it new audio, Recorded feeds the whole recording
+   *                   through the same path faster than real time. Otherwise it is an offline model: Live
+   *                   re-decodes the open buffer (LocalAgreement), Recorded cuts into windows and stitches.
+   *   wordTimestamps  windows come back with timed words, so they may overlap and be de-duplicated.
+   *   recorded        window limits (and `batch` where a batched decode was shown identical); null for no row.
+   *   xRealtime       slowest MEASURED Recorded speed (audio seconds per second), or null: the budget of a long
+   *                   recording follows it.
+   * This is the ONE answer: live:support and recorded:capabilities both read it.
+   */
+  function capabilitiesFor(id) {
+    const row = get(id);
+    const loader = (row && LOADERS[row.loader]) || {};
+    return {
+      streaming: loader.streaming === true,
+      wordTimestamps: loader.wordTimestamps === true,
+      recorded: recordedLimitsFor(id),
+      xRealtime: row && row.speedMeasured && row.speedMeasured.recorded ? row.speedMeasured.recorded.xRealtime : null,
+    };
+  }
+
+  return { get, list, forEngine, filesFor, storePath, recordedLimitsFor, capabilitiesFor, LOADERS };
 }
 
 /**

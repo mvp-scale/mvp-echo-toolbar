@@ -30,16 +30,17 @@ export type JobPhase = 'queued' | 'downloading' | 'verifying' | 'loading' | 'rea
 /** What main is doing for one model right now (from `model:selection`). */
 export interface Job { phase: JobPhase; pct: number | null; reason: string | null }
 
-/** Recorded (Ctrl+Alt+Z) and Live (Ctrl+Alt+X) are two independent model choices. */
+/**
+ * Recorded (Ctrl+Alt+Z) and Live (Ctrl+Alt+X) use the SAME one selected model. The
+ * switch on the card only chooses which ratings are shown (Accuracy and Speed, or Accuracy and Live).
+ */
 export type Mode = 'recorded' | 'live';
 
 export interface Selection {
   rev: number;
-  /** The resident model (the one GPU slot). */
+  /** The one selected model (Recorded and Live both use it). */
   active: { modelId: string; engine: string | null } | null;
-  /** Each mode's model; null when main did not say. */
-  choices: { recorded: string | null; live: string | null } | null;
-  pending: { modelId: string; mode?: Mode } | null;
+  pending: { modelId: string } | null;
   jobs: Record<string, Job>;
 }
 
@@ -245,13 +246,10 @@ export function normalizeSelection(raw: unknown): Selection | null {
     const job = normalizeJob(j as WireJob);
     if (job) jobs[id] = job;
   }
-  const choices = asObject(o.choices);
-  const mode = pending?.mode === 'recorded' || pending?.mode === 'live' ? (pending.mode as Mode) : undefined;
   return {
     rev,
     active: str(active?.modelId) ? { modelId: str(active?.modelId) as string, engine: str(active?.engine) } : null,
-    choices: choices ? { recorded: str(choices.recorded), live: str(choices.live) } : null,
-    pending: str(pending?.modelId) ? { modelId: str(pending?.modelId) as string, ...(mode ? { mode } : {}) } : null,
+    pending: str(pending?.modelId) ? { modelId: str(pending?.modelId) as string } : null,
     jobs,
   };
 }
@@ -361,9 +359,8 @@ export interface PickerSection {
 export function pickerSection(
   entries: ModelEntry[], group: Group, mode: Mode, hidden: ReadonlySet<string>, inUse: ReadonlySet<string>,
 ): PickerSection {
-  const listed = entries.filter((e) => e.group === group
-    && (inUse.has(e.id) || !isUnavailable(e))
-    && !(e.ratings && e.ratings[mode].speed.stars === null));
+  // The same rows in both views: the switch changes the figures shown, never which models are listed.
+  const listed = entries.filter((e) => e.group === group && (inUse.has(e.id) || !isUnavailable(e)));
   const isHidden = (e: ModelEntry) => hidden.has(e.id) && !inUse.has(e.id);
   const visible = listed.filter((e) => !isHidden(e)).sort(compare('recorded'));
   const best = visible.filter((e) => e.ratings && !blockedReason(e)).sort(compare(mode))[0];

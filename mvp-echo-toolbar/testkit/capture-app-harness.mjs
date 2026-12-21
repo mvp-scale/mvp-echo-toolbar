@@ -55,6 +55,8 @@ export async function mountCaptureApp({ worker = () => new FakeWorker(), api = {
     copyToClipboard: async () => ({ success: true }),
     processAudio: async () => ({ success: true, text: '' }),
     webgpuStoreTranscription: async () => {},
+    // What main answers for an offline model (registry.capabilitiesFor): windows, no measured speed.
+    recordedCapabilities: async () => ({ success: true, streaming: false, recorded: null, xRealtime: null }),
     ...api,
   };
   const ipcRenderer = {

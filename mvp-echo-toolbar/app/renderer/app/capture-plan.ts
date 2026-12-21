@@ -49,26 +49,13 @@ export interface EngineStateRecord {
   userSelectSeq?: number;
   /** Bytes in flight for `modelId`. Non-null only while status is 'downloading'. */
   progress?: { loaded: number; total: number; pct: number; at?: number } | null;
-  /**
-   * The user's two choices. `modelId` above is the RESIDENT model (the one GPU
-   * slot). Absent (older record): both are `modelId`.
-   */
-  recordedModelId?: string;
-  liveModelId?: string;
 }
-
-export type CaptureMode = 'recorded' | 'live';
 
 /** The id namespace is the routing table; mirrors engineForModel in stt/engine-state.js (asserted by test). */
 export function engineOf(modelId: string): EngineStateRecord['engine'] {
   if (modelId.startsWith('webgpu-')) return 'webgpu';
   if (modelId.startsWith('local-')) return 'local';
   return 'remote';
-}
-
-/** The model the user chose for this mode. */
-export function choiceFor(state: EngineStateRecord, mode: CaptureMode): string {
-  return (mode === 'live' ? state.liveModelId : state.recordedModelId) || state.modelId;
 }
 
 export interface CapturePlan {
@@ -95,16 +82,15 @@ export interface CapturePlan {
    * A wait is not an error and must not be dressed as one.
    */
   readonly blockedKind: 'error' | 'wait' | null;
-  /** Blocked only because this GPU model is not the resident one: ask main to swap it in. */
-  readonly swapTo?: string;
 }
 
+/** One selection serves a dictation and a live session: the plan is the same whichever key was pressed. */
 export function planCapture(
   state: EngineStateRecord,
-  { orchestratorReady = false, mode = 'recorded' }: { orchestratorReady?: boolean; mode?: CaptureMode } = {},
+  { orchestratorReady = false }: { orchestratorReady?: boolean } = {},
 ): CapturePlan {
-  const selectedModelId = choiceFor(state, mode);
-  const engine = selectedModelId === state.modelId ? state.engine : engineOf(selectedModelId);
+  const selectedModelId = state.modelId;
+  const engine = state.engine;
 
   // The WebGPU path needs its worker warm, because inference runs in the
   // renderer against raw PCM. If it is not warm, the recording does NOT happen.
@@ -118,21 +104,16 @@ export function planCapture(
   //
   // Waiting is the honest behaviour. If the user wants the CPU engine, that is
   // one click, and it is their click to make.
-  const resident = selectedModelId === state.modelId;
-  if (engine === 'webgpu' && !(resident && orchestratorReady && state.status === 'ready')) {
+  if (engine === 'webgpu' && !(orchestratorReady && state.status === 'ready')) {
     // One message used to cover all of these, and it said "ready shortly" —
     // true for a 20s warm start, a lie during a 90s download, and simply wrong
     // when the GPU cannot run at all. Each state now says what is actually
     // happening and what the user can do about it.
     const unusable = state.gpu === 'unusable';
-    // Another model holds the GPU slot: this one has to be swapped in first.
-    const swapTo = !resident && !unusable ? selectedModelId : undefined;
     const pct = state.progress?.pct;
     let reason: string;
     if (unusable) {
       reason = 'GPU unavailable — select the CPU engine in Settings to record';
-    } else if (swapTo) {
-      reason = 'Switching GPU model: not recording yet, press again shortly';
     } else if (state.status === 'failed') {
       const what = state.failure?.kind === 'transport' ? 'Could not get the GPU model' : 'GPU model failed to load';
       reason = `${what}. Press again in a few seconds to retry, or choose CPU in Settings.`;
@@ -151,8 +132,7 @@ export function planCapture(
       selectedModelId,
       blocked: true,
       reason,
-      blockedKind: (unusable || (!swapTo && state.status === 'failed') ? 'error' : 'wait') as 'error' | 'wait',
-      ...(swapTo ? { swapTo } : {}),
+      blockedKind: (unusable || state.status === 'failed' ? 'error' : 'wait') as 'error' | 'wait',
     });
   }
 
@@ -182,31 +162,28 @@ export interface RetryRoute {
  * Where "Retry last recording" goes. A kept recording freezes its plan at record
  * start, which is right for a switch mid-recording but wrong for a retry minutes
  * later: after the user moved off a model that failed, retrying on it fails
- * again. While its model is still one of the two choices it stays there;
- * otherwise the retry runs on the Recorded choice when the audio can go there.
+ * again. The retry runs on the model now selected when the audio can go there.
  *
- *   raw PCM              -> a CPU or GPU model (the loaded one, when it is the resident choice)
- *   webm                 -> a CPU or server model
+ *   raw PCM              -> the selected CPU model, or the GPU model that is loaded (else the selected one)
+ *   webm                 -> the selected CPU or server model
  *
- * Audio the target cannot take (raw PCM for a server, webm for the GPU) keeps
- * its plan: it is never converted or silently moved.
+ * Audio the selected engine cannot take (raw PCM for a server, webm for the GPU)
+ * keeps its plan: it is never converted or silently moved across engines.
  */
 export function routeRetry(
   job: { plan: { modelId: string }; pcm?: unknown; webm?: unknown },
-  state: Pick<EngineStateRecord, 'engine' | 'modelId' | 'recordedModelId' | 'liveModelId'> | null,
+  state: Pick<EngineStateRecord, 'engine' | 'modelId'> | null,
   loadedGpuModelId?: string | null,
 ): RetryRoute {
   const from = job.plan.modelId;
   const same: RetryRoute = { modelId: from, rerouted: false, from };
-  if (!state || from === state.recordedModelId || from === state.liveModelId) return same;
-  const want = state.recordedModelId || state.modelId;
-  const kind = engineOf(want);
+  if (!state) return same;
   let target: string | null = null;
   if (job.pcm) {
-    if (kind === 'local') target = want;
-    else if (kind === 'webgpu') target = want === state.modelId && loadedGpuModelId ? loadedGpuModelId : want;
-  } else if (kind === 'local' || kind === 'remote') {
-    target = want;
+    if (state.engine === 'local') target = state.modelId;
+    else if (state.engine === 'webgpu') target = loadedGpuModelId || state.modelId;
+  } else if (state.engine === 'local' || state.engine === 'remote') {
+    target = state.modelId;
   }
   if (!target || target === from) return same;
   return { modelId: target, rerouted: true, from };

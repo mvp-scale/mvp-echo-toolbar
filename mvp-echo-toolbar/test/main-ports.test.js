@@ -90,20 +90,19 @@ function live({ state, foreground, preview } = {}) {
 }
 
 describe('live:support', () => {
-  test('carries recorded limits, the emit preset and whether the loader streams', async () => {
+  test('carries the emit preset and whether the loader streams (recorded limits have their own channel)', async () => {
     const h = live({ foreground: async () => ({ className: 'ConsoleWindowClass' }) });
     const r = await h.ask('webgpu-fluid-speech-mini');
-    assert.deepStrictEqual(r.recorded, { singlePassMaxS: 30, chunkS: 26, contextS: 2 });
+    assert.ok(!('recorded' in r), 'one code path: Recorded asks recorded:capabilities');
     assert.strictEqual(r.emit, 'sentence');
     assert.strictEqual(r.streaming, false);
     assert.strictEqual((await h.ask('webgpu-nemotron-streaming')).streaming, true);
   });
 
-  test('an unreadable foreground is not a terminal; a server model has no limits', async () => {
+  test('an unreadable foreground is not a terminal', async () => {
     const h = live({ foreground: async () => { throw new Error('nope'); } });
     const r = await h.ask('some-server-model');
     assert.strictEqual(r.emit, 'balanced');
-    assert.strictEqual(r.recorded, null);
     assert.strictEqual(r.success, true);
   });
 });

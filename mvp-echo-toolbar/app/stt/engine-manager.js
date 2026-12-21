@@ -25,9 +25,8 @@ const { loadConfigJson } = require('./config-store');
 const { validateEndpointUrl } = require('./endpoint-url');
 const { trackChild } = require('../main/child-registry');
 const {
-  DEFAULT_MODEL, createState, restore, engineForModel, applyModelReady, applyDownloadProgress,
+  DEFAULT_MODEL, createState, restore, select, migrateChoices, engineForModel, applyModelReady, applyDownloadProgress,
   sameVisibleState, toPersisted, applyModelFailed, applyDownloadFailed, applyProof,
-  choose, reside, choicesOf, MODES,
 } = require('./engine-state');
 const { mark, sinceStart } = require('../main/timing');
 
@@ -185,10 +184,11 @@ class EngineManager {
             : 'indeterminate';
       }
 
-      let state = restore(saved, { gpu });
-      // A live-only model (old or hand-edited record) is never left in Recorded.
-      if (!this._modesFor(state.recordedModelId).includes('recorded')) {
-        state = choose(state, DEFAULT_MODEL, ['recorded']);
+      const state = restore(saved, { gpu });
+      // One selection now: a record that kept a model per mode is folded into one, once (it is saved below).
+      const folded = saved ? migrateChoices(saved).from : null;
+      if (folded) {
+        log(`EngineManager: saved Recorded ${folded.recorded} and Live ${folded.live} differed; kept the Recorded one, ${state.modelId}, for both (resident was ${folded.resident})`);
       }
       this._applyState(state);
 
@@ -858,9 +858,8 @@ class EngineManager {
    */
   _rerouteRetry(options = {}) {
     if (!options.retry || !options.model || !this.state) return options;
-    const choices = choicesOf(this.state);
-    const active = choices.recorded;
-    if (options.model === choices.recorded || options.model === choices.live || engineForModel(active) === 'webgpu') return options;
+    const active = this.state.modelId;
+    if (options.model === active || engineForModel(active) === 'webgpu') return options;
     log(`EngineManager: retry rerouted from ${options.model} to ${active}: the recorded model is not the one in use`);
     return { ...options, model: active, rerouted: true };
   }
@@ -875,17 +874,10 @@ class EngineManager {
    * @param {{ready?: boolean}} [opts]  ready: true = the proof passed (status 'ready'); false = a restore, the status follows the capture window's reports
    * @returns {Promise<{success: boolean, modelId?: string, previous?: string, error?: string, code?: string}>}
    */
-  async commitModel(modelId, { ready = true, mode, resident = false } = {}) {
+  async commitModel(modelId, { ready = true } = {}) {
     const row = rowFor(resolveRegistry(this._registryOpt), modelId);
     const selectable = selectability(row);
     if (!selectable.ok) return { success: false, error: selectable.reason, code: selectable.code };
-    // With no mode, both modes that this model can serve. `resident` changes no choice at all.
-    const served = this._modesFor(modelId);
-    const modes = mode === undefined ? served : served.filter((m) => m === mode);
-    if (!resident && !modes.length) {
-      return { success: false, error: `${(row && row.short) || modelId} cannot be used for that mode.`, code: 'mode-unsupported' };
-    }
-
     let previous = this.state || createState();
     if (this._stateUnread) {
       const stored = this._loadEngineState();
@@ -901,16 +893,12 @@ class EngineManager {
     }
     let next;
     try {
-      const moved = resident ? reside(previous, modelId) : choose(previous, modelId, modes);
-      next = { ...moved, userSelectSeq: (previous.userSelectSeq || 0) + 1 };
+      next = { ...select(previous, modelId), userSelectSeq: (previous.userSelectSeq || 0) + 1 };
     } catch (error) {
       log('EngineManager: refusing an invalid selection:', error.message);
       return { success: false, error: error.message };
     }
-    // A swap is under way from this moment: a second one must not supersede it.
-    if (resident && !ready) next = applyModelReady(next, false);
-    // A choice that leaves another mode's GPU model resident proves nothing about that model.
-    if (ready && next.modelId === modelId) {
+    if (ready) {
       next = engine === 'webgpu' ? applyModelReady(next, true) : applyProof(next, { modelId, ok: true });
       if (engine === 'webgpu') this.webgpuAdapter.modelManager.setReady(true, modelId);
     }
@@ -918,15 +906,9 @@ class EngineManager {
     this._pendingSwitch = null;
     this._applyState(next);
     this._saveEngineState(next);
-    log(`EngineManager: ${resident ? 'loading' : `selected for ${modes.join(' and ')}`} ${modelId} (resident ${next.modelId}, engine ${next.engine})`);
+    log(`EngineManager: selected ${modelId} (engine ${next.engine})`);
     if (previous.engine === 'webgpu' && next.engine !== 'webgpu') this._releaseWebGpuOrchestrator();
     return { success: true, modelId, previous: previous.modelId };
-  }
-
-  /** The modes a model can serve: registry data; a model with no row (a server's) serves both. */
-  _modesFor(modelId) {
-    const row = rowFor(resolveRegistry(this._registryOpt), modelId);
-    return row && Array.isArray(row.modes) ? row.modes : MODES;
   }
 
   /** A CPU or server model's load proof ended (boot-time proof of the restored choice). Not persisted. */
@@ -991,7 +973,7 @@ class EngineManager {
       // userSelectSeq makes every explicit switch visibly different, including
       // re-selecting the current model, which is how the user asks for a retry.
       nextState = {
-        ...choose(previous, modelId, this._modesFor(modelId)),
+        ...select(previous, modelId),
         userSelectSeq: (previous.userSelectSeq || 0) + 1,
       };
     } catch (error) {

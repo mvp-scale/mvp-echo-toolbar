@@ -85,18 +85,21 @@ describe('PopupApp — hotkey banner', () => {
 });
 
 describe('PopupApp — footer', () => {
-  const state = { rev: 1, engine: 'local', modelId: 'local-fixture', recordedModelId: 'local-fixture', liveModelId: GPU_ID, status: 'ready', reason: null, gpu: 'indeterminate' };
+  const state = { rev: 1, engine: 'local', modelId: 'local-fixture', status: 'ready', reason: null, gpu: 'indeterminate' };
   const footer = (ui) => ui.text(byClass(ui, 'l')[0]);
 
-  test('one line for the view chosen in the picker; Recorded by default and again once the picker is closed', async (t) => {
+  test('one line, the one selected model, whatever the Recorded|Live switch shows or the picker is open', async (t) => {
     clock(t);
     const { ui } = await render(PopupApp, { ipc: { 'engine:get-state': () => state } });
     const button = (name) => ui.one((n) => n.tag === 'button' && ui.text(n) === name, name);
     assert.strictEqual(footer(ui), 'Ready · CPU English · CPU');
     assert.strictEqual(ui.all((n) => n.tag === 'br').length, 0);
     await ui.click(button('Settings'));
+    assert.strictEqual(footer(ui), 'Ready · CPU English · CPU');
     await ui.click(ui.one((n) => n.props?.['data-mode'] === 'live', 'live tab'));
-    assert.strictEqual(footer(ui), 'Ready · GPU English · GPU');
+    assert.strictEqual(footer(ui), 'Ready · CPU English · CPU', 'the Live tab changes the ratings only');
+    await ui.click(ui.one((n) => n.props?.['data-mode'] === 'recorded', 'recorded tab'));
+    assert.strictEqual(footer(ui), 'Ready · CPU English · CPU');
     await ui.click(button('Settings'));
     assert.strictEqual(footer(ui), 'Ready · CPU English · CPU');
   });
@@ -250,7 +253,7 @@ describe('SettingsPanel — GPU status and failed loads', () => {
     clock(t);
     const { ui, bridge } = await render(SettingsPanel);
     await ui.click(modelRow(ui, GPU_ID));
-    assert.deepStrictEqual(bridge.asked('select'), [[GPU_ID, 'recorded']]);
+    assert.deepStrictEqual(bridge.asked('select'), [[GPU_ID]]);
     await bridge.push({ active: { modelId: 'local-fixture' }, pending: { modelId: GPU_ID, jobId: 'j1' }, jobs: { [GPU_ID]: { phase: 'loading' } } });
     assert.match(ui.text(), /loading…/);
     await bridge.push({ active: { modelId: 'local-fixture' }, jobs: { [GPU_ID]: { phase: 'failed', reason: 'GPU model did not load' } } });

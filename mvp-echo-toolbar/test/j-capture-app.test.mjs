@@ -539,6 +539,22 @@ describe('Retry of a kept recording goes to the model now in use (R4)', () => {
     assert.strictEqual(app.kept.get()?.plan.modelId, 'local-fast');
   });
 
+  test('a Recorded job whose decode settings cannot be read is kept and reported; no other decode path is tried', async () => {
+    const chunks = [];
+    app = await mountCaptureApp({
+      api: {
+        recordedCapabilities: async () => { throw new Error('ipc closed'); },
+        liveTranscribeChunk: async (...a) => { chunks.push(a); return { success: true, text: 'quietly decoded' }; },
+      },
+    });
+    await app.engineState(CPU);
+    app.kept.keep(pcmJob());
+    await app.retry();
+    assert.deepStrictEqual(chunks, [], 'no silent switch to windows');
+    assert.ok(app.kept.get(), 'the audio is kept');
+    assert.ok(app.tray.some((t) => /Transcription failed/.test(t.detail)), JSON.stringify(app.tray));
+  });
+
   test('the model still in use: no reroute line', async () => {
     const calls = [];
     app = await mountCaptureApp({ api: { processAudio: async (_a, o) => { calls.push(o.model); return { success: true, text: 'w' }; } } });

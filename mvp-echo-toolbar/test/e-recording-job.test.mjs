@@ -166,6 +166,32 @@ describe('CW-05 / EN-07 — a failed transcription keeps the recording', () => {
     assert.strictEqual(m.safetyTimeoutMs(590), 103_750);
   });
 
+  test('the budget follows the model\'s MEASURED speed (registry), not a flat 8x: a 3x model gets 3x the time', () => {
+    assert.strictEqual(m.safetyTimeoutMs(590, 8), m.safetyTimeoutMs(590));
+    // 0.46x real time (Nemotron on CPU/WASM): 590 s of audio needs about 1283 s, plus the 30 s allowance
+    assert.strictEqual(m.safetyTimeoutMs(590, 0.46), Math.round(30_000 + 590_000 / 0.46));
+    for (const x of [0.46, 1, 3, 8, 50]) {
+      for (const d of [5, 150, 240, 590]) assert.ok(m.safetyTimeoutMs(d, x) >= (d / x) * 1000, `${d} s at ${x}x`);
+    }
+    assert.strictEqual(m.safetyTimeoutMs(100, 0), m.safetyTimeoutMs(100), 'a missing or nonsense figure means the default');
+    assert.strictEqual(m.safetyTimeoutMs(100, Number.NaN), m.safetyTimeoutMs(100));
+  });
+
+  test('runRecordingJob gives the job the budget of its own model', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let release;
+    const { deps, calls } = rig({ xRealtime: 0.46, transcribePcm: () => new Promise((r) => { release = r; }) });
+    const job = pcmJob(speech(16000 * 300));
+    const run = m.runRecordingJob(job, deps);
+    await flush();
+    t.mock.timers.tick(m.safetyTimeoutMs(300, 0.46) - 1);
+    assert.strictEqual(calls.timeouts, 0, 'a 5-minute recording at 0.46x is still being decoded');
+    t.mock.timers.tick(1);
+    assert.strictEqual(calls.timeouts, 1);
+    release({ text: 'late' });
+    assert.strictEqual((await run).status, 'stale');
+  });
+
   test('a 10-minute recording is not abandoned at 60s; when it is, it is kept and a late result is dropped', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     let release;

@@ -65,17 +65,6 @@ export function refusalSignal(state: EngineStateRecord | null, pressRetries = tr
   }
 }
 
-/** A press needs the GPU model that is not loaded: nothing is recorded while main swaps it in. */
-export function swapSignal(): Signal {
-  return { tray: 'loading', detail: 'Switching GPU model: not recording yet, press again shortly', cue: 'refused', flashMs: 4000 };
-}
-
-/** Main could not swap the model in (anything but "busy, try again"). */
-export function swapRefusedSignal(reason: string | undefined): Signal {
-  const text = String(reason || 'the model is not available').slice(0, 90);
-  return { tray: 'error', detail: `GPU model not switched: ${text}`, cue: 'warn', flashMs: 6000 };
-}
-
 const problem = (detail: string, flashMs = 6000): Signal => ({ tray: 'error', detail, cue: 'warn', flashMs });
 const KEPT = 'Recording kept: right-click to retry';
 

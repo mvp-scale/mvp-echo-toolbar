@@ -78,9 +78,7 @@ export interface WireJob {
 export interface WireSelection {
   rev?: number;
   active?: { modelId?: string; engine?: string } | null;
-  /** Each hotkey's model. */
-  choices?: { recorded?: string; live?: string } | null;
-  pending?: { modelId?: string; jobId?: string | number; mode?: string } | null;
+  pending?: { modelId?: string; jobId?: string | number } | null;
   jobs?: Record<string, WireJob> | null;
 }
 
@@ -114,7 +112,7 @@ export interface ModelBridge {
    * switches only when it works; a newer select supersedes an older one.
    * Replies at once `{accepted:true, jobId}` or `{accepted:false, code, reason}`.
    */
-  select(modelId: string, mode?: 'recorded' | 'live'): PromiseLike<SelectReply>;
+  select(modelId: string): PromiseLike<SelectReply>;
   /** Optional snapshot of the current selection (a remounted panel asks once). */
   selection?(): PromiseLike<unknown>;
   /** Subscribe to `model:selection` pushes; returns the unsubscribe. */

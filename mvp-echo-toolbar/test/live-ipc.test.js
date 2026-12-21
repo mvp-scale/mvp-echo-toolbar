@@ -227,7 +227,7 @@ describe('live:support', () => {
     const handlers = new Map();
     const { ipc } = liveWith(new EngineManager());
     ipc.register({ handle: (c, fn) => handlers.set(c, fn) });
-    assert.deepStrictEqual([...handlers.keys()].sort(), ['live:support', 'live:transcribe-chunk', 'live:update']);
+    assert.deepStrictEqual([...handlers.keys()].sort(), ['live:support', 'live:transcribe-chunk', 'live:update', 'recorded:capabilities']);
     const ok = await handlers.get('live:support')({}, localId);
     assert.strictEqual(ok.success, true);
     assert.strictEqual((await handlers.get('live:support')({}, 42)).success, false);

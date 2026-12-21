@@ -259,23 +259,28 @@ function createLiveIpc(deps) {
     return { success: true };
   }
 
+  /** The registry's answer about how a model decodes (one code path: registry.capabilitiesFor). Pure: no I/O. */
+  function capabilitiesOf(id) {
+    const shipped = require('../stt/model-registry');
+    return (registry && typeof registry.capabilitiesFor === 'function' ? registry : shipped).capabilitiesFor(id);
+  }
+
+  const validId = (modelId) => modelId === undefined || modelId === null || (typeof modelId === 'string' && modelId.length <= MAX_ID_LENGTH);
+
+  /** Live: can this model run live, how it streams, how to emit. Waits on the foreground-window lookup (live only). */
   async function supportHandler(_event, modelId) {
-    if (modelId !== undefined && modelId !== null && (typeof modelId !== 'string' || modelId.length > MAX_ID_LENGTH)) {
-      return { success: false, error: 'invalid model id' };
-    }
+    if (!validId(modelId)) return { success: false, error: 'invalid model id' };
     const can = support(modelId || undefined);
     const id = modelId || (engine.state && engine.state.modelId) || null;
-    const row = id && typeof registry.get === 'function' ? registry.get(id) : null;
     let emit = 'balanced';
     try { emit = emitFor(await foreground()); } catch (_e) { /* unreadable: not known to be a terminal */ }
-    const loaders = require('../stt/model-registry').LOADERS;
-    return {
-      success: true,
-      ...can,
-      recorded: require('../stt/model-registry').recordedLimitsFor(id),
-      emit,
-      streaming: Boolean(row && loaders[row.loader] && loaders[row.loader].streaming),
-    };
+    return { success: true, ...can, emit, streaming: capabilitiesOf(id).streaming };
+  }
+
+  /** Recorded: how this model decodes a recording. Registry data only; never waits on anything else. */
+  async function recordedCapabilitiesHandler(_event, modelId) {
+    if (typeof modelId !== 'string' || !modelId || modelId.length > MAX_ID_LENGTH) return { success: false, error: 'invalid model id' };
+    return { success: true, ...capabilitiesOf(modelId) };
   }
 
   /** The capture window was lost: whatever session it held is over. */
@@ -288,6 +293,7 @@ function createLiveIpc(deps) {
     ipcMain.handle('live:transcribe-chunk', transcribeChunk);
     ipcMain.handle('live:update', update);
     ipcMain.handle('live:support', supportHandler);
+    ipcMain.handle('recorded:capabilities', recordedCapabilitiesHandler);
   }
 
   return { register, support, transcribeChunk, update, reset, inFlight: () => chunksInFlight };

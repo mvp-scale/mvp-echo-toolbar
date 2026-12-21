@@ -43,14 +43,14 @@ export function modelNameFor(
 export interface FooterName { id: string; short?: string | null; label?: string | null; group?: string }
 
 export interface FooterLine {
-  /** `Ready · Redux · GPU`: state, the chosen view's model, where it runs. */
+  /** `Ready · Redux · GPU`: state, the selected model, where it runs. */
   text: string;
   tone: StatusTone;
 }
 
 const GROUP_NAMES: Record<string, string> = { cpu: 'CPU', webgpu: 'GPU', server: 'Server' };
 
-/** `name · where` for one mode's model. A local or GPU id is never shown raw. */
+/** `name · where` for the selected model. A local or GPU id is never shown raw. */
 function footerChoice(modelId: string | undefined, entries: ReadonlyArray<FooterName> | null | undefined): string {
   if (!modelId) return '…';
   const group = (entries ?? []).find((e) => e.id === modelId)?.group
@@ -76,18 +76,16 @@ function stateWord(state: EngineStateRecord): string {
   }
 }
 
-/** The popup footer: one line for the Recorded or Live model. */
+/**
+ * The popup footer: always one line, `Ready · Redux · GPU` (state word, the one selected model, where it runs).
+ * Recorded and Live use the same model, so the line does not depend on which view is open.
+ */
 export function footerLine(
-  state: (EngineStateRecord & { recordedModelId?: string; liveModelId?: string }) | null,
+  state: EngineStateRecord | null,
   entries: ReadonlyArray<FooterName> | null | undefined,
-  mode: 'recorded' | 'live' = 'recorded',
 ): FooterLine {
   if (!state) return { text: 'Connecting…', tone: 'idle' };
-  const modelId = (mode === 'live' ? state.liveModelId : state.recordedModelId) ?? state.modelId;
-  const choice = footerChoice(modelId, entries);
-  // The record is about the resident model. Another view's CPU or server model loads nothing.
-  if (modelId !== state.modelId && !choice.endsWith(' · GPU')) return { text: `Ready · ${choice}`, tone: 'ok' };
-  return { text: `${stateWord(state)} · ${choice}`, tone: statusLabel(state).tone };
+  return { text: `${stateWord(state)} · ${footerChoice(state.modelId, entries)}`, tone: statusLabel(state).tone };
 }
 
 const ENGINE_NAMES: Record<string, string> = {

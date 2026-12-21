@@ -88,24 +88,18 @@ const argmax = (a: ArrayLike<number>): number => {
 };
 const dataOf = async (t: any): Promise<any> => (typeof t.getData === 'function' ? t.getData() : t.data);
 
-function openStream(ort: any, s: Sessions, tokens: string[], options: Record<string, any>): ModelStream {
+/** Everything the greedy RNN-T loop of ONE stream carries: the prediction network's state and the tokens so far. */
+function createGreedy(ort: any, s: Sessions, tokens: string[]) {
   const blank = tokens.length - 1;
-  const frames = createFrameStream();
-  frames.push(new Float32Array(Math.round(LEAD_S * RATE)));
-  const zeros = (dims: number[]) => new ort.Tensor('float32', new Float32Array(dims.reduce((a, b) => a * b, 1)), dims);
-  const [signal, length, inChannel, inTime, inLen] = s.encoder.inputNames;
-  const [encOut] = s.encoder.outputNames;
-  const next = s.encoder.outputNames.filter((n: string) => /next/i.test(n));
-  let channel = zeros(options.cacheChannel ?? CACHE_CHANNEL);
-  let time = zeros(options.cacheTime ?? CACHE_TIME);
-  let cacheLen = new ort.Tensor('int64', new BigInt64Array(1), [1]);
-
   const meta = (name: string) => (s.decoder.inputMetadata as any[] | undefined)?.find((m) => m.name === name);
   const [targets, targetLength, ...stateNames] = s.decoder.inputNames;
   const stateOut = s.decoder.outputNames.slice(s.decoder.outputNames.length - stateNames.length);
+  const zeros = (dims: number[]) => new ort.Tensor('float32', new Float32Array(dims.reduce((a, b) => a * b, 1)), dims);
   const int = (name: string, value: number, dims: number[]) => (meta(name)?.type === 'int64'
     ? new ort.Tensor('int64', BigInt64Array.from([BigInt(value)]), dims)
     : new ort.Tensor('int32', Int32Array.from([value]), dims));
+  // The pinned decoder export has a FIXED batch of 1 on its second state (the LSTM cell: `onnx::Slice_3` [2,1,640]; ORT
+  // refuses batch 2), so decoding is one call per stream.
   let states = stateNames.map((name: string) => {
     const shape = meta(name)?.shape as Array<number | string> | undefined;
     return zeros(shape ? shape.map((d) => (typeof d === 'number' && d > 0 ? d : 1)) : DECODER_STATE);
@@ -121,30 +115,62 @@ function openStream(ort: any, s: Sessions, tokens: string[], options: Record<str
     decoded = out[s.decoder.outputNames[0]];
   }
 
-  async function encode(features: Float32Array) {
-    const out = await s.encoder.run({
-      [signal]: new ort.Tensor('float32', features, [1, MEL, CHUNK_FRAMES]),
-      [length]: new ort.Tensor('int64', BigInt64Array.from([BigInt(CHUNK_FRAMES)]), [1]),
-      [inChannel]: channel, [inTime]: time, [inLen]: cacheLen,
-    });
-    [channel, time, cacheLen] = next.map((name: string) => out[name]);
-    const enc = out[encOut];
-    const [, dim, count] = enc.dims;
-    const values = await dataOf(enc);
-    if (!decoded) await predict(blank);
-    const [encInput, decInput] = s.joiner.inputNames;
-    for (let f = 0; f < count; f++) {
-      const column = new Float32Array(dim);
-      for (let d = 0; d < dim; d++) column[d] = values[d * count + f];
-      const frame = new ort.Tensor('float32', column, [1, dim, 1]);
-      for (let q = 0; q < MAX_SYMBOLS; q++) {
-        const logits = await s.joiner.run({ [encInput]: frame, [decInput]: decoded });
-        const id = argmax(await dataOf(logits[s.joiner.outputNames[0]]));
-        if (id === blank) break;
-        ids.push(id);
-        await predict(id);
+  return {
+    /** The joiner over `count` encoder frames; `at(f, d)` is the value of feature `d` at frame `f`. */
+    async frames(count: number, dim: number, at: (f: number, d: number) => number) {
+      if (!decoded) await predict(blank);
+      const [encInput, decInput] = s.joiner.inputNames;
+      for (let f = 0; f < count; f++) {
+        const column = new Float32Array(dim);
+        for (let d = 0; d < dim; d++) column[d] = at(f, d);
+        const frame = new ort.Tensor('float32', column, [1, dim, 1]);
+        for (let q = 0; q < MAX_SYMBOLS; q++) {
+          const logits = await s.joiner.run({ [encInput]: frame, [decInput]: decoded });
+          const id = argmax(await dataOf(logits[s.joiner.outputNames[0]]));
+          if (id === blank) break;
+          ids.push(id);
+          await predict(id);
+        }
       }
-    }
+    },
+    text: () => detokenize(ids, tokens),
+  };
+}
+
+/** The encoder's inputs and cache-carrying outputs (names read from the graph) for ONE stream. */
+function createEncoder(ort: any, s: Sessions, options: Record<string, any>) {
+  const [signal, length, inChannel, inTime, inLen] = s.encoder.inputNames;
+  const [encOut] = s.encoder.outputNames;
+  const next = s.encoder.outputNames.filter((name: string) => /next/i.test(name));
+  const zeros = (dims: number[]) => new ort.Tensor('float32', new Float32Array(dims.reduce((a, b) => a * b, 1)), dims);
+  let channel = zeros(options.cacheChannel ?? CACHE_CHANNEL);
+  let time = zeros(options.cacheTime ?? CACHE_TIME);
+  let cacheLen = new ort.Tensor('int64', new BigInt64Array(1), [1]);
+  return {
+    /** One 560 ms step. */
+    async step(features: Float32Array) {
+      const out = await s.encoder.run({
+        [signal]: new ort.Tensor('float32', features, [1, MEL, CHUNK_FRAMES]),
+        [length]: new ort.Tensor('int64', BigInt64Array.from([BigInt(CHUNK_FRAMES)]), [1]),
+        [inChannel]: channel, [inTime]: time, [inLen]: cacheLen,
+      });
+      [channel, time, cacheLen] = next.map((name: string) => out[name]);
+      const enc = out[encOut];
+      const [, dim, count] = enc.dims;
+      return { dim: dim as number, count: count as number, values: await dataOf(enc) };
+    },
+  };
+}
+
+function openStream(ort: any, s: Sessions, tokens: string[], options: Record<string, any>): ModelStream {
+  const frames = createFrameStream();
+  frames.push(new Float32Array(Math.round(LEAD_S * RATE)));
+  const encoder = createEncoder(ort, s, options);
+  const greedy = createGreedy(ort, s, tokens);
+
+  async function encode(features: Float32Array) {
+    const { dim, count, values } = await encoder.step(features);
+    await greedy.frames(count, dim, (f, d) => values[d * count + f]);
   }
 
   return {
@@ -152,7 +178,7 @@ function openStream(ort: any, s: Sessions, tokens: string[], options: Record<str
       frames.push(audio);
       if (o.final) frames.push(new Float32Array(Math.round(TAIL_S * RATE)));
       for (let block = frames.take(o.final); block; block = frames.take(o.final)) await encode(block);
-      return detokenize(ids, tokens);
+      return greedy.text();
     },
   };
 }

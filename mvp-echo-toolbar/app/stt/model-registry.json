@@ -1830,9 +1830,6 @@
       "id": "webgpu-nemotron-streaming",
       "engine": "webgpu",
       "loader": "nemotron-stream",
-      "modes": [
-        "live"
-      ],
       "status": "unproven",
       "statusReason": "Not yet run on a real GPU in this app; the GPU memory it needs has not been measured.",
       "label": "Nemotron Speech Streaming 0.6B (GPU)",
@@ -1848,8 +1845,8 @@
             "text": "2.3%"
           },
           "speed": {
-            "stars": null,
-            "text": "n/a -"
+            "stars": 1,
+            "text": "381 s for 3 min (measured on CPU/WASM, 0.49x real time; GPU not measured)"
           }
         },
         "live": {
@@ -1861,6 +1858,20 @@
             "stars": 2,
             "text": "31% busy, 988 ms"
           }
+        }
+      },
+      "speedMeasured": {
+        "recorded": {
+          "machine": "Linux x64 Intel(R) Core(TM) i9-10980XE CPU @ 3.00GHz, onnxruntime-web WASM 8 threads (the app's own loader, files pinned in this row)",
+          "date": "2026-12-21",
+          "audio": "test/fixtures/wine-ref/ref.wav and the file_share q7 canary lsc-000.wav, alternated with 0.5 s gaps",
+          "runs": [
+            { "audioSeconds": 71.7, "seconds": 153.7, "wer": 1.67 },
+            { "audioSeconds": 186.4, "seconds": 380.5, "wer": 1.71 },
+            { "audioSeconds": 609.5, "seconds": 1330.6, "wer": 1.96 }
+          ],
+          "xRealtime": 0.45,
+          "note": "one sequential stream over the whole recording, fed in 10 s slices; memory stayed flat (peak 1.97 GB at 10 min); GPU speed not measured"
         }
       },
       "version": "560ms-q4",

@@ -79,7 +79,7 @@ describe('every error notice says what happened and what to do', () => {
   const errors = [
     ...Object.values(signals.EVENT_SIGNALS), ...Object.values(signals.LIVE_SIGNALS), signals.MIC_MUTED_WAITING,
     ...['NotAllowedError', 'NotFoundError', 'NotReadableError', 'AudioInterruptedError', 'Other'].map((name) => signals.micErrorSignal({ name })),
-    signals.liveStoppedSignal('the model went away'), signals.liveRefusedSignal(undefined), signals.swapRefusedSignal(undefined),
+    signals.liveStoppedSignal('the model went away'), signals.liveRefusedSignal(undefined),
   ].filter((s) => ['error', 'failed', 'unavailable'].includes(s.tray));
 
   test('tray details', () => {

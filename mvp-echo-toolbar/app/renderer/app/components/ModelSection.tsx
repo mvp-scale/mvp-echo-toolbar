@@ -27,7 +27,7 @@ export default function ModelSection(p: ModelSectionProps) {
   if (!visible.length && !hidden.length) return null;
   return (
     <div data-section={p.group}>
-      <div className="hd">
+      <div className="hd" title="One model for both Recorded and Live">
         <span className="sp">{p.title}</span>
         <span className="c">Accuracy</span>
         <span className="c">{p.mode === 'recorded' ? 'Speed' : 'Live'}</span>

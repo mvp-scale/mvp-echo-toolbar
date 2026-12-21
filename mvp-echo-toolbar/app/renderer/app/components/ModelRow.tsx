@@ -5,9 +5,9 @@ interface ModelRowProps {
   entry: ModelEntry;
   mode: Mode;
   status: RowStatus;
-  /** This mode's model. */
+  /** The one selected model (both Recorded and Live use it). */
   chosen: boolean;
-  /** Either mode's model: it cannot be hidden. */
+  /** The selected model cannot be hidden. */
   inUse: boolean;
   top: boolean;
   onSelect: (entry: ModelEntry) => void;

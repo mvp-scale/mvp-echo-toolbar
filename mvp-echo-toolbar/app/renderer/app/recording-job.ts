@@ -73,12 +73,17 @@ export async function collectRecording(input: {
   return { plan, language, durationSec: elapsedSec, mutedMs: input.webmMutedMs(), webm: new Uint8Array(buffer) };
 }
 
+/** Audio seconds decoded per second that a model is assumed to manage when the registry has not measured it. */
+export const DEFAULT_X_REALTIME = 8;
+
 /**
  * How long processing may take before the run is abandoned. Never under the old
- * flat 60s; longer for long audio, assuming a machine as slow as 8x realtime.
+ * flat 60s; longer for long audio. `xRealtime` is the model's MEASURED speed from the
+ * registry (audio seconds per second, slowest run); without one, 8x is assumed.
  */
-export function safetyTimeoutMs(durationSec: number): number {
-  return Math.max(60_000, Math.round(30_000 + (durationSec * 1000) / 8));
+export function safetyTimeoutMs(durationSec: number, xRealtime?: number | null): number {
+  const x = typeof xRealtime === 'number' && Number.isFinite(xRealtime) && xRealtime > 0 ? xRealtime : DEFAULT_X_REALTIME;
+  return Math.max(60_000, Math.round(30_000 + (durationSec * 1000) / x));
 }
 
 export const KEPT_RECORDING_TTL_MS = 15 * 60 * 1000;
@@ -146,12 +151,14 @@ export interface JobDeps {
   copyToClipboard: (text: string) => Promise<{ success?: boolean } | undefined>;
   /** The safety timeout expired. Must make isStale() true. */
   onTimeout: (ms: number) => void;
+  /** The chosen model's measured speed (registry); absent: the default assumption. */
+  xRealtime?: number | null;
 }
 
 /** Transcribe and deliver. Every way out either delivers, keeps, or heard nothing. */
 export async function runRecordingJob(job: RecordingJob, deps: JobDeps): Promise<JobOutcome> {
   const { kept, isStale } = deps;
-  const limit = safetyTimeoutMs(job.durationSec);
+  const limit = safetyTimeoutMs(job.durationSec, deps.xRealtime);
   const timer = setTimeout(() => {
     if (isStale()) return;
     kept.keep(job);

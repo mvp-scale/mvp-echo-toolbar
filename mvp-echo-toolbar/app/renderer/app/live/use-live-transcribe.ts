@@ -21,7 +21,7 @@ import { useEffect, useState } from 'react';
 import { planCapture, FALLBACK_MODEL, type CapturePlan, type EngineStateRecord } from '../capture-plan';
 import { emptyReason, safetyTimeoutMs, shouldSalvage, type KeptRecording } from '../recording-job';
 import {
-  EVENT_SIGNALS, LIVE_SIGNALS, liveRefusedSignal, liveStoppedSignal, micErrorSignal, swapSignal, type Signal,
+  EVENT_SIGNALS, LIVE_SIGNALS, liveRefusedSignal, liveStoppedSignal, micErrorSignal, type Signal,
 } from '../state-signal';
 import { CAPTURE_STOP_DEADLINE_MS, START_WATCHDOG_MS, withDeadline } from '../deadlines';
 import { CLIPBOARD_DEADLINE_MS } from '../ipc-deadlines';
@@ -61,8 +61,6 @@ export interface LiveDeps {
     /** Native streaming models: feed new audio, get everything said since `start`. */
     stream?(pcm: Float32Array, o: { start: boolean; end: boolean }): Promise<{ text: string }>;
   };
-  /** The live GPU model is not the loaded one: ask main to load it. The press records nothing. */
-  swap?(modelId: string): unknown;
   /** Speech detector, one per session. Default: Silero in this window. */
   vad?(): Vad;
   getState(): EngineStateRecord | null;
@@ -245,14 +243,7 @@ export function createLiveController(d: LiveDeps): LiveController {
   async function start(): Promise<void> {
     d.kickInit();
     const state = d.getState() ?? ({ engine: 'local', modelId: FALLBACK_MODEL } as EngineStateRecord);
-    const p = planCapture(state, { orchestratorReady: d.orchestrator.isReady(), mode: 'live' });
-    if (p.swapTo) {
-      // Nothing records, so nothing is dropped: the press says why and asks for the model.
-      log('live: not recording — switching GPU model');
-      refuse(swapSignal());
-      try { Promise.resolve(d.swap?.(p.swapTo)).catch(() => {}); } catch { /* the next press asks again */ }
-      return;
-    }
+    const p = planCapture(state, { orchestratorReady: d.orchestrator.isReady() });
     if (p.blocked) {
       log(`live: not recording — ${p.reason}`);
       refuse(d.refusal());

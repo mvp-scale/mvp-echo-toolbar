@@ -122,10 +122,10 @@ function createModelIpc(deps) {
 
   const installs = installsFor(root, installsMod);
   const state = () => (engine && engine.state) || null;
-  /** The models that must not be removed: the resident one and both modes' choices. */
+  /** The model that must not be removed: the one selection, which serves Recorded and Live. */
   const inUseIds = () => {
     const s = state();
-    return new Set(s ? [s.modelId, s.recordedModelId, s.liveModelId].filter(Boolean) : []);
+    return new Set(s && s.modelId ? [s.modelId] : []);
   };
 
   /** key -> {code, missing[], wrongSize[]} from the launch check or a verify. Marks only; nothing acts on them. */
@@ -325,7 +325,6 @@ function createModelIpc(deps) {
       measured: row.measured || null,
       ratings: row.ratings || null,
       hiddenByDefault: row.hiddenByDefault === true,
-      modes: row.modes || ['recorded', 'live'],
       actions: actionsFor(row, view, inUse),
     };
   }

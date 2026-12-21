@@ -69,9 +69,6 @@ function createState(overrides = {}) {
     rev: 0,
     engine: 'local',
     modelId: DEFAULT_MODEL,
-    /** The two independent choices; `modelId` above is the RESIDENT model (the one GPU slot). */
-    recordedModelId: overrides.modelId ?? DEFAULT_MODEL,
-    liveModelId: overrides.modelId ?? DEFAULT_MODEL,
     status: 'unknown',
     reason: null,
     gpu: 'indeterminate',
@@ -133,52 +130,16 @@ function withStatus(state) {
   };
 }
 
-const MODES = Object.freeze(['recorded', 'live']);
-const CHOICE_KEY = Object.freeze({ recorded: 'recordedModelId', live: 'liveModelId' });
-
-/** The model each mode uses. A record without them means its one selection. */
-function choicesOf(state) {
-  const of = (v) => (typeof v === 'string' && v ? v : state.modelId);
-  return { recorded: of(state.recordedModelId), live: of(state.liveModelId) };
-}
-
-/**
- * Which model is resident after `modelId` was chosen: a GPU choice is loaded at once; otherwise a GPU choice
- * of the other mode stays (or becomes) resident, and with none the Recorded choice is.
- */
-function residentFor(choices, modelId, current) {
-  if (engineForModel(modelId) === 'webgpu') return modelId;
-  const gpu = MODES.map((m) => choices[m]).filter((id) => engineForModel(id) === 'webgpu');
-  if (gpu.includes(current)) return current;
-  return gpu[0] || choices.recorded;
-}
-
-/** An explicit user choice for one or both modes. */
-function choose(state, modelId, modes = MODES) {
-  const choices = choicesOf(state);
-  for (const m of modes) choices[m] = modelId;
-  const resident = residentFor(choices, modelId, state.modelId);
-  const next = { ...state, recordedModelId: choices.recorded, liveModelId: choices.live };
-  // The resident model did not move and was not picked again: what was observed about it still holds.
-  if (resident === state.modelId && resident !== modelId) return { ...next, rev: state.rev + 1 };
-  return reside(next, resident);
-}
-
 /**
  * Record an explicit user choice. This is the only authoritative write.
  *
- * Selecting always sets engine and modelId together, so the pair cannot drift.
- * An engine that cannot currently run is still selectable — refusing the
- * selection is what let a capability probe override a person.
+ * ONE selection serves Recorded and Live: there is no per-mode choice, so there
+ * is nothing to swap when the mode changes. Selecting always sets engine and
+ * modelId together, so the pair cannot drift. An engine that cannot currently
+ * run is still selectable — refusing the selection is what let a capability
+ * probe override a person.
  */
 function select(state, modelId) {
-  return choose(state, modelId, MODES);
-}
-
-/** Make `modelId` the resident model. The choices are not touched (a GPU swap for one mode's press). */
-function reside(state, modelId) {
-  const choices = choicesOf(state);
-  state = { ...state, recordedModelId: choices.recorded, liveModelId: choices.live };
   const engine = engineForModel(modelId);
   assertPair(engine, modelId);
   // Progress describes a download for the model that WAS selected. Choosing a
@@ -222,6 +183,23 @@ function applyGpu(state, gpu) {
 }
 
 /**
+ * Older records kept one choice per mode (`recordedModelId`, `liveModelId`) next
+ * to the resident `modelId`. There is one selection now. When the two differed,
+ * the RECORDED choice is kept and Live follows it (not whichever model happened to be loaded).
+ *
+ * @returns {{modelId: string, from: null | {recorded: string, live: string, resident: string}}}
+ *   `from` is non-null only when the saved choices differed (the caller logs one line).
+ */
+function migrateChoices(saved) {
+  const text = (v) => (typeof v === 'string' && v ? v : null);
+  const resident = text(saved && saved.modelId);
+  const recorded = text(saved && saved.recordedModelId) || resident;
+  const live = text(saved && saved.liveModelId) || resident;
+  if (!recorded || !live || recorded === live) return { modelId: resident || recorded || live, from: null };
+  return { modelId: recorded, from: { recorded, live, resident: resident || recorded } };
+}
+
+/**
  * Rebuild state from the persisted record.
  *
  * One door. The old three-branch precedence puzzle over three config files —
@@ -234,20 +212,23 @@ function applyGpu(state, gpu) {
  * you, which is the honest version of what a silent demotion was hiding.
  */
 function restore(saved, { gpu = 'indeterminate' } = {}) {
-  const base = (!saved || typeof saved.modelId !== 'string')
-    ? createState({ gpu })
-    : createState({
-      ...saved,
+  const hasModel = saved && typeof saved.modelId === 'string';
+  const modelId = hasModel ? migrateChoices(saved).modelId : null;
+  let base;
+  if (!hasModel) {
+    base = createState({ gpu });
+  } else {
+    // The per-mode keys are dropped: there is one selection.
+    const { recordedModelId: _r, liveModelId: _l, ...rest } = saved;
+    base = createState({
+      ...rest,
+      modelId,
       // Repair rather than trust: the model id is the source of truth for
       // routing, so a record whose engine disagrees is corrected, not honoured.
-      engine: engineForModel(saved.modelId),
-      // A record from before the two modes, or a damaged choice, means its one selection.
-      ...Object.fromEntries(MODES.map((m) => {
-        const v = saved[CHOICE_KEY[m]];
-        return [CHOICE_KEY[m], typeof v === 'string' && v ? v : saved.modelId];
-      })),
+      engine: engineForModel(modelId),
       gpu,
     });
+  }
 
   // Nothing is loaded, in flight or failed at boot, by definition. (None of it
   // should reach disk -- see toPersisted -- but older records carry it.)
@@ -386,11 +367,7 @@ module.exports = {
   engineForModel,
   assertPair,
   select,
-  choose,
-  reside,
-  choicesOf,
-  MODES,
-  CHOICE_KEY,
   applyGpu,
   restore,
+  migrateChoices,
 };

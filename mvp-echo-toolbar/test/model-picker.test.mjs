@@ -178,7 +178,7 @@ describe('picker: one click is one model:select', () => {
     clock(t);
     const { ui, page, bridge } = await render({ entries: [CUR, row('other', { state: 'installed' })] });
     await pick(ui, 'other');
-    assert.deepStrictEqual(bridge.asked('select'), [['other', 'recorded']]);
+    assert.deepStrictEqual(bridge.asked('select'), [['other']]);
     assert.deepStrictEqual(bridge.asked('install'), []);
     assert.deepStrictEqual(page.asked('engine:switch-model'), []);
     assert.strictEqual(isSelected(ui, 'other'), false, 'nothing moves until main says so');
@@ -189,7 +189,7 @@ describe('picker: one click is one model:select', () => {
     clock(t);
     const { ui, page, bridge } = await render({ entries: [CUR, row('miss')] });
     await pick(ui, 'miss');
-    assert.deepStrictEqual(bridge.asked('select'), [['miss', 'recorded']]);
+    assert.deepStrictEqual(bridge.asked('select'), [['miss']]);
     assert.deepStrictEqual(bridge.asked('install'), []);
     assert.deepStrictEqual(page.asked('engine:switch-model'), []);
     await bridge.emitChanged();
@@ -236,7 +236,7 @@ describe('picker: one click is one model:select', () => {
     assert.deepStrictEqual(status(ui, 'cur'), { text: 'model did not load', red: true });
     assert.strictEqual(isSelected(ui, 'cur'), true, 'still the active one');
     await pick(ui, 'cur');
-    assert.deepStrictEqual(bridge.asked('select'), [['cur', 'recorded']]);
+    assert.deepStrictEqual(bridge.asked('select'), [['cur']]);
   });
 
   test('a click on the row main is already bringing up sends nothing more', async (t) => {
@@ -306,7 +306,7 @@ describe('picker: progress and phases come from the pushed selection', () => {
     assert.deepStrictEqual(rowButtons(ui, 'miss').map((b) => b.props['aria-label']), ['Hide this model'], 'no Retry button: the click is the retry');
 
     await pick(ui, 'miss');
-    assert.deepStrictEqual(bridge.asked('select'), [['miss', 'recorded']]);
+    assert.deepStrictEqual(bridge.asked('select'), [['miss']]);
     await push(bridge, { phase: 'downloading', pct: 2 });
     assert.deepStrictEqual(status(ui, 'miss'), { text: '2%', red: false }, 'the red line is gone');
   });
@@ -329,7 +329,7 @@ describe('picker: progress and phases come from the pushed selection', () => {
     assert.strictEqual(status(ui, 'a').text, '40%');
 
     await pick(ui, 'b');
-    assert.deepStrictEqual(bridge.asked('select'), [['a', 'recorded'], ['b', 'recorded']], 'each click is its own call; superseding is main\'s job');
+    assert.deepStrictEqual(bridge.asked('select'), [['a'], ['b']], 'each click is its own call; superseding is main\'s job');
     await bridge.push({ active: ACTIVE('cur'), pending: { modelId: 'b', jobId: 'j2' }, jobs: { b: { phase: 'loading' } } });
     assert.strictEqual(status(ui, 'b').text, 'loading…');
     assert.strictEqual(isPending(ui, 'b'), true);
@@ -405,7 +405,7 @@ describe('picker: a model that cannot run here', () => {
     clock(t);
     const { ui, bridge } = await render({ entries: [CUR, row('kept', { source: 'none', state: 'installed' })] });
     await pick(ui, 'kept');
-    assert.deepStrictEqual(bridge.asked('select'), [['kept', 'recorded']]);
+    assert.deepStrictEqual(bridge.asked('select'), [['kept']]);
   });
 });
 
@@ -432,45 +432,40 @@ describe('picker: stars, the Recorded|Live switch and the Top pick', () => {
     assert.match(ui.text(), /CPU \(this PC\)AccuracyLiveSize/);
   });
 
-  test('a model with no speed rating for a mode is only in the other; rows never move; only the Top pick follows', async (t) => {
+  test('the same rows in both views (a model without a measured figure shows "n/a"); rows never move; only the Top pick follows', async (t) => {
     clock(t);
     const { ui } = await render({ entries: ENTRIES() });
-    assert.deepStrictEqual(names(ui), ['best', 'slow']);
+    const recorded = names(ui);
+    assert.deepStrictEqual(recorded.slice().sort(), ['best', 'slow', 'stream']);
     assert.deepStrictEqual([badge(ui, 'best'), badge(ui, 'slow')], [['Top pick'], []]);
     await toMode(ui, 'live');
-    assert.deepStrictEqual(names(ui), ['best', 'slow', 'stream']);
+    assert.deepStrictEqual(names(ui), recorded, 'flipping the switch moves no row');
     assert.deepStrictEqual([badge(ui, 'best'), badge(ui, 'slow')], [[], ['Top pick']]);
   });
 
-  test('the two hotkeys have their own radio, and a click chooses for the mode on screen', async (t) => {
+  test('ONE radio: the switch changes the figures, never which model is selected, and a click selects for both', async (t) => {
     clock(t);
     const { ui, bridge } = await render({ entries: ENTRIES() });
-    for (const cb of [bridge.push]) await cb({ active: ACTIVE('best'), jobs: {} });
+    await bridge.push({ active: ACTIVE('best'), jobs: {} });
+    const radios = () => [isSelected(ui, 'best'), isSelected(ui, 'slow'), isSelected(ui, 'stream')];
+    assert.deepStrictEqual(radios(), [true, false, false]);
     await toMode(ui, 'live');
+    assert.deepStrictEqual(radios(), [true, false, false], 'the same radio in the Live tab');
     await pick(ui, 'slow');
-    assert.deepStrictEqual(bridge.asked('select'), [['slow', 'live']]);
+    assert.deepStrictEqual(bridge.asked('select'), [['slow']], 'one id, no mode: it serves both');
+    await bridge.push({ active: ACTIVE('slow'), jobs: {} });
+    await toMode(ui, 'recorded');
+    assert.deepStrictEqual(radios(), [false, true, false]);
+    await pick(ui, 'slow');
+    assert.strictEqual(bridge.asked('select').length, 1, 'already the selected model, in either tab');
   });
 
-  test('choices from main: each mode fills its own radio; a CPU choice that leaves the resident model is still seen', async (t) => {
+  test('before the first push, the engine record\'s one model fills the radio in both tabs', async (t) => {
     clock(t);
-    const { ui, bridge } = await render({ entries: ENTRIES() });
-    bridge.current = { rev: 5, active: ACTIVE('best'), choices: { recorded: 'best', live: 'slow' }, pending: null, jobs: {} };
-    const again = await render({ bridge });
-    assert.deepStrictEqual([isSelected(again.ui, 'best'), isSelected(again.ui, 'slow')], [true, false]);
-    await toMode(again.ui, 'live');
-    assert.deepStrictEqual([isSelected(again.ui, 'best'), isSelected(again.ui, 'slow')], [false, true]);
-    await pick(again.ui, 'slow');
-    assert.deepStrictEqual(bridge.asked('select'), [], 'already the live model');
-    await pick(again.ui, 'best');
-    assert.deepStrictEqual(bridge.asked('select'), [['best', 'live']]);
-    ui.unmount();
-  });
-
-  test('before the first push, the engine record\'s choices fill the radios', async (t) => {
-    clock(t);
-    const { ui } = await render({ entries: ENTRIES(), props: { engineState: { modelId: 'best', recordedModelId: 'best', liveModelId: 'slow' } } });
+    const { ui } = await render({ entries: ENTRIES(), props: { engineState: { modelId: 'best' } } });
+    assert.strictEqual(isSelected(ui, 'best'), true);
     await toMode(ui, 'live');
-    assert.strictEqual(isSelected(ui, 'slow'), true);
+    assert.strictEqual(isSelected(ui, 'best'), true);
   });
 });
 
@@ -606,7 +601,7 @@ describe('picker: server group and endpoint fields', () => {
     });
     assert.deepStrictEqual(status(ui, 'gone'), { text: 'server not reachable', red: true });
     await pick(ui, 'srv');
-    assert.deepStrictEqual(bridge.asked('select'), [['srv', 'recorded']]);
+    assert.deepStrictEqual(bridge.asked('select'), [['srv']]);
     assert.strictEqual(ui.all((n) => n.tag === 'input').length, 2, 'the address fields are open');
     assert.strictEqual(status(ui, 'srv').red, true);
     assert.strictEqual(isSelected(ui, 'cur'), true);
@@ -709,7 +704,7 @@ describe('model catalog view: pure logic', () => {
   test('normalizeSelection: flat push or {success,data} snapshot; no rev or garbage is not a selection; bad jobs dropped', () => {
     const sel = { rev: 3, active: { modelId: 'a', engine: 'cpu' }, pending: { modelId: 'b', jobId: 'j' }, jobs: { b: { phase: 'DOWNLOADING', pct: 140 }, c: { phase: 'weird' }, d: null } };
     const flat = view.normalizeSelection(sel);
-    assert.deepStrictEqual(flat, { rev: 3, active: { modelId: 'a', engine: 'cpu' }, choices: null, pending: { modelId: 'b' }, jobs: { b: { phase: 'downloading', pct: 100, reason: null } } });
+    assert.deepStrictEqual(flat, { rev: 3, active: { modelId: 'a', engine: 'cpu' }, pending: { modelId: 'b' }, jobs: { b: { phase: 'downloading', pct: 100, reason: null } } });
     assert.deepStrictEqual(view.normalizeSelection({ success: true, data: sel }), flat);
     assert.strictEqual(view.normalizeSelection({ active: { modelId: 'a' } }), null);
     assert.strictEqual(view.normalizeSelection(null), null);
