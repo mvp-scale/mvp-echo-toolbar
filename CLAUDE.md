@@ -57,8 +57,7 @@ gh auth switch -u mvp-scale    # admin + 'workflow' scope — required to dispat
 `git push` works even when this is wrong (it uses the SSH write key, separate from the gh HTTP
 token) — a working push does NOT mean gh can dispatch. Always switch first.
 
-**STEP 1 — bump version on `dev`:** edit BOTH `mvp-echo-toolbar/package.json` (canonical) and root
-`package.json` to the new version; commit + push `dev`. The `v{version}` tag must not already exist.
+**STEP 1 — bump version on `dev`:** edit `mvp-echo-toolbar/package.json` (the only version file); commit + push `dev`. The `v{version}` tag must not already exist.
 
 **STEP 2 — Release to Main:** `gh workflow run clean-release.yml` (or Actions → "Release to Main").
 Force-pushes a **cleaned** `dev`→`main` (strips `.dev-only` patterns) and creates the `v{version}` tag.
@@ -76,7 +75,7 @@ gh release create v{version} "/tmp/rel/MVP-Echo-Toolbar-{version}.exe" \
 ```
 Verify: `gh release view v{version}` shows the asset and `draft=false`.
 
-**Version is canonical in `mvp-echo-toolbar/package.json`** (root kept in sync).
+**Version lives only in `mvp-echo-toolbar/package.json`.**
 **Docs-only changes need no rebuild/release.**
 
 **CI hazard:** `package-lock.json` is gitignored → CI `npm install` is unpinned and drifts (broke
