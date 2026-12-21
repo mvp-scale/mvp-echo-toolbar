@@ -101,6 +101,7 @@
       }
     ],
     "win": {
+      "artifactName": "MVP-Echo-Toolbar-${version}.${ext}",
       "target": [
         {
           "target": "portable",

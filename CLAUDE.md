@@ -71,7 +71,7 @@ Windows exe as a workflow **artifact** — CI-built from committed code, never a
 **STEP 4 — publish the public Release:**
 ```bash
 gh run download <build-run-id> -n MVP-Echo-Toolbar-Windows-Portable --dir /tmp/rel
-gh release create v{version} "/tmp/rel/MVP-Echo Toolbar {version}.exe" \
+gh release create v{version} "/tmp/rel/MVP-Echo-Toolbar-{version}.exe" \
   --title "MVP-Echo Toolbar {version}" --notes "..."
 ```
 Verify: `gh release view v{version}` shows the asset and `draft=false`.

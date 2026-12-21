@@ -16,7 +16,7 @@ MVP-Echo sits in your system tray and turns speech into text with a single keybo
 
 **Download and run.** No installer, no setup, no account required.
 
-1. Grab `MVP-Echo Toolbar 3.0.3.exe` from [Releases](../../releases/latest)
+1. Grab `MVP-Echo-Toolbar-<version>.exe` from [Releases](../../releases/latest)
 2. Run it — it's a portable executable
 3. Press **Ctrl+Alt+Z** to start recording
 4. Talk, then press **Ctrl+Alt+Z** again to stop
@@ -113,7 +113,7 @@ npm run dev          # Development mode (Vite + Electron)
 npm run dist         # Build portable exe
 ```
 
-Output: `dist/MVP-Echo Toolbar 3.0.3.exe`
+Output: `dist/MVP-Echo-Toolbar-<version>.exe`
 
 **Note:** Building requires binary assets (`sherpa-onnx-bin/`, `sherpa_onnx_models/`, `ffmpeg.exe`) that are too large for git. See [Releases](../../releases/latest) for the pre-built executable, or contact us for build asset instructions.
 

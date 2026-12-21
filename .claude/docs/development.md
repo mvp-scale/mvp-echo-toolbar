@@ -98,7 +98,7 @@ git push origin --delete v3.0.2
 
 # Re-run workflow, then upload exe
 gh workflow run "Release to Main" -f version=v3.0.2
-gh release create v3.0.2 "mvp-echo-toolbar/dist/MVP-Echo Toolbar 3.0.2.exe" \
+gh release create v3.0.2 "mvp-echo-toolbar/dist/MVP-Echo-Toolbar-3.0.2.exe" \
   --title "MVP-Echo Toolbar v3.0.2" --notes "Release notes here"
 ```
 

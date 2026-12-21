@@ -81,5 +81,5 @@ jobs:
         # indistinguishable from a fresh one by eye. That cost three verification
         # round trips in one day, each spent debugging code that was not running.
         name: MVP-Echo-Toolbar-Windows-Portable-${{ github.sha }}
-        path: mvp-echo-toolbar/dist/MVP-Echo Toolbar *.exe
-        if-no-files-found: warn
+        path: mvp-echo-toolbar/dist/MVP-Echo-Toolbar-*.exe
+        if-no-files-found: error

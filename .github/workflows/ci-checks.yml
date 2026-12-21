@@ -79,7 +79,7 @@ jobs:
     - name: Launch the exe headless and assert it starts and lists the model rows
       shell: pwsh
       run: |
-        $exe = Get-ChildItem -Recurse exe -Filter "MVP-Echo Toolbar *.exe" | Select-Object -First 1
+        $exe = Get-ChildItem -Recurse exe -Filter "MVP-Echo-Toolbar-*.exe" | Select-Object -First 1
         if (-not $exe) { throw "no exe in the artifact" }
         $out = Join-Path $PWD "smoke.json"
         $p = Start-Process -FilePath $exe.FullName -ArgumentList "--smoke-test","--smoke-out=$out" -PassThru
