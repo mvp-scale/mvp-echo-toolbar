@@ -1,22 +1,20 @@
 # GO — MVP-Echo Toolbar
 
-_Saved 2026-12-19 · branch `dev` pushed · 3.2.11 built by GitHub (run 50453578375) · paths relative to this folder_
+_Saved 2026-12-21 · branch `dev` pushed · 3.2.15 released on GitHub (run 50857881209) · paths relative to this folder_
 
 ## Mission
 A local, private voice-to-text toolbar for Windows that is the best in the industry for speed, reliability and ease of use on CPU and GPU. Why: dictate into any window (cmd, browser forms, Windows apps) with models that run on his PC.
 
 ## Goal now
-He tests `dist/MVP-Echo Toolbar 3.2.11.exe` on his PC and collects feedback.
+He uses 3.2.15 (one model for Recorded and Live; Nemotron in both) and collects feedback.
 
 ## Next step
-Collect his feedback; fix when he says the review is done.
-
-## Next version
-- (empty)
+Collect feedback; fix when he says the review is done.
 
 ## Open
-- Public release (Release to Main, then GitHub Release) waits for his word.
-- Windows: a cancelled download left a `.part` once in CI (cause unknown; the test now reports it).
+- Nemotron Recorded speed is measured on CPU only (about 0.46x real time; 1 star); GPU speed unmeasured.
+- Batched Nemotron windows were 1.7x faster than separate windows but changed the text; not enabled.
+- `main` branch not updated (releases are cut from `dev` commits).
 
 ## Watching (his call: change nothing, learn as we go)
 - Models and picker stay as they are; users hide what they do not want.
