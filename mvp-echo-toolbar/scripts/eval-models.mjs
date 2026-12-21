@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * eval-models: harness skeleton (FULL_SCAN_PLAN.md "The harness", plan §6 P4).
+ * eval-models: harness skeleton (_review/reports/FULL_SCAN_PLAN.md "The harness", plan §6 P4).
  *
  *   node scripts/eval-models.mjs --manifest <json> --transcriber <module.mjs> --models a,b [--out <csv>] [--commit <sha>]
  *   node scripts/eval-models.mjs --self-test
