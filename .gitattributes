@@ -1,0 +1,4 @@
+# Binary audio is never line-ending converted or diffed as text.
+*.wav binary
+# The canary reference text is compared word for word: no CRLF conversion on any checkout.
+mvp-echo-toolbar/app/renderer/app/webgpu/canary/canary.txt -text

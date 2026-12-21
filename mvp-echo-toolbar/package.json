@@ -1,6 +1,6 @@
 {
   "name": "mvp-echo-toolbar",
-  "version": "3.2.11",
+  "version": "3.2.12",
   "description": "MVP-Echo Toolbar - System Tray Voice-to-Text Transcription",
   "main": "app/main/main-simple.js",
   "scripts": {
@@ -9,7 +9,7 @@
     "dev:electron": "NODE_ENV=development electron --no-sandbox --ozone-platform-hint=auto app/main/main-simple.js",
     "build": "vite build",
     "clean": "rm -rf dist",
-    "dist": "npm run clean && npm run fetch-engines && npm run typecheck && npm run build && electron-builder --win --publish=never",
+    "dist": "npm run clean && npm run fetch-engines && npm run typecheck && npm run build && npm run check-dist && electron-builder --win --publish=never",
     "start": "electron .",
     "fetch-engines": "node scripts/fetch-engines.mjs",
     "mirror-model": "node scripts/mirror-model.mjs",
@@ -17,8 +17,9 @@
     "eval-models": "node scripts/eval-models.mjs",
     "app-check": "node scripts/app-check.mjs",
     "wine-check": "node scripts/wine-check.mjs",
+    "check-dist": "node scripts/check-dist-assets.mjs",
     "typecheck": "tsc --noEmit",
-    "gate": "npm run typecheck && npm test && npm run build",
+    "gate": "npm run typecheck && npm test && npm run build && npm run check-dist",
     "test": "node --import ./testkit/register-ts.mjs --test \"test/*.test.js\" \"test/*.test.mjs\"",
     "verify-rows": "node scripts/verify-rows.mjs",
     "gpu-lab": "node scripts/gpu-lab.mjs",

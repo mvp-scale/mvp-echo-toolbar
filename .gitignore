@@ -97,6 +97,8 @@ mvp-echo-toolbar/mvp-sherpa-demo/
 # ...except the small committed test fixtures (LibriSpeech clips, CC-BY-4.0; see their attribution files)
 !mvp-echo-toolbar/test/fixtures/wine-ref/*.wav
 !mvp-echo-toolbar/test/app-e2e/*.wav
+# ...and the GPU load-proof canary clip: the renderer fetches it at runtime, a build without it fails every WebGPU row
+!mvp-echo-toolbar/app/renderer/app/webgpu/canary/canary.wav
 .claude/
 .claude/hooks/aoa-gateway.py
 .claude/hooks/aoa-status-line.sh

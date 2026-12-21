@@ -134,14 +134,63 @@ describe('sentinel and record (renderer gate + main store)', () => {
     assert.equal(rec.result, 'ok'); assert.equal(rec.load_ms, 1234); assert.equal(rec.schema, 'mvp-gpu-record/1'); assert.equal(rec.ort_web, '1.30.0');
     gpuSlot.release(slotModel);
   });
-  test('a clean failure records failed with the error, clears the sentinel, frees the slot', async () => {
+  test('a capability failure records failed with the error, clears the sentinel, frees the slot', async () => {
     const dir = tmp(); const store = createGpuRecordStore(dir, META);
     const { gpuSlot } = await import('../app/renderer/app/webgpu/gpu-gate.ts');
-    await assert.rejects(gatedLoad(fakeBridge(store), { model_id: 'm-bad' }, 0.3, async () => { throw new Error('createSession blew up'); }), /blew up/);
+    const { LoadError } = await import('../app/renderer/app/webgpu/failure-kind.ts');
+    await assert.rejects(gatedLoad(fakeBridge(store), { model_id: 'm-bad' }, 0.3, async () => { throw new LoadError('warmup blew up', 'warmup', { bytesVerified: true }); }), /blew up/);
     assert.equal(fs.existsSync(store.sentinelFile), false);
     assert.equal(store.records().rows['m-bad'].result, 'failed');
     assert.match(store.records().rows['m-bad'].error_text, /blew up/);
     assert.equal(gpuSlot.alive, null);
+  });
+  test('a failed load proof (the GPU ran and was wrong) records failed', async () => {
+    const store = createGpuRecordStore(tmp(), META);
+    const err = Object.assign(new Error('load proof failed: canary WER 0.9'), { proofFailed: true });
+    await assert.rejects(gatedLoad(fakeBridge(store), { model_id: 'm-proof' }, 0.3, async () => { throw err; }), /load proof failed/);
+    assert.equal(store.records().rows['m-proof'].result, 'failed');
+  });
+  test('a failure that is not evidence about the GPU records inconclusive, keeps the error, clears the sentinel, and does not block a retry', async () => {
+    const store = createGpuRecordStore(tmp(), META);
+    const { gpuSlot } = await import('../app/renderer/app/webgpu/gpu-gate.ts');
+    const { LoadError } = await import('../app/renderer/app/webgpu/failure-kind.ts');
+    for (const [id, e] of [['m-plain', new Error('createSession blew up')], ['m-fetch', new LoadError('offline', 'fetch')], ['m-dev', new LoadError('lost', 'device')]]) {
+      await assert.rejects(gatedLoad(fakeBridge(store), { model_id: id }, 0.3, async () => { throw e; }));
+      const rec = store.records().rows[id];
+      assert.equal(rec.result, 'inconclusive', id); assert.match(rec.error_text, new RegExp(e.message));
+      assert.equal(fs.existsSync(store.sentinelFile), false); assert.equal(gpuSlot.alive, null);
+      assert.equal(store.decide(id, null, {}).allow, true, 'inconclusive never refuses a retry');
+    }
+  });
+  test('REGRESSION: a canary clip missing from the build is inconclusive, not failed, and the next attempt is allowed', async () => {
+    const { loadCanaryClip } = await import('../app/renderer/app/webgpu/canary-clip.ts');
+    const { LoadError } = await import('../app/renderer/app/webgpu/failure-kind.ts');
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+    try {
+      await assert.rejects(loadCanaryClip(), (e) => e instanceof LoadError && e.phase === 'prepare' && /Failed to fetch/.test(e.message));
+      globalThis.fetch = async () => ({ ok: false, status: 404 });
+      await assert.rejects(loadCanaryClip(), (e) => e instanceof LoadError && e.phase === 'prepare' && /HTTP 404/.test(e.message));
+      const store = createGpuRecordStore(tmp(), META);
+      await assert.rejects(gatedLoad(fakeBridge(store), { model_id: 'm-nocanary' }, 0.3, () => loadCanaryClip()), /HTTP 404/);
+      assert.equal(store.records().rows['m-nocanary'].result, 'inconclusive');
+      assert.equal(store.decide('m-nocanary', null, {}).allow, true);
+      await assertMayTry(fakeBridge(store), { model_id: 'm-nocanary' });
+    } finally { globalThis.fetch = realFetch; }
+  });
+  test('decide: a verdict from another app / ORT / Electron version is re-probed with or without an adapter; same everything still refuses', () => {
+    const dir = tmp(); const a = createGpuRecordStore(dir, META);
+    a.begin({ model_id: 'm-old', variant: 'fp16', adapter: { vendor: 'nvidia', architecture: 'turing', description: 'GTX' } });
+    createGpuRecordStore(dir, META).sweepStale(); // failed, under META
+    const GPU = { adapter: { vendor: 'nvidia', architecture: 'turing', description: 'GTX' } };
+    assert.equal(createGpuRecordStore(dir, { ...META, app: '3.2.5' }).decide('m-old', 'fp16', {}).allow, true, 'other app, no adapter');
+    assert.equal(createGpuRecordStore(dir, { ...META, app: '3.2.5' }).decide('m-old', 'fp16', undefined).allow, true, 'other app, no current');
+    assert.equal(createGpuRecordStore(dir, { ...META, ort_web: '1.31.0' }).decide('m-old', 'fp16', {}).allow, true, 'other ort');
+    assert.equal(createGpuRecordStore(dir, { ...META, electron: '44.0.0' }).decide('m-old', 'fp16', GPU).allow, true, 'other electron, same adapter');
+    const same = createGpuRecordStore(dir, META);
+    assert.equal(same.decide('m-old', 'fp16', {}).allow, false, 'same everything, no adapter: refused');
+    assert.equal(same.decide('m-old', 'fp16', GPU).allow, false, 'same everything, same adapter: refused');
+    assert.equal(same.decide('m-old', 'fp16', { adapter: { vendor: 'amd', architecture: 'rdna', description: 'RX' } }).allow, true, 'other adapter');
   });
   test('a canary above the WER bound fails the row loudly', async () => {
     const store = createGpuRecordStore(tmp(), META);

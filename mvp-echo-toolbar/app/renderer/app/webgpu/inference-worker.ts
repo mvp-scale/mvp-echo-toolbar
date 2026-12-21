@@ -26,7 +26,8 @@ import type { LoadSpec, LoadedModel, LoaderEnv } from './loaders';
 import type { ModelStream } from './loaders/types';
 import { requireLocalOrtWasmPaths } from './ort-wasm';
 import { loadCanaryClip, type CanaryClip } from './canary-clip';
-import { finishProof, proofFor, runPreProbes, skipLoadProof, skippedProof, type PreRun, type Proof } from './load-proof';
+import { ProofFailedError, finishProof, proofFor, runPreProbes, skipLoadProof, skippedProof, type PreRun, type Proof } from './load-proof';
+import { DifferentialCanaryError } from './differential-canary';
 import { acquireOrtDevice, setAllowSoftwareGpu, type OrtDevice } from './ort-device';
 
 let model: LoadedModel | null = null;
@@ -66,6 +67,7 @@ self.onmessage = async (event: MessageEvent) => {
       message: err instanceof Error ? err.message : String(err),
       ...(err instanceof LoadError ? { phase: err.phase, bytesVerified: err.bytesVerified } : {}),
       ...(lostDevice ? { phase: 'device' } : {}),
+      ...(err instanceof ProofFailedError || err instanceof DifferentialCanaryError ? { proofFailed: true } : {}),
     });
   }
 };

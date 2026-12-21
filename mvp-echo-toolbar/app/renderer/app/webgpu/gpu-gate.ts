@@ -8,7 +8,9 @@
  * Refusal of "no adapter / software adapter" lives in ort-device.ts (acquireOrtDevice) and app/main/gpu-probe.js.
  * Nothing here records transcript text.
  */
-export type GateResult = 'ok' | 'slow' | 'failed' | 'crashed';
+import { describeFailure } from './failure-kind';
+
+export type GateResult = 'ok' | 'slow' | 'failed' | 'crashed' | 'inconclusive';
 
 export interface GateInfo {
   model_id: string; variant?: string | null;
@@ -67,7 +69,10 @@ export async function assertMayTry(bridge: GateBridge | null, info: GateInfo): P
 
 /**
  * Run `load` between begin and finish. `load` resolves with the measured proof numbers on success, or throws.
- * A throw records `failed` (clean failure: sentinel cleared, record carries the error). A process death leaves the sentinel.
+ * A throw clears the sentinel and records `failed` ONLY when it is evidence about the GPU: a capability failure
+ * (failure-kind.ts) or a load proof the GPU ran and got wrong. Anything else (a missing canary clip, a download, a
+ * device loss, a cancel) records `inconclusive`, which decide() lets through, so a defect that is not the GPU's can
+ * never lock a model out on this machine. A process death leaves the sentinel.
  */
 export async function gatedLoad<T extends { canaryWer: number | null; rtf: number | null; loadMs: number | null; differential?: unknown }>(
   bridge: GateBridge | null, info: GateInfo, maxWer: number, load: () => Promise<T>, requireCanary = true, slot: EngineSlot = gpuSlot,
@@ -87,7 +92,8 @@ export async function gatedLoad<T extends { canaryWer: number | null; rtf: numbe
   } catch (e: any) {
     const msg = String(e?.message ?? e).slice(0, 500);
     if (!/^the load proof failed/.test(msg)) {
-      await bridge?.finish({ model_id: info.model_id, variant: info.variant ?? null, result: 'failed', error_text: msg, adapter: info.adapter, features: info.features, limits: info.limits });
+      const evidence = (e as any)?.proofFailed === true || describeFailure(e).kind === 'capability';
+      await bridge?.finish({ model_id: info.model_id, variant: info.variant ?? null, result: evidence ? 'failed' : 'inconclusive', error_text: msg, adapter: info.adapter, features: info.features, limits: info.limits });
     }
     slot.release(info.model_id);
     throw e;

@@ -65,6 +65,11 @@ export async function runPreProbes(load: Loader, spec: LoadSpec, env: LoaderEnv,
   return out;
 }
 
+/** The GPU ran the model and the answer was wrong: evidence about the GPU, unlike a clip that could not be loaded. */
+export class ProofFailedError extends Error {
+  constructor(msg: string) { super(msg); this.name = 'ProofFailedError'; }
+}
+
 /** After the production load: decode the canary and silence, check WER, silence and the differential. Throws loudly. */
 export async function finishProof(plan: LoadProofPlan, model: LoadedModel, canary: CanaryClip, pre: PreRun[], maxWer = DEFAULT_CANARY_MAX_WER): Promise<Proof> {
   const a = await decodeOnce(model, canary);
@@ -72,11 +77,11 @@ export async function finishProof(plan: LoadProofPlan, model: LoadedModel, canar
   const canaryWer = wordErrorRate(normalizeText(canary.reference), words);
   const seconds = canary.pcm.length / canary.rate;
   const rtf = Math.round(((a.decodeMs / 1000) / seconds) * 1000) / 1000;
-  if (canaryWer > maxWer) throw new Error(`load proof failed: canary WER ${canaryWer.toFixed(3)} is not within ${maxWer}`);
+  if (canaryWer > maxWer) throw new ProofFailedError(`load proof failed: canary WER ${canaryWer.toFixed(3)} is not within ${maxWer}`);
   model.reset?.();
   const silence = await model.transcribe(new Float32Array(canary.rate), canary.rate);
   const silenceWords = normalizeText(silence.text).length;
-  if (silenceWords > 0) throw new Error(`load proof failed: 1 s of silence produced ${silenceWords} word(s)`);
+  if (silenceWords > 0) throw new ProofFailedError(`load proof failed: 1 s of silence produced ${silenceWords} word(s)`);
   let differential: Differential;
   if (plan.kind === 'canary') {
     differential = { state: 'not-possible', reason: plan.why };

@@ -1,4 +1,4 @@
-import { defineConfig, Plugin } from 'vite';
+import { defineConfig, createLogger, Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import fs from 'fs';
@@ -41,7 +41,26 @@ const pinOrtWasm = (asset: { name?: string }) => (asset.name?.endsWith('.wasm')
   ? `${ORT_ASSET_DIR}/[name][extname]`
   : 'assets/[name]-[hash][extname]');
 
-export default defineConfig({
+// A relative asset (new URL('./x', import.meta.url), CSS url(), html src) that is missing at build time is only a
+// Vite WARNING: the build succeeds and the URL ships unresolved, then fails at runtime (the canary clip once did, for
+// every WebGPU model, on a clean checkout). In a build that warning is an error.
+const MISSING_ASSET = /doesn't exist at build time/;
+function buildLogger(command: 'build' | 'serve') {
+  const logger = createLogger();
+  if (command !== 'build') return logger;
+  // new URL(...) reports through warnOnce, CSS url() and html through warn: guard both.
+  for (const level of ['warn', 'warnOnce'] as const) {
+    const orig = logger[level].bind(logger);
+    logger[level] = (msg, options) => {
+      if (MISSING_ASSET.test(msg)) throw new Error(`build refused: ${msg.replace(/\x1b\[[0-9;]*m/g, '').trim()}`);
+      orig(msg, options);
+    };
+  }
+  return logger;
+}
+
+export default defineConfig(({ command }) => ({
+  customLogger: buildLogger(command),
   plugins: [react(), serveModelFiles(), ortAssetsPlugin(__dirname)],
   root: './app/renderer',
   base: './',
@@ -85,4 +104,4 @@ export default defineConfig({
     format: 'es',
     rollupOptions: { output: { assetFileNames: pinOrtWasm } },
   },
-});
+}));

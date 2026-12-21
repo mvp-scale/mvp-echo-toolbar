@@ -14,7 +14,8 @@ const fs = require('fs');
 const path = require('path');
 
 const SCHEMA = 'mvp-gpu-record/1';
-const RESULTS = ['ok', 'slow', 'failed', 'crashed'];
+/** `inconclusive`: the load failed for a reason that is not evidence about the GPU (missing asset, download, cancel). Never blocks a retry. */
+const RESULTS = ['ok', 'slow', 'failed', 'crashed', 'inconclusive'];
 
 function writeAtomic(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -26,8 +27,6 @@ function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 const rowKey = (modelId, variant) => `${modelId}${variant ? `#${variant}` : ''}`;
-/** What makes an old verdict stale: a different adapter, driver, app or ORT. */
-const signature = (r) => JSON.stringify([r.app, r.ort_web, r.electron, r.adapter && [r.adapter.vendor, r.adapter.architecture, r.adapter.description]]);
 
 function createGpuRecordStore(dir, meta, { now = () => new Date().toISOString(), log = () => {} } = {}) {
   const recordsFile = path.join(dir, 'records.json');
@@ -89,8 +88,12 @@ function createGpuRecordStore(dir, meta, { now = () => new Date().toISOString(),
       const rec = load().rows[rowKey(modelId, variant)];
       if (!rec) return { allow: true, reason: null };
       if (rec.result !== 'failed' && rec.result !== 'crashed') return { allow: true, reason: null, record: rec };
-      const cur = { ...base(), adapter: current && current.adapter };
-      if (current && current.adapter && signature(cur) !== signature(rec)) return { allow: true, reason: null, reprobe: true, record: rec };
+      // A verdict is stale after ANY change of app, ONNX Runtime or Electron (a fix ships as an app update, and the
+      // renderer does not always send an adapter). Adapters are compared only when both sides have one.
+      const b = base();
+      const adapter = current && current.adapter;
+      const sameAdapter = !adapter || !rec.adapter || JSON.stringify([adapter.vendor, adapter.architecture, adapter.description]) === JSON.stringify([rec.adapter.vendor, rec.adapter.architecture, rec.adapter.description]);
+      if (rec.app !== b.app || rec.ort_web !== b.ort_web || rec.electron !== b.electron || !sameAdapter) return { allow: true, reason: null, reprobe: true, record: rec };
       return { allow: false, record: rec, reason: `GPU row not retried: it ${rec.previous_run_crashed ? 'did not finish last time' : 'failed'} on this machine (${rec.error_text || 'no detail'}). It is tried again after a change of GPU, driver, app or ONNX Runtime version.` };
     },
 

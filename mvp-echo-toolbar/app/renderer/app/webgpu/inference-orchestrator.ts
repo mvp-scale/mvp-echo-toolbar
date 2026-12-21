@@ -508,6 +508,8 @@ export class InferenceOrchestrator {
           const failure = new LoadError(data.message, data.phase ?? 'worker', { bytesVerified: data.bytesVerified === true });
           // Why a loader refused (loader-unavailable, not-installed, ...), for the reason shown to the user.
           if (typeof data.code === 'string') (failure as any).code = data.code;
+          // The load proof ran on the GPU and its answer was wrong: the only non-capability failure recorded as `failed`.
+          if (data.proofFailed === true) (failure as any).proofFailed = true;
           reject(failure);
         }
         else if (data.type === 'download-progress') {

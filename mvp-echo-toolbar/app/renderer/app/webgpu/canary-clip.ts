@@ -2,6 +2,8 @@
  * The shipped canary clip: 6.6 s of read English (LibriSpeech-style, see canary/ATTRIBUTION.txt), 16 kHz mono PCM16,
  * and its reference text. Bundled with the renderer by Vite (new URL(..., import.meta.url)). Used by the GPU load proof.
  */
+import { LoadError } from './failure-kind';
+
 export interface CanaryClip { pcm: Float32Array; rate: number; reference: string }
 
 export function parseWavPcm16(buf: ArrayBuffer): { pcm: Float32Array; rate: number } {
@@ -23,11 +25,19 @@ export function parseWavPcm16(buf: ArrayBuffer): { pcm: Float32Array; rate: numb
   return { pcm: data, rate };
 }
 
+/**
+ * Any failure to get the clip (file missing from the build, fetch refused, bad WAV) is a `prepare` failure: we never
+ * reached the GPU, so it says nothing about what the GPU can do and must never be recorded as a GPU verdict.
+ */
 export async function loadCanaryClip(): Promise<CanaryClip> {
-  const wav = await fetch(new URL('./canary/canary.wav', import.meta.url));
-  if (!wav.ok) throw new Error(`the canary clip could not be loaded (HTTP ${wav.status})`);
-  const txt = await fetch(new URL('./canary/canary.txt', import.meta.url));
-  if (!txt.ok) throw new Error(`the canary reference text could not be loaded (HTTP ${txt.status})`);
-  const { pcm, rate } = parseWavPcm16(await wav.arrayBuffer());
-  return { pcm, rate, reference: (await txt.text()).trim() };
+  try {
+    const wav = await fetch(new URL('./canary/canary.wav', import.meta.url));
+    if (!wav.ok) throw new Error(`the canary clip could not be loaded (HTTP ${wav.status})`);
+    const txt = await fetch(new URL('./canary/canary.txt', import.meta.url));
+    if (!txt.ok) throw new Error(`the canary reference text could not be loaded (HTTP ${txt.status})`);
+    const { pcm, rate } = parseWavPcm16(await wav.arrayBuffer());
+    return { pcm, rate, reference: (await txt.text()).trim() };
+  } catch (e: any) {
+    throw new LoadError(e instanceof Error ? e.message : String(e), 'prepare');
+  }
 }
