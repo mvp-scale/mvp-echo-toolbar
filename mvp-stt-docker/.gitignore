@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 .env
+
+# real keys live only on the server; copy api-keys.example.json to api-keys.json
+api-keys.json

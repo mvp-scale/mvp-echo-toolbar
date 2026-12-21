@@ -93,7 +93,7 @@ Environment variables in `docker-compose.yml` (`mvp-bridge` service):
 ## API
 
 All endpoints require `Authorization: Bearer <key>` (except `/health`).
-Keys are configured in `api-keys.json`.
+Keys are configured in `api-keys.json`, which is not committed: copy `api-keys.example.json` to `api-keys.json` and replace the placeholder keys.
 
 ```bash
 # Health check (no auth)
@@ -134,7 +134,7 @@ One model loaded at a time. Switching takes ~3-5 seconds.
 | `adapters/` | Adapter implementations (managed-websocket, subprocess, websocket) |
 | `auth-proxy.py` | Auth proxy: API keys, CORS, usage tracking |
 | `entrypoint.sh` | Bridge entrypoint: downloads models from HuggingFace on first run |
-| `api-keys.json` | API key configuration |
+| `api-keys.example.json` | Template for `api-keys.json` (the real file is git-ignored) |
 | `usage.json` | Usage tracking data (auto-generated) |
 
 ## Troubleshooting
