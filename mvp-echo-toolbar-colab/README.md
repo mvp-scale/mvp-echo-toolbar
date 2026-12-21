@@ -18,7 +18,7 @@ a local NVIDIA GPU.
 
 1. Open the notebook in Google Colab:
 
-   [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/anthropics/mvp-echo-toolbar/blob/main/mvp-stt-colab/MVP_Echo_STT_Colab.ipynb)
+   [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/mvp-scale/mvp-echo-toolbar/blob/main/mvp-echo-toolbar-colab/MVP_Echo_STT_Colab.ipynb)
 
    > Update the link above to point to your actual GitHub repo.
 

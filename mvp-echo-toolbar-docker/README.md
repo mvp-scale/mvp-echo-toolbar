@@ -75,7 +75,7 @@ Models persist in the `mvp-models` Docker volume across restarts.
 To force re-download models:
 
 ```bash
-docker volume rm mvp-stt-docker_mvp-models
+docker volume rm mvp-echo-toolbar-docker_mvp-models
 docker compose up -d --build
 ```
 
@@ -182,6 +182,6 @@ docker compose logs mvp-bridge | head -30
 
 # Nuclear option: remove volume and re-download
 docker compose down
-docker volume rm mvp-stt-docker_mvp-models
+docker volume rm mvp-echo-toolbar-docker_mvp-models
 docker compose up -d --build
 ```

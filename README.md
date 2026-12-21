@@ -66,7 +66,7 @@ That's it. The app is invisible during normal use. It lives in your notification
 ```
 Windows 11                             LAN Server (Docker)
 +---------------------------+          +----------------------------+
-|  MVP-Echo Toolbar         |          |  mvp-stt-docker            |
+|  MVP-Echo Toolbar         |          |  Toolbar Docker server     |
 |  (system tray app)        |  HTTP    |  (GPU transcription)       |
 |                           | -------> |                            |
 |  Ctrl+Alt+Z = record      |          |  NVIDIA GPU + CUDA         |
@@ -88,10 +88,10 @@ The portable exe works immediately with local CPU. For GPU quality:
 
 1. Deploy the STT server on any machine with an NVIDIA GPU:
    ```bash
-   cd mvp-stt-docker
+   cd mvp-echo-toolbar-docker
    docker compose up -d
    ```
-   See [`mvp-stt-docker/`](mvp-stt-docker/) for full setup instructions.
+   See [`mvp-echo-toolbar-docker/`](mvp-echo-toolbar-docker/) for full setup instructions.
 
 2. Run MVP-Echo Toolbar on your Windows machine
 
@@ -132,7 +132,7 @@ mvp-echo-toolbar/       # Electron app (React + Vite + TypeScript)
   app/renderer/         # React UI
   app/stt/              # Speech-to-text engine adapters
   app/audio/            # Audio capture utilities
-mvp-stt-docker/         # GPU server deployment (Docker Compose)
+mvp-echo-toolbar-docker/         # GPU server deployment (Docker Compose)
 ```
 
 ## Contributing
