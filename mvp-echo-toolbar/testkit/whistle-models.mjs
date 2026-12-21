@@ -8,7 +8,9 @@ import { ensureModel, planFiles } from '../scripts/lib/test-models.mjs';
 
 const require = createRequire(import.meta.url);
 export const ROW_ID = 'webgpu-whistle-gpu';
-export const CACHE = process.env.MVP_WHISTLE_TEST_CACHE || path.join(os.tmpdir(), 'mvp-echo-whistle-gpu-models');
+// One folder per test process: the test runner starts each file in its own process, and two writers to one
+// folder delete each other's .part files (seen on the Windows runner). MVP_WHISTLE_TEST_CACHE still wins.
+export const CACHE = process.env.MVP_WHISTLE_TEST_CACHE || path.join(os.tmpdir(), `mvp-echo-whistle-gpu-models-${process.pid}`);
 
 export function registryRow() {
   const row = require('../app/stt/model-registry').get(ROW_ID);
