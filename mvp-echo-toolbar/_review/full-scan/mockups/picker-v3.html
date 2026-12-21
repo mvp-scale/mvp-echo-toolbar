@@ -88,15 +88,17 @@ const rows={
   {id:'g_cohere',n:'Cohere Nano 2',size:'0.33 GB',ra:R(2,'2.31%'),rs:R(1,'32.0 s'),la:R(3,'3.1%'),ls:R(1,'91% busy, 564 ms')},
   {id:'g_whistle',n:'Whistle',size:'17 MB',ra:R(1,'6.74%'),rs:R(2,'14 s'),la:R(1,'8.3%'),ls:R(2,'54% busy, 335 ms')},
   {id:'g_phonon',n:'Phonon 2.5',size:'1.17 GB',ra:R(2,'3.08%'),rs:R(2,'7.3 s'),la:R(3,'3.7%'),ls:R(2,'79% busy, 480 ms')},
-  {id:'g_nemo',n:'Nemotron',size:'0.72 GB',ra:R(3,'2.3%'),rs:R(null,'n/a -'),la:R(3,'2.3%'),ls:R(2,'31% busy, 988 ms')},
+  {id:'g_nemo',n:'Nemotron',size:'0.72 GB',ra:R(3,'2.3%'),rs:R(1,'estimated: about 3x faster than real time'),la:R(3,'2.3%'),ls:R(2,'31% busy, 988 ms')},
  ]};
-const st={mode:'rec',view:(['debug','help'].includes(location.hash.slice(1))?location.hash.slice(1):'settings'),sel:{rec:'g_mini',live:'v2'},liveWin:true,server:location.hash==='#server',url:'',key:'',mic:'Keep ready · 5 min',hidden:new Set(['redux','pro','cohere','whistle','g_cohere','g_whistle','g_phonon']),open:new Set(),showHidden:{cpu:false,gpu:false}};
+const st={mode:'rec',view:(['debug','help'].includes(location.hash.slice(1))?location.hash.slice(1):'settings'),sel:'g_redux',liveWin:true,server:location.hash==='#server',url:'',key:'',mic:'Keep ready · 5 min',hidden:new Set(['redux','pro','cohere','whistle','g_cohere','g_whistle','g_phonon']),open:new Set(),showHidden:{cpu:false,gpu:false}};
 const star=n=>n==null?'<span class="e">n/a</span>':'★'.repeat(n)+'<span class="e">'+'★'.repeat(3-n)+'</span>';
 const eye=h=>h?'<svg viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 6.2A10 10 0 0 1 12 6c5 0 9 6 9 6a15 15 0 0 1-3.2 3.7M6.6 7.6A15 15 0 0 0 3 12s4 6 9 6a9 9 0 0 0 3.2-.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>':'<svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
 const trash='<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>';
 const chev=o=>'<svg viewBox="0 0 24 24"><path d="'+(o?'M6 15l6-6 6 6':'M6 9l6 6 6-6')+'"/></svg>';
-const used=id=>st.sel.rec===id||st.sel.live===id;
+const used=id=>st.sel===id;
 const nameOf=id=>[...rows.cpu,...rows.gpu].find(r=>r.id===id).n;
+const footerText=()=>`<b>Ready</b> · ${modelLabel(st.sel)}`;
+const isGpu=id=>id.startsWith('g_');
 const modelLabel=id=>`${nameOf(id)} · ${id.startsWith('g_')?'GPU':'CPU'}`;
 function speedOf(r){return st.mode==='rec'?r.rs:r.ls}
 function accOf(r){return st.mode==='rec'?r.ra:r.la}
@@ -105,7 +107,7 @@ const wer=t=>parseFloat(t)||99;
 function sorted(list){return list.slice().sort((a,b)=>((b.ra.s||0)-(a.ra.s||0))||((b.rs.s||0)-(a.rs.s||0))||(wer(a.ra.t)-wer(b.ra.t)))}
 const topOf=list=>list.slice().sort((a,b)=>(accOf(b).s-accOf(a).s)||(speedOf(b).s-speedOf(a).s)||(wer(accOf(a).t)-wer(accOf(b).t)))[0];
 function rowHtml(r,sec,i,top){
-  const sp=speedOf(r),dim=false,sel=st.sel[st.mode]===r.id;
+  const sp=speedOf(r),dim=false,sel=st.sel===r.id;
   return `<div class="row ${sel?'sel':''} ${dim?'dim':''}" data-id="${r.id}">
    <div class="rad" data-act="sel" data-id="${r.id}"></div>
    <div class="nm"><span class="t">${r.n}</span>${top?'<span class="badge">Top pick</span>':''}</div>
@@ -158,10 +160,10 @@ ${st.server?`<div class="form"><label>Endpoint URL<input class="mono" id="url" v
 <div class="or"><span>Microphone standby</span><select class="field" id="mic">${hold.map(h=>`<option ${h===st.mic?'selected':''}>${h}</option>`).join('')}</select></div>`;
 function render(){
   const model=`<div class="top"><b>Model</b><div class="seg"><button data-act="mode" data-m="rec" class="${st.mode==='rec'?'on':''}">Recorded</button><button data-act="mode" data-m="live" class="${st.mode==='live'?'on':''}">Live</button></div></div>`
-   +sectionHtml('cpu','CPU (this PC)')+sectionHtml('gpu','GPU (WebGPU)')+settingsHtml();
+   +sectionHtml('cpu','CPU (this PC)')+sectionHtml('gpu','GPU (WebGPU)').replace('<div class="hd">','<div class="hd" title="One model for both Recorded and Live">')+settingsHtml();
   const tab=(v,n)=>`<span data-act="view" data-v="${v}" class="${st.view===v?'on':''}">${n}</span>`;
   document.getElementById('panel').innerHTML=TITLE+(st.view==='debug'?DEBUG:st.view==='help'?HELP:model)
-   +`<div class="foot"><span class="l"><span class="dot"></span><span><b>Ready</b> · Recorded: ${modelLabel(st.sel.rec)}<br>Live: ${modelLabel(st.sel.live)}</span></span><span class="r">${tab('debug','Debug')}${tab('settings','Settings')}</span></div>`;
+   +`<div class="foot"><span class="l"><span class="dot"></span><span>${footerText()}</span></span><span class="r">${tab('debug','Debug')}${tab('settings','Settings')}</span></div>`;
 }
 document.getElementById('panel').addEventListener('input',e=>{const i=e.target.id;if(i==='url'){st.url=e.target.value;document.getElementById('srv').textContent=st.url?'Not tested':'Not configured'}if(i==='key')st.key=e.target.value;if(i==='mic')st.mic=e.target.value});
 document.getElementById('panel').addEventListener('click',e=>{
@@ -172,7 +174,7 @@ document.getElementById('panel').addEventListener('click',e=>{
   if(a==='play'){play(t.dataset.s);return}
   if(a==='view')st.view=(t.dataset.v==='help'&&st.view==='help')?'settings':t.dataset.v;
   else if(a==='mode')st.mode=t.dataset.m;
-  else if(a==='sel')st.sel[st.mode]=id;
+  else if(a==='sel')st.sel=id;
   else if(a==='hide'&&!used(id))st.hidden.add(id);
   else if(a==='show')st.hidden.delete(id);
   else if(a==='toggleHidden')st.showHidden[t.dataset.sec]=!st.showHidden[t.dataset.sec];
