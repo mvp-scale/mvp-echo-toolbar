@@ -1,3 +1,8 @@
+---
+paths:
+  - "mvp-echo-toolbar/app/renderer/**"
+---
+
 # React/Renderer Rules
 
 **Applies to**: `app/renderer/`
@@ -24,18 +29,4 @@
 
 ## IPC Communication
 
-- Access via `window.electron` (from preload)
-- Use async/await for IPC calls
 - Handle loading and error states
-
-## Audio Handling
-
-- MediaRecorder API for capture
-- WebM format for recording
-- Send ArrayBuffer to main process via IPC
-
-## Accessibility
-
-- Keyboard shortcuts: Ctrl+Alt+Z for record
-- Visual feedback for all actions
-- Status messages in StatusBar

@@ -99,11 +99,7 @@ mvp-echo-toolbar/mvp-sherpa-demo/
 !mvp-echo-toolbar/test/app-e2e/*.wav
 # ...and the GPU load-proof canary clip: the renderer fetches it at runtime, a build without it fails every WebGPU row
 !mvp-echo-toolbar/app/renderer/app/webgpu/canary/canary.wav
-.claude/
-.claude/hooks/aoa-gateway.py
-.claude/hooks/aoa-status-line.sh
-.claude/skills/aoa-rebalance/SKILL.md
-.claude/skills/aoa-start/SKILL.md
+# .claude/ stays out of git, except skills
 _remove/
 .aoa/
 
