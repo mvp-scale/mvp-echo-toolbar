@@ -1,0 +1,10 @@
+# GPU override. Add it with COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml in .env.
+services:
+  echo-server:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${GPU_DEVICE:-0}"]
+              capabilities: [gpu]

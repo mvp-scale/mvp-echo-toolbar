@@ -1,0 +1,11 @@
+# Whitelist for the server image (build context is the repo root, see mvp-echo-toolbar-docker/).
+# Keeps node_modules, models and the Electron app out of the build.
+*
+!mvp-echo-toolbar-server/
+!mvp-echo-toolbar/app/stt/model-registry.json
+mvp-echo-toolbar-server/.venv
+mvp-echo-toolbar-server/.cache
+mvp-echo-toolbar-server/tests
+**/__pycache__
+**/*.pyc
+**/.pytest_cache

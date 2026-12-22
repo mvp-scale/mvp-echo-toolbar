@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "notes": [
+    "What the toolbar's model-registry.json cannot say. Read at start-up by echo_server/registry.py.",
+    "aliases: the toolbar's GPU-browser ids of the same model load the matching local row.",
+    "models.<id>.variants.<name>: extra or missing source facts. An archive here is used only when the registry row has no archive and no pinned Hugging Face revision.",
+    "local-phonon-2.5-en: the public files are converted on the server (tools/split_decoder_joint.py), so no hosting is needed."
+  ],
+  "aliases": {
+    "webgpu-parakeet-0.6b": "local-parakeet-v2",
+    "webgpu-parakeet-redux": "local-parakeet-redux",
+    "webgpu-fluid-speech-pro": "local-fluid-speech-pro",
+    "webgpu-phonon-2.5-en": "local-phonon-2.5-en"
+  },
+  "models": {
+    "local-fast": {
+      "variants": {
+        "int8": {
+          "archive": {
+            "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8.tar.bz2",
+            "bytes": 104337827,
+            "sha256": "17f945007b52ccd8b7200ffc7c5652e9e8e961dfdf479cefcabd06cf5703630b",
+            "format": "tar.bz2",
+            "strip": 1,
+            "root": "sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8",
+            "files": ["model.int8.onnx", "tokens.txt"]
+          }
+        }
+      }
+    },
+    "local-phonon-2.5-en": {
+      "engine": "sherpa-transducer",
+      "modelType": "nemo_transducer",
+      "sourceRow": "webgpu-phonon-2.5-en",
+      "defaultVariant": "fp32",
+      "variants": {
+        "fp32": {
+          "transform": "split-decoder-joint",
+          "sourceVariant": "fp32",
+          "files": [
+            {"name": "encoder.onnx", "arg": "--encoder"},
+            {"name": "encoder-model.onnx.data", "sidecarOf": "encoder.onnx", "bytes": 2435420160,
+             "sha256": "bede991ff98d95f667ca4489999892c6add72453de3ce289423c9f1b4801f3bd"},
+            {"name": "decoder.onnx", "arg": "--decoder"},
+            {"name": "joiner.onnx", "arg": "--joiner"},
+            {"name": "tokens.txt", "arg": "--tokens", "bytes": 93939,
+             "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"}
+          ]
+        }
+      }
+    }
+  }
+}

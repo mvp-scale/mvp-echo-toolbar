@@ -1,187 +1,78 @@
-# MVP STT Docker Stack
+# MVP-Echo speech-to-text server (Docker)
 
-GPU-accelerated speech-to-text using sherpa-onnx, served behind an OpenAI-compatible HTTP API.
+One container, one model, one URL. The toolbar talks to it as a "remote" engine.
+Design and test plan: `BUILD-PLAN.md`. The server code lives in `../mvp-echo-toolbar-server/`.
 
-## Architecture
+## Run it on a GPU box (RTX 3090)
 
-```
-Client (toolbar)
-  |
-  v
-mvp-auth (:20300)     Auth proxy (CORS, API keys, usage tracking)
-  |
-  v
-mvp-bridge (:8000)    FastAPI bridge + managed sherpa-onnx subprocess (GPU)
-```
-
-Two containers. `mvp-bridge` manages the C++ sherpa-onnx WebSocket server
-as an internal subprocess — no separate ASR container needed.
-
-## Prerequisites
-
-- Docker + Docker Compose v2
-- NVIDIA GPU with driver 550+
-- [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html)
-
-Verify GPU access before deploying:
+Needs Docker with the NVIDIA Container Toolkit and a driver of 570.124.06 or newer (CUDA 12.8). Check first:
+`nvidia-smi`, then `docker run --rm --gpus all nvidia/cuda:12.8.1-base-ubuntu24.04 nvidia-smi`.
 
 ```bash
-docker run --rm --gpus all nvidia/cuda:12.6.3-cudnn-runtime-ubuntu22.04 nvidia-smi
-```
-
-If this fails, fix the NVIDIA runtime first (see Troubleshooting below).
-
-## Quick Deploy
-
-```bash
-# First time (builds images, downloads models ~1GB, starts stack)
+cd mvp-echo-toolbar-docker
+cp .env.example .env          # pick MODEL, ports
 docker compose up -d --build
-
-# Verify
 curl http://localhost:20300/health
 ```
 
-Models auto-download from HuggingFace on first start. The default model
-(`parakeet-tdt-0.6b-v2-int8`) loads into GPU memory automatically.
+The first start downloads the model into the `mvp-echo-models` volume (about 0.5 GB for the default). `/health` says
+`loading` until it is ready, then `loaded`. In the toolbar: Settings, remote endpoint `http://<box>:20300`, and the key if you set one.
 
-## Redeploy After Code Changes
+## Choose the model
 
-```bash
-docker compose up -d --build
-```
+Set `MODEL` in `.env`, then `docker compose up -d`. One model per server; no switching while it runs
+(the toolbar sees that as "this server does not support switching").
 
-For a fully clean rebuild (new base layers):
-
-```bash
-docker compose down && docker compose build --no-cache && docker compose up -d
-```
-
-## Clean Restart
-
-If the stack is in a bad state (GPU errors, stuck containers):
-
-```bash
-# Stop and remove containers
-docker compose down
-
-# Verify NVIDIA runtime is working
-docker run --rm --gpus all nvidia/cuda:12.6.3-cudnn-runtime-ubuntu22.04 nvidia-smi
-
-# Start fresh
-docker compose up -d --build
-```
-
-Models persist in the `mvp-models` Docker volume across restarts.
-To force re-download models:
-
-```bash
-docker volume rm mvp-echo-toolbar-docker_mvp-models
-docker compose up -d --build
-```
-
-## Configuration
-
-Environment variables in `docker-compose.yml` (`mvp-bridge` service):
-
-| Variable | Default | Description |
-|---|---|---|
-| `DEFAULT_MODEL` | `parakeet-tdt-0.6b-v2-int8` | Model loaded on startup |
-| `SHERPA_PROVIDER` | `cuda` | `cuda` for GPU, `cpu` for CPU-only |
-| `SHERPA_NUM_THREADS` | `4` | CPU threads for non-GPU ops |
-| `SHERPA_MAX_UTTERANCE` | `600` | Max audio length in seconds (10 min) |
-
-## API
-
-All endpoints require `Authorization: Bearer <key>` (except `/health`).
-Keys are configured in `api-keys.json`, which is not committed: copy `api-keys.example.json` to `api-keys.json` and replace the placeholder keys.
-
-```bash
-# Health check (no auth)
-curl http://localhost:20300/health
-
-# List models
-curl -H "Authorization: Bearer <key>" http://localhost:20300/v1/models
-
-# Switch model
-curl -X POST -H "Authorization: Bearer <key>" \
-  -H "Content-Type: application/json" \
-  -d '{"model_id":"parakeet-tdt-0.6b-v3-int8"}' \
-  http://localhost:20300/v1/models/switch
-
-# Transcribe
-curl -X POST -H "Authorization: Bearer <key>" \
-  -F "file=@audio.wav" \
-  http://localhost:20300/v1/audio/transcriptions
-```
-
-## Models
-
-| Model ID | Language | VRAM |
-|---|---|---|
-| `parakeet-tdt-0.6b-v2-int8` | English | ~426 MiB |
-| `parakeet-tdt-0.6b-v3-int8` | Multilingual (25 langs) | ~426 MiB |
-
-One model loaded at a time. Switching takes ~3-5 seconds.
-
-## Files
-
-| File | Purpose |
+| `MODEL` | What it is |
 |---|---|
-| `docker-compose.yml` | Stack definition (2 services) |
-| `Dockerfile.bridge` | Bridge container: Python + FastAPI + ffmpeg + sherpa-onnx GPU binaries |
-| `bridge.py` | FastAPI app: adapter factory, audio conversion, OpenAI-compatible endpoints |
-| `ports.py` | `ModelEngine` ABC interface for adapter plugins |
-| `adapters/` | Adapter implementations (managed-websocket, subprocess, websocket) |
-| `auth-proxy.py` | Auth proxy: API keys, CORS, usage tracking |
-| `entrypoint.sh` | Bridge entrypoint: downloads models from HuggingFace on first run |
-| `api-keys.example.json` | Template for `api-keys.json` (the real file is git-ignored) |
-| `usage.json` | Usage tracking data (auto-generated) |
+| `local-parakeet-v2` (default) | NVIDIA Parakeet 0.6B v2 |
+| `local-parakeet-redux` | Parakeet Redux |
+| `local-fluid-speech-pro` | Fluid Speech Pro |
+| `local-phonon-2.5-en` | Phonon 2.5 English (converted on first start) |
+| `local-fast` | Parakeet 110M, the smallest |
 
-## Troubleshooting
+`VARIANT` picks another file set of the same model (for example a float build); leave it empty for the default.
+Other settings (`NUM_THREADS`, `QUEUE_MAX`, `ALLOW_CPU_FALLBACK`, `HF_TOKEN`) are listed in `.env.example`.
+With `PROVIDER=cuda` and no usable GPU the server refuses to start unless `ALLOW_CPU_FALLBACK=1`.
 
-### NVIDIA runtime not available
+## A second GPU (second 3090)
 
-Symptoms: containers exit immediately, `nvidia` runtime errors in `docker logs`.
+Same folder, a second project with its own settings file (own port, GPU number, maybe another model):
 
 ```bash
-# Check if NVIDIA Container Toolkit is installed and running
-sudo systemctl status nvidia-container-toolkit-cdi-generator
-nvidia-ctk --version
-
-# Restart the Docker daemon (reloads GPU runtime)
-sudo systemctl restart docker
-
-# Verify GPU passthrough works
-docker run --rm --gpus all nvidia/cuda:12.6.3-cudnn-runtime-ubuntu22.04 nvidia-smi
+cp .env gpu1.env              # then set HOST_PORT=20301, GPU_DEVICE=1, MODEL=...
+docker compose -p echo-gpu1 --env-file gpu1.env up -d
 ```
 
-If `nvidia-smi` works on the host but not inside Docker, reinstall the toolkit:
+Both projects share the `mvp-echo-models` volume, so a model downloads once.
+
+## API keys
+
+Put `keys/api-keys.json` in place (copy `keys/api-keys.example.json`, set long random keys). The folder is mounted read-only.
+
+- No `api-keys.json`: the server is open, and the log says `keys: OFF`.
+- File present: every route except `/health` needs `Authorization: Bearer <key>`. Only keys with `"active": true` count.
+- File present but unreadable or with no active key: everything answers 401. It never falls back to open.
+- Edits are picked up without a restart.
+
+`keys/*.json` is git-ignored except the example. The old `api-keys.json` in this folder is not used by the new server;
+copy its keys into `keys/api-keys.json` when you are ready.
+
+## Run it on this dev box (no GPU)
+
+Same image, CPU provider. Use a separate settings file so the real `.env` is untouched:
 
 ```bash
-# Ubuntu/Debian
-sudo apt-get install -y nvidia-container-toolkit
-sudo nvidia-ctk runtime configure --runtime=docker
-sudo systemctl restart docker
+printf 'COMPOSE_FILE=docker-compose.yml\nPROVIDER=cpu\nMODEL=local-fast\nHOST_PORT=20301\n' > dev.env
+docker compose --env-file dev.env up -d --build
 ```
 
-### Containers restarting in a loop
+Without the Docker image, from `mvp-echo-toolbar-server/`: `tests/contract/run_native.sh local-fast`
+starts the server, waits for the model, runs the toolbar contract tests and stops it
+(`LONG=1` adds the 10-minute clip, `KEYS=1` turns keys on).
 
-`restart: unless-stopped` will keep retrying with exponential backoff.
-Check what's failing:
+## Old files
 
-```bash
-docker compose logs --tail=50 mvp-bridge
-docker compose logs --tail=50 mvp-auth
-```
-
-### Model download stuck or failed
-
-```bash
-# Check entrypoint logs
-docker compose logs mvp-bridge | head -30
-
-# Nuclear option: remove volume and re-download
-docker compose down
-docker volume rm mvp-echo-toolbar-docker_mvp-models
-docker compose up -d --build
-```
+`bridge.py`, `adapters/`, `auth-proxy.py`, `ports.py`, `entrypoint.sh`, `Dockerfile.bridge`, `test_resilience.py` and
+`usage.json` belong to the old two-container design. The new compose file does not use them. They stay until the new server
+has passed its GPU tests, then BUILD-PLAN step 10 removes them. Per-key usage totals are gone: the server logs one line per request instead.
