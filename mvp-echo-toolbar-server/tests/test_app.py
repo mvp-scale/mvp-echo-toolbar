@@ -64,6 +64,12 @@ def post(c, fmt=None, **extra):
     return c.post("/v1/audio/transcriptions", files={"file": ("a.wav", b"RIFFxxxx")}, data=data)
 
 
+def test_no_model_is_listed_before_its_name_is_known(tmp_path):
+    c = client(tmp_path)
+    c.app.state.spec = None
+    assert c.get("/v1/models").json() == {"object": "list", "data": []}
+
+
 def test_health_models_and_switch(tmp_path):
     c = client(tmp_path)
     h = c.get("/health").json()

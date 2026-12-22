@@ -95,7 +95,7 @@ describe('picker: one line per model', () => {
     assert.ok(at('Compact A') < at('GPU (WebGPU)'));
     assert.ok(at('GPU (WebGPU)') < at('Model gpu-a'), 'no short: the label');
     assert.ok(at('Model gpu-a') < at('Server'));
-    assert.ok(at('Server A') < at('Server URL'));
+    assert.ok(at('Server A') < at('Server settings'));
     assert.doesNotMatch(text, /Model cpu-a/, 'the long label is not shown when there is a short name');
   });
 
@@ -583,7 +583,7 @@ describe('picker: details go to the log, not the list', () => {
 describe('picker: server group and endpoint fields', () => {
   const serverRow = (ui) => rowNode(ui, 'server-url');
 
-  test('the Server URL row opens and closes the endpoint fields', async (t) => {
+  test('the Server settings row opens and closes the endpoint fields', async (t) => {
     clock(t);
     const { ui } = await render({ entries: [CUR] });
     assert.strictEqual(ui.all((n) => n.tag === 'input').length, 0);
@@ -614,7 +614,7 @@ describe('picker: server group and endpoint fields', () => {
       ipc: { 'cloud:configure': () => ({ success: true }), 'cloud:test-connection': () => ({ success: true }) },
     });
     await ui.click(serverRow(ui));
-    await ui.type(ui.input((p) => String(p.placeholder).startsWith('http')), 'http://10.0.0.5:9000/v1');
+    await ui.type(ui.input((p) => String(p.placeholder).startsWith('192.168')), 'http://10.0.0.5:9000/v1');
     bridge.entries.push(row('srv-new', { group: 'server', label: 'Fresh Server Model', state: 'available' }));
     await ui.click(ui.button('Test Connection'));
     await settle();

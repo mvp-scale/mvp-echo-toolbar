@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { endpointStatusLabel, type EndpointProbe } from '../engine-status-label';
-import { saveEndpoint, saveAndTestEndpoint, saveAppSetting } from '../endpoint-save';
+import { saveEndpoint, saveAndTestEndpoint, testEndpoint, saveAppSetting } from '../endpoint-save';
 import type { EngineStateRecord } from '../capture-plan';
 import { withDeadline } from '../deadlines';
 import {
@@ -104,6 +104,9 @@ export default function SettingsPanel({ engineState = null }: {
   const catalogSeqRef = useRef(0);
   const catalogRef = useRef<ModelEntry[]>([]);
   const [serverState, setServerState] = useState<string | null>(null);
+  /** Newest endpoint check wins; an edit drops the one in flight. */
+  const probeSeqRef = useRef(0);
+  const urlFocusedRef = useRef(false);
   /** The newest selection, for handlers that must not go stale between renders. */
   const selectionRef = useRef<Selection | null>(null);
   /** Models seen downloading in this window: their `ready` is logged as "installed". */
@@ -120,7 +123,7 @@ export default function SettingsPanel({ engineState = null }: {
    * are hidden whenever a local/webgpu model is active, and selecting a hosted
    * model can fail with "Remote endpoint not configured" — so the selection never
    * changes, isLocalMode stays true, and the form you need in order to fix it
-   * never appears. Clicking a server card, or "Server URL", opens it.
+   * never appears. Clicking a server card, or "Server settings", opens it.
    */
   const [showEndpointForm, setShowEndpointForm] = useState(false);
   // main's resident model; before it has said, the catalog's, then the saved config's.
@@ -332,14 +335,21 @@ export default function SettingsPanel({ engineState = null }: {
 
     const timer = setTimeout(() => {
       saveEndpoint((channel, ...args) => ipc.invoke(channel, ...args), { endpointUrl, apiKey })
-        .then(setEndpointSaveError);
+        .then((refused) => {
+          setEndpointSaveError(refused);
+          // A saved key is not sent to an address still being typed: leaving the field checks it.
+          if (!refused && !(urlFocusedRef.current && apiKey)) void checkEndpointRef.current(false);
+        });
     }, SAVE_DEBOUNCE_MS);
 
     return () => clearTimeout(timer);
   }, [configLoaded, endpointUrl, apiKey]);
 
-  const handleTestConnection = useCallback(async () => {
+  /** `save: false` only looks: the address on screen is the saved one. */
+  const checkEndpoint = useCallback(async (save: boolean) => {
     if (!endpointUrl) return;
+    const seq = ++probeSeqRef.current;
+    const current = () => aliveRef.current && seq === probeSeqRef.current;
     setTestingEndpoint(true);
 
     try {
@@ -348,26 +358,39 @@ export default function SettingsPanel({ engineState = null }: {
 
       // Save first — testing a URL the adapter has not been given tests the
       // previous one. The debounced autosave may not have fired yet.
-      const probe = await saveAndTestEndpoint(
-        (channel, ...args) => ipc.invoke(channel, ...args), { endpointUrl, apiKey },
-      );
+      const invoke = (channel: string, ...args: unknown[]) => ipc.invoke(channel, ...args);
+      const probe = save ? await saveAndTestEndpoint(invoke, { endpointUrl, apiKey }) : await testEndpoint(invoke);
+      if (!current()) return;
       setEndpointProbe(probe);
       if (probe.ok) await refreshCatalog();
     } catch (error) {
-      setEndpointProbe({ ok: false, error: error instanceof Error ? error.message : 'Test failed' });
+      if (current()) setEndpointProbe({ ok: false, error: error instanceof Error ? error.message : 'Test failed' });
     } finally {
-      setTestingEndpoint(false);
+      if (current()) setTestingEndpoint(false);
     }
   }, [endpointUrl, apiKey, refreshCatalog]);
+  const checkEndpointRef = useRef(checkEndpoint);
+  checkEndpointRef.current = checkEndpoint;
 
-  // Editing the endpoint or key invalidates what the last test proved. Leaving
-  // a stale green dot above a changed URL is the same lie in slower motion.
-  useEffect(() => { setEndpointProbe(null); setEndpointSaveError(null); }, [endpointUrl, apiKey]);
+  // A saved server is checked when its fields come up, so nobody has to ask.
+  useEffect(() => {
+    if (configLoaded && endpointFieldsVisible && !dirtyRef.current) void checkEndpointRef.current(false);
+  }, [configLoaded, endpointFieldsVisible]);
+
+  /** What the last test proved, or is about to, is not about this address any more. */
+  const endpointEdited = () => {
+    dirtyRef.current = true;
+    probeSeqRef.current++;
+    setEndpointProbe(null);
+    setTestingEndpoint(false);
+    setEndpointSaveError(null);
+  };
 
   const endpointStatus = endpointStatusLabel({
     url: endpointUrl,
     testing: testingEndpoint,
     probe: endpointProbe,
+    hasKey: !!apiKey,
   });
 
   const saveSetting = useCallback(async (updates: Record<string, unknown>) => {
@@ -477,8 +500,7 @@ export default function SettingsPanel({ engineState = null }: {
           aria-expanded={endpointFieldsVisible}
           onClick={() => setShowEndpointForm((open) => !open)}
         >
-          <span className="rad" />
-          <span className="nm">Server URL…</span>
+          <span className="nm">Server settings</span>
           {serverState === 'checking' && <span className="sst">checking…</span>}
         </div>
       </div>
@@ -486,13 +508,16 @@ export default function SettingsPanel({ engineState = null }: {
       {endpointFieldsVisible && (
         <div className="form">
           <label>
-            Endpoint URL
+            Server address
             <input
               type="text"
               className="mono"
               value={endpointUrl}
-              onChange={(e) => { dirtyRef.current = true; setEndpointUrl(e.target.value); }}
-              placeholder="http://192.168.1.10:20300/v1/audio/transcriptions"
+              onFocus={() => { urlFocusedRef.current = true; }}
+              onBlur={() => { urlFocusedRef.current = false; if (dirtyRef.current && !endpointProbe) void checkEndpoint(true); }}
+              onChange={(e) => { endpointEdited(); setEndpointUrl(e.target.value); }}
+              placeholder="192.168.1.10:20300"
+              title="Address and port. A full http:// or https:// URL also works."
             />
           </label>
           {endpointSaveError && <p className="note">Not saved. {endpointSaveError}</p>}
@@ -501,7 +526,7 @@ export default function SettingsPanel({ engineState = null }: {
             <input
               type="password"
               value={apiKey}
-              onChange={(e) => { dirtyRef.current = true; setApiKey(e.target.value); }}
+              onChange={(e) => { endpointEdited(); setApiKey(e.target.value); }}
               placeholder="sk-..."
             />
           </label>
@@ -509,7 +534,7 @@ export default function SettingsPanel({ engineState = null }: {
             <span className={`dot${endpointStatus.tone === 'ok' ? '' : endpointStatus.tone === 'idle' ? ' off' : ` ${endpointStatus.tone}`}`} />
             <span className={`tiny ${endpointStatus.tone}`} title={endpointStatus.label}>{endpointStatus.label}</span>
             {endpointStatus.detail && <span className="tiny">{endpointStatus.detail}</span>}
-            <button type="button" className="primary" onClick={handleTestConnection} disabled={testingEndpoint}>Test Connection</button>
+            <button type="button" className="primary" onClick={() => void checkEndpoint(true)} disabled={testingEndpoint}>Test Connection</button>
           </div>
         </div>
       )}

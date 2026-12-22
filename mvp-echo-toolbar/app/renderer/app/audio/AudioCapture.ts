@@ -2,7 +2,7 @@
  * Audio recording functionality (renderer process)
  * Extracted from App.tsx for use in hidden capture window
  */
-import { dlog, shortHash } from '../diag';
+import { dlog, ilog, shortHash } from '../diag';
 import {
   withDeadline, DeadlineError,
   MIC_OPEN_DEADLINE_MS, AUDIO_GRAPH_DEADLINE_MS, AUDIO_INTERRUPTED_RESUME_DEADLINE_MS,
@@ -192,6 +192,8 @@ export class AudioCapture {
   private captureReadySamples = 0;  // frames received WHILE UNMUTED (counts toward the ready threshold)
   private captureStartTs = 0;       // ms timestamp at start of this recording (≈ keypress)
   private captureReadyTimer?: ReturnType<typeof setTimeout>;
+  /** What the gate heard while waiting, logged with the cue so its limits can be tuned from real mics. */
+  private gateHeard = { peakRms: 0, firstSoundMs: -1 };
   private readyTrack?: MediaStreamTrack;  // the mic of the current recording
   private readyHeldMuted = false;         // cue due, waiting for the unmute
   private mutedNoticeSent = false;
@@ -319,27 +321,13 @@ export class AudioCapture {
     this.onAudioLevel = onAudioLevel;
     this.endReadyGate();
 
-    console.log('[AudioCapture] Requesting microphone access...');
-    try {
-      this.stream = await this.openMic({ audio: true }, epoch);
-    } catch (err) {
-      console.error('[AudioCapture] getUserMedia FAILED:', err);
-      throw err;
-    }
+    if (this.idleReleaseTimer) { clearTimeout(this.idleReleaseTimer); this.idleReleaseTimer = undefined; }
 
+    // The same warm mic as raw capture: opening the device costs 1-2s every time.
+    const wasWarm = await this.ensureMicStream(epoch);
+    this.stream = this.rawStream!;
     const tracks = this.stream.getAudioTracks();
-    console.log(`[AudioCapture] Microphone granted: ${tracks.length} track(s)`,
-      tracks.map(t => ({ label: t.label, enabled: t.enabled, muted: t.muted, readyState: t.readyState })));
-
     this.beginMuteMeter(!!tracks[0]?.muted);
-    for (const t of tracks) {
-      t.onmute = () => this.trackMuted(true);
-      t.onunmute = () => this.trackMuted(false);
-      t.onended = () => {
-        this.onTrackEvent?.('ended');
-        try { this.onCaptureLost?.('mic-disconnected'); } catch { /* ok */ }
-      };
-    }
     this.captureStartTs = Date.now();
 
     this.mediaRecorder = new MediaRecorder(this.stream);
@@ -384,15 +372,15 @@ export class AudioCapture {
 
     this.captureReadyFired = false;
     this.readyTrack = tracks[0];
-    this.armReadyFallback(AudioCapture.READY_FALLBACK_MS);
-    this.pollReadyLevel(this.analyser, 0);
+    this.armReadyFallback(wasWarm ? AudioCapture.READY_FALLBACK_WARM_MS : AudioCapture.READY_FALLBACK_MS);
+    this.pollReadyLevel(this.analyser, 0, wasWarm ? AudioCapture.READY_SECONDS_WARM : AudioCapture.READY_SECONDS_COLD);
   }
 
   /**
    * "Talk now" for the MediaRecorder path: contiguous energy on the level
    * analyser. A timer, not rAF, which does not run in a hidden window.
    */
-  private pollReadyLevel(analyser: AnalyserNode, loudMs: number): void {
+  private pollReadyLevel(analyser: AnalyserNode, loudMs: number, neededS: number): void {
     this.levelPollTimer = setTimeout(() => {
       if (this.captureReadyFired) return;
       const samples = new Float32Array(analyser.fftSize);
@@ -400,11 +388,18 @@ export class AudioCapture {
       let sumSq = 0;
       for (let i = 0; i < samples.length; i++) sumSq += samples[i] * samples[i];
       const rms = Math.sqrt(sumSq / samples.length);
+      this.noteGateLevel(rms);
       const live = !this.readyTrack?.muted && rms >= AudioCapture.READY_ENERGY_FLOOR;
       const total = live ? loudMs + AudioCapture.LEVEL_POLL_MS : 0;
-      if (total >= AudioCapture.READY_SECONDS_COLD * 1000) this.fireCaptureReady('energy', rms);
-      else this.pollReadyLevel(analyser, total);
+      if (total >= neededS * 1000) this.fireCaptureReady('energy', rms);
+      else this.pollReadyLevel(analyser, total, neededS);
     }, AudioCapture.LEVEL_POLL_MS);
+  }
+
+  private noteGateLevel(rms: number): void {
+    if (this.captureReadyFired) return;
+    if (rms > this.gateHeard.peakRms) this.gateHeard.peakRms = rms;
+    if (rms > 0 && this.gateHeard.firstSoundMs < 0) this.gateHeard.firstSoundMs = Date.now() - this.captureStartTs;
   }
 
   private trackMuted(muted: boolean): void {
@@ -424,6 +419,7 @@ export class AudioCapture {
     if (this.captureReadyTimer) { clearTimeout(this.captureReadyTimer); this.captureReadyTimer = undefined; }
     if (this.levelPollTimer) { clearTimeout(this.levelPollTimer); this.levelPollTimer = undefined; }
     this.captureReadyFired = true; // the next start re-opens the gate
+    this.gateHeard = { peakRms: 0, firstSoundMs: -1 };
     this.readyHeldMuted = false;
     this.mutedNoticeSent = false;
   }
@@ -491,7 +487,7 @@ export class AudioCapture {
         const arrayBuffer = await blob.arrayBuffer();
         console.log(`[AudioCapture] Recording stopped. ${chunks.length} chunks, ${arrayBuffer.byteLength} bytes total`);
         // A stop that ends after a reset must not tear down what came next.
-        if (this.mediaRecorder === recorder) this.cleanup();
+        if (this.mediaRecorder === recorder) this.endRecorder();
         resolve(arrayBuffer);
       };
 
@@ -512,6 +508,30 @@ export class AudioCapture {
       }, RECORDER_STOP_DEADLINE_MS);
       recorder.stop();
     });
+  }
+
+  /** Drop one recorder's own parts and leave the mic warm, as stopRawRecording does. */
+  private endRecorder(): void {
+    this.recorderDone = undefined;
+    if (this.animationId !== undefined) { cancelAnimationFrame(this.animationId); this.animationId = undefined; }
+    if (this.sourceNode) { this.sourceNode.disconnect(); this.sourceNode = undefined; }
+    if (this.audioContext && this.audioContext.state !== 'closed') this.audioContext.close().catch(() => {});
+    this.audioContext = undefined;
+    this.mediaRecorder = undefined;
+    this.analyser = undefined;
+    this.dataArray = undefined;
+    this.onAudioLevel = undefined;
+    this.audioChunks = [];
+    this.stream = undefined;
+    this.lastStopAt = Date.now();
+    this.settleMic();
+  }
+
+  /** After a recording: a deferred release, release-each, or stay warm for the standby time. */
+  private settleMic(): void {
+    if (this.micReleasePending) this.applyPendingMicRelease();
+    else if (this.micReleaseMode === 'release-each') this.releaseMicStream();
+    else this.scheduleIdleRelease();
   }
 
   /** Age of the persistent raw engine in ms (0 if not built). */
@@ -675,7 +695,7 @@ export class AudioCapture {
         // system) this is tied to the mic actually in use, so it is the only
         // reliable "your recording just died" signal. Without it the worklet
         // simply stops receiving frames and the user gets a silent truncation.
-        if (this.rawWorklet) {
+        if (this.rawWorklet || this.mediaRecorder) {
           dlog('[AudioCapture] active mic track ended mid-recording — capture lost');
           try { this.onCaptureLost?.('mic-disconnected'); } catch { /* ok */ }
         }
@@ -716,7 +736,7 @@ export class AudioCapture {
    * which is also what re-arms the full cold readiness gate.
    */
   requestMicRelease(reason: string): void {
-    if (this.rawWorklet) {
+    if (this.rawWorklet || this.mediaRecorder) {
       this.micReleasePending = true;
       dlog(`[AudioCapture] ${reason} during recording — deferring mic release until stop`);
       return;
@@ -885,6 +905,7 @@ export class AudioCapture {
       let sumSq = 0;
       for (let i = 0; i < chunk.length; i++) { const v = chunk[i]; sumSq += v * v; }
       const rms = chunk.length ? Math.sqrt(sumSq / chunk.length) : 0;
+      this.noteGateLevel(rms);
       this.maybeFireCaptureReady(chunk.length, rms, readySamplesNeeded);
       if (this.awaitingFirstFrame) {
         // The fallback deadline already passed with nothing; this frame proves
@@ -938,6 +959,12 @@ export class AudioCapture {
       this.markEngineStale('no audio frames');
       try { this.onCaptureStalled?.(); } catch { /* ok */ }
     }, ms);
+  }
+
+  /** After sleep a warm mic can read "live" and deliver nothing: the next start proves it from cold. */
+  onSystemResume(reason: string): void {
+    this.markEngineStale(`system ${reason}`);
+    this.requestMicRelease(`system ${reason}`);
   }
 
   /** Ask for a fresh engine at the NEXT start. Never touches a live recording. */
@@ -1109,7 +1136,7 @@ export class AudioCapture {
     const latencyMs = Date.now() - this.captureStartTs;
     // Log via + rms so the energy floor can be tuned from real-device data
     // (and so a 'timeout' fire — the device never crossed the floor — is visible).
-    dlog(`[AudioCapture] capture-ready via ${via} after ${latencyMs}ms (rms=${rms.toFixed(4)})`);
+    ilog(`[AudioCapture] capture-ready via ${via} after ${latencyMs}ms (rms=${rms.toFixed(4)} peak=${this.gateHeard.peakRms.toFixed(4)} firstSound=${this.gateHeard.firstSoundMs}ms)`);
     try { this.onCaptureReady?.(latencyMs); } catch { /* ok */ }
   }
 
@@ -1187,14 +1214,8 @@ export class AudioCapture {
     // which is also what re-arms the full cold readiness gate.
     if (dead) {
       this.dropDeadRawEngine();
-    } else if (this.micReleasePending) {
-      this.applyPendingMicRelease();
-    } else if (this.micReleaseMode === 'release-each') {
-      // 'release-each' turns off the OS mic indicator immediately;
-      // 'keep-ready' keeps the stream warm and releases after IDLE_RELEASE_MS.
-      this.releaseMicStream();
     } else {
-      this.scheduleIdleRelease();
+      this.settleMic();
     }
 
     // Resample only if the context did NOT honor 16kHz. Last, so that nothing

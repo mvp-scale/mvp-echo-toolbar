@@ -1070,4 +1070,59 @@ describe('model:catalog with a server that never answers', () => {
     assert.strictEqual(late.remote.state, 'ready');
     assert.deepStrictEqual(late.groups.remote.map((e) => e.id), ['srv-b']);
   });
+
+  const serverRig = (selected) => {
+    const h = harness({ selected, remote: [] });
+    h.engine.remoteAdapter.endpointUrl = '10.0.0.1:1';
+    const m = createModelIpc({
+      root: h.root, registry: createRegistry(FIXTURE), engine: h.engine, remoteRefreshMs: 30,
+      fetchImpl: () => { throw new Error('no network'); }, broadcast: () => {}, startServer: async () => ({ port: 1 }), urlFor: (n) => n,
+    });
+    const picked = [];
+    m.setSelection({ jobs: () => ({}), snapshot: () => ({ pending: null }), select: (id) => { picked.push(id); return { accepted: true }; } });
+    const offer = (...ids) => { h.engine.remoteAdapter.listModels = async () => ids.map((id) => ({ id, label: id })); };
+    const settle = () => new Promise((res) => setTimeout(res, 10));
+    const look = async () => { await m.catalog(); await settle(); const r = await m.catalog(); await settle(); return r; };
+    return { h, m, picked, offer, look };
+  };
+
+  test('a key typed after the address, or a server that came up late, is asked again at once', async () => {
+    const { h, offer, look } = serverRig({ engine: 'local', modelId: 'local-bundled-fx' });
+    assert.strictEqual((await look()).remote.state, 'unreachable');
+    offer('srv-a');
+    assert.deepStrictEqual((await look()).groups.remote.map((e) => e.id), ['srv-a'], 'no 30 s wait after a failure');
+    offer('srv-b');
+    assert.deepStrictEqual((await look()).groups.remote.map((e) => e.id), ['srv-a'], 'a good answer is kept');
+    h.engine.remoteAdapter.apiKey = 'new';
+    assert.deepStrictEqual((await look()).groups.remote.map((e) => e.id), ['srv-b'], 'a new key asks again');
+  });
+
+  test('a key typed while an answer is awaited is not lost', async () => {
+    const { h, m, offer } = serverRig({ engine: 'local', modelId: 'local-bundled-fx' });
+    let answer;
+    h.engine.remoteAdapter.listModels = () => new Promise((res) => { answer = res; });
+    await m.catalog();
+    await new Promise((res) => setTimeout(res, 5));
+    h.engine.remoteAdapter.apiKey = 'new';
+    offer('srv-a');
+    await m.catalog();
+    answer([]);
+    await new Promise((res) => setTimeout(res, 10));
+    assert.deepStrictEqual((await m.catalog()).groups.remote.map((e) => e.id), ['srv-a']);
+  });
+
+  test('a server restarted on another model: the toolbar follows its only model, and never leaves this PC for it', async () => {
+    const there = serverRig({ engine: 'remote', modelId: 'server-old' });
+    there.offer('server-new');
+    await there.look();
+    assert.deepStrictEqual(there.picked, ['server-new']);
+    const two = serverRig({ engine: 'remote', modelId: 'server-old' });
+    two.offer('server-new', 'server-other');
+    await two.look();
+    assert.deepStrictEqual(two.picked, [], 'with a choice, the choice is the user\'s');
+    const here = serverRig({ engine: 'local', modelId: 'local-bundled-fx' });
+    here.offer('server-new');
+    await here.look();
+    assert.deepStrictEqual(here.picked, []);
+  });
 });

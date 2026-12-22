@@ -53,7 +53,7 @@ async function render(Component, { ipc = {}, api = {}, props = {}, handlers = {}
   return { ui, page, bridge };
 }
 
-const urlField = (ui) => ui.input((p) => String(p.placeholder).startsWith('http'));
+const urlField = (ui) => ui.input((p) => String(p.placeholder).startsWith('192.168'));
 const keyField = (ui) => ui.input((p) => p.type === 'password');
 /** A model row (one line; the click is the whole interaction). */
 const modelRow = (ui, id) => ui.one((n) => n.props?.['data-model-id'] === id, id);
@@ -209,6 +209,78 @@ describe('SettingsPanel — endpoint', () => {
     assert.deepStrictEqual(page.asked('cloud:configure'), [[{ endpointUrl: 'http://typed', apiKey: 'stored-key' }]]);
   });
 
+  test('typing an address is enough: it is saved once, checked, and the server names its model', async (t) => {
+    clock(t);
+    const { ui, page } = await render(SettingsPanel, {
+      ipc: {
+        'cloud:get-config': () => ({}),
+        'cloud:configure': () => ({ success: true }),
+        'cloud:test-connection': () => ({ success: true, status: 200, modelCount: 1, modelNames: ['Parakeet v2'] }),
+      },
+    });
+    await ui.click(serverRow(ui));
+    await ui.type(urlField(ui), '192.168.1.169:20300');
+    await advance(t, 700);
+    await settle();
+    assert.strictEqual(page.asked('cloud:configure').length, 1);
+    assert.strictEqual(page.asked('cloud:test-connection').length, 1);
+    assert.match(ui.text(), /Reachable\s*Parakeet v2/);
+  });
+
+  test('an answer about the old address is dropped once the address is edited', async (t) => {
+    clock(t);
+    const answers = [];
+    const { ui } = await render(SettingsPanel, {
+      ipc: {
+        'cloud:get-config': () => ({}),
+        'cloud:configure': () => ({ success: true }),
+        'cloud:test-connection': () => new Promise((r) => { answers.push(r); }),
+      },
+    });
+    await ui.click(serverRow(ui));
+    await ui.type(urlField(ui), '10.0.0.1:1');
+    await advance(t, 700);
+    await ui.type(urlField(ui), '10.0.0.2:1');
+    answers[0]({ success: true, status: 200, modelNames: ['Old'] });
+    await settle();
+    assert.doesNotMatch(ui.text(), /Reachable|Old|Testing/);
+  });
+
+  test('with a key saved, a half-typed address is not contacted until the field is left', async (t) => {
+    clock(t);
+    const { ui, page } = await render(SettingsPanel, {
+      ipc: {
+        'cloud:get-config': () => ({ apiKey: 'k' }),
+        'cloud:configure': () => ({ success: true }),
+        'cloud:test-connection': () => ({ success: true, status: 200, modelNames: ['Redux'] }),
+      },
+    });
+    await ui.click(serverRow(ui));
+    urlField(ui).props.onFocus();
+    await ui.type(urlField(ui), '192.168.1.1:20300');
+    await advance(t, 700);
+    assert.deepStrictEqual(page.asked('cloud:test-connection'), []);
+    await ui.type(urlField(ui), '192.168.1.10:20300');
+    urlField(ui).props.onBlur();
+    await settle();
+    assert.strictEqual(page.asked('cloud:test-connection').length, 1);
+    assert.match(ui.text(), /Reachable\s*Redux/);
+  });
+
+  test('a saved server is checked when its fields open', async (t) => {
+    clock(t);
+    const { ui, page } = await render(SettingsPanel, {
+      ipc: {
+        'cloud:get-config': () => ({ endpointUrl: '10.0.0.1:1', apiKey: 'k' }),
+        'cloud:test-connection': () => ({ success: false, status: 401 }),
+      },
+    });
+    await ui.click(serverRow(ui));
+    await settle();
+    assert.deepStrictEqual(page.asked('cloud:configure'), [], 'looking saves nothing');
+    assert.match(ui.text(), /Key rejected/);
+  });
+
   test('Test Connection stops at a refused save and shows the reason', async (t) => {
     clock(t);
     const { ui, page } = await render(SettingsPanel, {
@@ -218,8 +290,9 @@ describe('SettingsPanel — endpoint', () => {
       },
     });
     await ui.click(serverRow(ui));
+    const before = page.asked('cloud:test-connection').length;
     await ui.click(ui.button('Test Connection'));
-    assert.deepStrictEqual(page.asked('cloud:test-connection'), []);
+    assert.strictEqual(page.asked('cloud:test-connection').length, before);
     assert.match(ui.text(), /Not a web address/);
   });
 

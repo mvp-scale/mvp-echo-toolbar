@@ -762,6 +762,70 @@ describe('no "talk now" on a muted mic (raw PCM)', () => {
   });
 });
 
+describe('server dictation keeps the mic warm between recordings, like the models on this PC', () => {
+  const twice = async (t, between = () => {}) => {
+    clock(t);
+    const opened = [];
+    nextStream = () => { const s = fakeStream(); opened.push(s); return s; };
+    const { cap, seen } = rig();
+    await cap.startRecording();
+    await cap.stopRecording();
+    await between(cap, opened);
+    seen.cue = 0;
+    await cap.startRecording();
+    return { cap, seen, opened };
+  };
+
+  test('the second recording reuses the open mic and cues at 150 ms in a silent room', async (t) => {
+    const { cap, seen, opened } = await twice(t);
+    assert.strictEqual(opened.length, 1, 'the mic was opened once');
+    t.mock.timers.tick(150);
+    assert.strictEqual(seen.cue, 1);
+    cap.cleanup();
+    assert.strictEqual(opened[0].track.readyState, 'ended');
+  });
+
+  test('it lets go after the standby time', async (t) => {
+    const { cap, opened } = await twice(t, () => t.mock.timers.tick(30_000));
+    assert.strictEqual(opened.length, 2);
+    assert.strictEqual(opened[0].track.readyState, 'ended');
+    cap.cleanup();
+  });
+
+  test('after sleep the warm mic is let go, so the next press proves the mic again', async (t) => {
+    const { cap, seen, opened } = await twice(t, (c) => c.onSystemResume('resume'));
+    assert.strictEqual(opened.length, 2);
+    t.mock.timers.tick(1900);
+    assert.strictEqual(seen.cue, 0, 'the full cold gate is back');
+    cap.cleanup();
+  });
+
+  test('"Release after each use" still lets go at once', async (t) => {
+    clock(t);
+    const stream = fakeStream();
+    nextStream = () => stream;
+    const { cap } = rig();
+    cap.setMicReleaseMode('release-each');
+    await cap.startRecording();
+    await cap.stopRecording();
+    assert.strictEqual(stream.track.readyState, 'ended');
+  });
+
+  test('a device change mid-recording waits for the stop; an idle mic that ends is not a lost recording', async (t) => {
+    clock(t);
+    const stream = fakeStream();
+    nextStream = () => stream;
+    const { cap, seen } = rig();
+    await cap.startRecording();
+    cap.requestMicRelease('devicechange');
+    assert.strictEqual(stream.track.readyState, 'live');
+    await cap.stopRecording();
+    assert.strictEqual(stream.track.readyState, 'ended');
+    stream.track.onended?.();
+    assert.deepStrictEqual(seen.lost, []);
+  });
+});
+
 describe('CPU / server dictation gets the "talk now" cue', () => {
   test('once, as soon as the mic carries energy', async (t) => {
     clock(t);

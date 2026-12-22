@@ -21,7 +21,7 @@ const { log } = require('../../main/logger');
 const { DEADLINES } = require('../deadlines');
 const { writeJsonAtomic } = require('../atomic-json');
 const { loadConfigJson } = require('../config-store');
-const { validateEndpointUrl, transcriptionUrl, serverBaseUrl } = require('../endpoint-url');
+const { isBareAddress, validateEndpointUrl, transcriptionUrl, serverBaseUrl } = require('../endpoint-url');
 
 // Read version from package.json so it stays in sync with builds
 const APP_VERSION = (() => {
@@ -58,6 +58,8 @@ const LANGUAGE_MAP = {
 class RemoteAdapter {
   constructor() {
     this.endpointUrl = null;
+    /** 'http' or 'https', found by asking, when the address was typed without one. */
+    this.scheme = null;
     this.apiKey = null;
     this.selectedModel = 'gpu-english';
     this.language = null;
@@ -94,6 +96,7 @@ class RemoteAdapter {
     const startTime = Date.now();
 
     try {
+      await this._findScheme();
       const audioBuffer = fs.readFileSync(audioFilePath);
 
       const FormData = require('form-data');
@@ -119,7 +122,7 @@ class RemoteAdapter {
         };
       };
 
-      const response = await this._fetchWithRetry(transcriptionUrl(this.endpointUrl), buildRequest);
+      const response = await this._fetchWithRetry(transcriptionUrl(this._address()), buildRequest);
 
       if (!response.ok) {
         const errorBody = await response.text().catch(() => '');
@@ -184,9 +187,30 @@ class RemoteAdapter {
     if (!this.endpointUrl) return { available: false, error: 'No endpoint configured' };
     const address = validateEndpointUrl(this.endpointUrl);
     if (!address.ok) return { available: false, status: null, error: address.error };
+    if (!isBareAddress(this.endpointUrl)) return this._probe(this._getBaseUrl());
 
+    // https first, and once it has worked only https: a key must not go in the clear to a server that offers better.
+    const typed = this.endpointUrl;
+    let result;
+    for (const scheme of { http: ['http', 'https'], https: ['https'] }[this.scheme] || ['https', 'http']) {
+      result = await this._probe(serverBaseUrl(`${scheme}://${typed}`));
+      if (result.status != null) {
+        // 400 is also what an https server says to plain http.
+        if (result.status !== 400 && this.endpointUrl === typed && this.scheme !== scheme) {
+          this.scheme = scheme;
+          if (!this._unread) this._saveConfig();
+        }
+        break;
+      }
+      if (!result.wrongScheme) break;   // refused, timed out, bad certificate: the other scheme will not help
+    }
+    return result;
+  }
+
+  /** One GET /v1/models: what answered, in words for the user. */
+  async _probe(baseUrl) {
     try {
-      const baseUrl = this._getBaseUrl();
+      const headers = this._getRequestHeaders();
       // Stays armed until the body is read, not just until headers arrive.
       const deadline = this._queryDeadline();
 
@@ -194,7 +218,7 @@ class RemoteAdapter {
         const response = await fetch(`${baseUrl}/v1/models`, {
           method: 'GET',
           signal: deadline.signal,
-          headers: this._getRequestHeaders(),
+          headers,
         });
 
         // The status code is carried out so callers can tell a REJECTION from a
@@ -203,13 +227,17 @@ class RemoteAdapter {
         // 401/403 is definitive proof it was refused.
         if (response.ok) {
           let modelCount = null;
+          let modelNames = [];
           try {
             const body = await deadline.guard(response.json());
-            if (Array.isArray(body?.data)) modelCount = body.data.length;
+            if (Array.isArray(body?.data)) {
+              modelCount = body.data.length;
+              modelNames = body.data.map((m) => m?.label || m?.id).filter((n) => typeof n === 'string');
+            }
           } catch (_e) {
             // A 200 with an unparseable body still means the host answered.
           }
-          return { available: true, status: response.status, modelCount };
+          return { available: true, status: response.status, modelCount, modelNames };
         }
         if (response.status === 401 || response.status === 403) {
           return { available: false, status: response.status, error: 'API key rejected' };
@@ -231,6 +259,8 @@ class RemoteAdapter {
         return {
           available: false,
           status: null,
+          // Only "that is not TLS": a dropped connection must not send the key over http.
+          wrongScheme: /^(EPROTO|ERR_SSL_)/.test(fetchError.code || ''),
           error: certificate
             ? "The server's security certificate was not accepted"
             : 'Could not reach the server - check the address',
@@ -255,6 +285,7 @@ class RemoteAdapter {
     }
 
     try {
+      await this._findScheme();
       const baseUrl = this._getBaseUrl();
       const deadline = this._queryDeadline();
 
@@ -343,6 +374,7 @@ class RemoteAdapter {
       throw new Error('Remote endpoint not configured.');
     }
 
+    await this._findScheme();
     const baseUrl = this._getBaseUrl();
 
     const response = await this._fetchWithRetry(`${baseUrl}/v1/models/switch`, {
@@ -387,6 +419,7 @@ class RemoteAdapter {
       return [];
     }
 
+    try { await this._findScheme(); } catch (_error) { return []; }
     const deadline = this._queryDeadline();
     try {
       const baseUrl = this._getBaseUrl();
@@ -453,7 +486,9 @@ class RemoteAdapter {
       }
     }
     const previousKey = this.apiKey;
+    const previousUrl = this.endpointUrl;
     if (config.endpointUrl !== undefined) this.endpointUrl = (config.endpointUrl || '').trim() || null;
+    if (this.endpointUrl !== previousUrl) this.scheme = null;
     if (config.apiKey !== undefined) this.apiKey = (config.apiKey || '').trim() || null;
     if (config.selectedModel !== undefined) this.selectedModel = config.selectedModel;
     if (config.model !== undefined) this.selectedModel = config.model;
@@ -474,7 +509,19 @@ class RemoteAdapter {
    * @returns {string}
    */
   _getBaseUrl() {
-    return serverBaseUrl(this.endpointUrl);
+    return serverBaseUrl(this._address());
+  }
+
+  /** The saved address with its scheme. */
+  _address() {
+    return isBareAddress(this.endpointUrl) ? `${this.scheme || 'https'}://${this.endpointUrl}` : this.endpointUrl;
+  }
+
+  /** Before a request: an address typed without a scheme needs one found once. */
+  async _findScheme() {
+    if (!isBareAddress(this.endpointUrl) || this.scheme) return;
+    const result = await this.isAvailable();
+    if (!this.scheme) throw new Error(result.error);
   }
 
   /**
@@ -484,6 +531,10 @@ class RemoteAdapter {
    */
   _getRequestHeaders(extra = {}) {
     const headers = { ...BASE_HEADERS, ...extra };
+    // fetch would refuse it too, but with the whole key in the message.
+    if (this.apiKey && !/^[\x20-\x7e]+$/.test(this.apiKey)) {
+      throw new Error('The API key contains a character that cannot be sent. Paste it again.');
+    }
     if (this.apiKey) {
       headers['Authorization'] = `Bearer ${this.apiKey}`;
     }
@@ -572,6 +623,7 @@ class RemoteAdapter {
       this._unread = source === 'unreadable';
       if (config && !(retry && this._unread)) {
         this.endpointUrl = (config.endpointUrl || '').trim() || null;
+        this.scheme = ['http', 'https'].includes(config.scheme) ? config.scheme : null;
         this.apiKey = (config.apiKey || '').trim() || null;
         this.selectedModel = config.selectedModel || 'gpu-english';
         this.language = config.language || null;
@@ -590,6 +642,7 @@ class RemoteAdapter {
     try {
       const config = {
         endpointUrl: this.endpointUrl,
+        ...(this.scheme ? { scheme: this.scheme } : {}),
         apiKey: this.apiKey,
         selectedModel: this.selectedModel,
         language: this.language,

@@ -26,6 +26,11 @@ export async function saveEndpoint(invoke: Invoke, draft: EndpointDraft): Promis
 export async function saveAndTestEndpoint(invoke: Invoke, draft: EndpointDraft): Promise<EndpointProbe> {
   const refused = await saveEndpoint(invoke, draft);
   if (refused) return { ok: false, error: refused };
+  return testEndpoint(invoke);
+}
+
+/** Ask the saved address what it offers. Saves nothing. */
+export async function testEndpoint(invoke: Invoke): Promise<EndpointProbe> {
   let result: any;
   try {
     result = await invoke('cloud:test-connection');
@@ -38,6 +43,7 @@ export async function saveAndTestEndpoint(invoke: Invoke, draft: EndpointDraft):
     status: result?.status ?? null,
     error: result?.error ?? null,
     modelCount: result?.modelCount ?? null,
+    modelNames: result?.modelNames ?? [],
   };
 }
 

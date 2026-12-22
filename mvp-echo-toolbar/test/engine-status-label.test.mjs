@@ -89,6 +89,14 @@ describe('statusLabel', () => {
 const { endpointStatusLabel } = await import('../app/renderer/app/engine-status-label.ts');
 
 describe('endpointStatusLabel — say only what was observed', () => {
+  test('it names the models the server offers, and asks for a key only when none was typed', () => {
+    const ok = { ok: true, status: 200, modelCount: 1, modelNames: ['Parakeet v2'] };
+    assert.strictEqual(endpointStatusLabel({ url: 'h:1', probe: ok }).detail, 'Parakeet v2');
+    const refused = { ok: false, status: 401 };
+    assert.strictEqual(endpointStatusLabel({ url: 'h:1', probe: refused, hasKey: false }).label, 'Needs an API key');
+    assert.strictEqual(endpointStatusLabel({ url: 'h:1', probe: refused, hasKey: true }).label, 'Key rejected');
+  });
+
   test('a URL that merely exists is NOT connected', () => {
     const s = endpointStatusLabel({ url: 'http://192.168.1.169:20300/v1/audio/transcriptions' });
 

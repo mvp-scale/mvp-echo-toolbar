@@ -100,6 +100,8 @@ export interface EndpointProbe {
   error?: string | null;
   /** How many models the server offered, when it answered. */
   modelCount?: number | null;
+  /** Their names, when it gave any. */
+  modelNames?: string[];
 }
 
 /**
@@ -118,8 +120,8 @@ export interface EndpointProbe {
  * auth and one without, which is the point.
  */
 export function endpointStatusLabel(
-  { url, testing = false, probe = null }:
-  { url?: string | null; testing?: boolean; probe?: EndpointProbe | null },
+  { url, testing = false, probe = null, hasKey = true }:
+  { url?: string | null; testing?: boolean; probe?: EndpointProbe | null; hasKey?: boolean },
 ): StatusLabel {
   if (!url) return { label: 'Not configured', tone: 'idle', detail: null };
   if (testing) return { label: 'Testing…', tone: 'busy', detail: null };
@@ -130,12 +132,14 @@ export function endpointStatusLabel(
     return {
       label: 'Reachable',
       tone: 'ok',
-      detail: n === null ? null : `${n} model${n === 1 ? '' : 's'}`,
+      detail: probe.modelNames?.length ? probe.modelNames.join(', ') : n === null ? null : `${n} model${n === 1 ? '' : 's'}`,
     };
   }
 
   if (probe.status === 401 || probe.status === 403) {
-    return { label: 'Key rejected', tone: 'error', detail: null };
+    return hasKey
+      ? { label: 'Key rejected', tone: 'error', detail: null }
+      : { label: 'Needs an API key', tone: 'idle', detail: null };
   }
 
   return { label: probe.error || 'Unreachable', tone: 'error', detail: null };

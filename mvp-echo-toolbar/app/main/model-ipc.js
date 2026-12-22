@@ -379,7 +379,11 @@ function createModelIpc(deps) {
   /** What the picker last knew about the server: `list` is the last SUCCESSFUL answer. */
   const remote = { key: null, list: null, status: 'checking', at: 0, refreshing: null };
   const remoteConfigured = () => Boolean(engine.remoteAdapter && engine.remoteAdapter.endpointUrl);
-  const remoteKey = () => `${(engine.remoteAdapter && engine.remoteAdapter.endpointUrl) || ''}`;
+  /** What the cached answer belongs to. The key counts: without it the server lists nothing. In memory only. */
+  const remoteKey = () => {
+    const a = engine.remoteAdapter;
+    return a && a.endpointUrl ? `${a.endpointUrl}\n${a.apiKey || ''}` : '';
+  };
   const remoteSignature = () => JSON.stringify([remote.status, (remote.list || []).map((m) => m && m.id)]);
 
   /** Settle the cache with one answer (a late success from a slow server counts too). */
@@ -389,6 +393,17 @@ function createModelIpc(deps) {
     if (result.ok && result.list.length) { remote.list = result.list; remote.status = 'ready'; }
     else remote.status = remoteConfigured() ? 'unreachable' : 'none';
     if (remoteSignature() !== before) push(CATALOG_CHANGED, { modelId: null, variant: null, state: 'remote' });
+    followServer();
+  }
+
+  /** A server with one model answers with it whatever is asked for, so the selected name follows it. */
+  function followServer() {
+    const st = state();
+    if (remote.status !== 'ready' || remote.list.length !== 1 || !st || st.engine !== 'remote' || !selection) return;
+    const { id } = remote.list[0];
+    if (id === st.modelId || engineForModel(id) !== 'remote' || selection.snapshot().pending) return;
+    log(`Model select: the server now runs ${String(id).slice(0, MAX_ID_LENGTH)}`);
+    selection.select(id);
   }
 
   /**
@@ -413,15 +428,18 @@ function createModelIpc(deps) {
     });
     const settled = raw.then((r) => { clearTimeout(timer); applyRemote(key, r); });
     const first = Promise.race([raw, gaveUp]).then((r) => { if (r.late) applyRemote(key, r); });
-    const guard = settled.then(() => { if (remote.refreshing === guard) remote.refreshing = null; });
+    const guard = settled.then(() => {
+      if (remote.refreshing === guard) remote.refreshing = null;
+      if (remoteKey() !== remote.key) void refreshRemote();   // the address or key changed while we waited
+    });
     remote.refreshing = guard;
     return first;
   }
 
-  /** Called by catalog(): start a refresh when there is none yet, the endpoint changed, or the answer is stale. */
+  /** Called by catalog(): start a refresh when there is no good answer yet, the endpoint or key changed, or the answer is stale. */
   function maybeRefreshRemote() {
     if (remote.refreshing) return;
-    if (remoteKey() !== remote.key || !remote.at || Date.now() - remote.at > remoteStaleMs) void refreshRemote();
+    if (remoteKey() !== remote.key || remote.status !== 'ready' || Date.now() - remote.at > remoteStaleMs) void refreshRemote();
   }
 
   function remoteEntries(selected) {

@@ -662,7 +662,7 @@ export default function CaptureApp() {
     // After sleep the persistent audio graph may be dead. Rebuild it
     // at the NEXT start — never under a live recording.
     const unsubResume = api.onSystemResume?.((data: { reason?: string } | undefined) => {
-      audioCapture.current.markEngineStale(`system ${data?.reason ?? 'resume'}`);
+      audioCapture.current.onSystemResume(data?.reason ?? 'resume');
     });
     const onDeviceChange = () => sendDiag('devicechange — system device list changed');
     navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange);
@@ -949,21 +949,18 @@ export default function CaptureApp() {
       }, CAPTURE_STOP_DEADLINE_MS);
 
       try {
-        if (wasRawPcm) {
-          console.log('CaptureApp: Stopping raw PCM capture...');
-          // Re-read mic-readiness at stop time so a Settings change applies
-          // without an app restart (the warm/release decision is made here).
-          try {
-            const cfgIpc = (window as any).electron?.ipcRenderer;
-            // Bounded tightly: the mic is still recording, and the stop valve
-            // would discard the audio if this never answered.
-            const ac = cfgIpc ? await withDeadline<any>(
-              cfgIpc.invoke('app-config:get'), CONFIG_READ_AT_STOP_DEADLINE_MS, 'app-config:get',
-            ) : null;
-            if (ac?.micReadinessMode) audioCapture.current.setMicReleaseMode(ac.micReadinessMode);
-            if (typeof ac?.micIdleReleaseMs === 'number') audioCapture.current.setIdleReleaseMs(ac.micIdleReleaseMs);
-          } catch { /* ok */ }
-        }
+        // Re-read mic-readiness at stop time so a Settings change applies
+        // without an app restart (the warm/release decision is made here).
+        try {
+          const cfgIpc = (window as any).electron?.ipcRenderer;
+          // Bounded tightly: the mic is still recording, and the stop valve
+          // would discard the audio if this never answered.
+          const ac = cfgIpc ? await withDeadline<any>(
+            cfgIpc.invoke('app-config:get'), CONFIG_READ_AT_STOP_DEADLINE_MS, 'app-config:get',
+          ) : null;
+          if (ac?.micReadinessMode) audioCapture.current.setMicReleaseMode(ac.micReadinessMode);
+          if (typeof ac?.micIdleReleaseMs === 'number') audioCapture.current.setIdleReleaseMs(ac.micIdleReleaseMs);
+        } catch { /* ok */ }
 
         // Dispatch under the plan this recording STARTED with — both which stop
         // to call and where the audio goes. Re-deciding either one here is what

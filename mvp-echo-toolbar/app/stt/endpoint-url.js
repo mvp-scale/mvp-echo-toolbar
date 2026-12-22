@@ -6,7 +6,12 @@
  * here, so the connection test and transcription cannot disagree (EN-08).
  */
 const TRANSCRIPTIONS = '/v1/audio/transcriptions';
-const INVALID = 'Enter a full address starting with http:// or https://';
+const INVALID = 'Enter an address and port, like 192.168.1.10:20300';
+/** `host:port`, with an optional path. The port is required, so a pasted key is not taken for a host. */
+const BARE = /^(\[[0-9a-f:]+\]|[a-z0-9.-]+):\d{1,5}(\/|$)/i;
+
+/** Typed without http:// or https://: the scheme still has to be found. */
+const isBareAddress = (saved) => typeof saved === 'string' && BARE.test(saved);
 
 /** @returns {{ok: true, value: string|null} | {ok: false, error: string}} empty is ok and means "none". */
 function validateEndpointUrl(input) {
@@ -16,9 +21,10 @@ function validateEndpointUrl(input) {
   const value = input.trim();
   if (!value) return { ok: true, value: null };
   // new URL() alone accepts "localhost:8000" and "http:/host".
-  if (!/^https?:\/\/[^/]/i.test(value)) return invalid;
+  const bare = isBareAddress(value);
+  if (!bare && !/^https?:\/\/[^/]/i.test(value)) return invalid;
   try {
-    return new URL(value).hostname ? { ok: true, value } : invalid;
+    return new URL(bare ? `http://${value}` : value).hostname ? { ok: true, value } : invalid;
   } catch (_e) {
     return invalid;
   }
@@ -46,4 +52,4 @@ function serverBaseUrl(saved) {
   return transcriptionUrl(saved).replace(/\/v1\/audio\/transcriptions$/, '').replace(/\/+$/, '');
 }
 
-module.exports = { validateEndpointUrl, transcriptionUrl, serverBaseUrl };
+module.exports = { isBareAddress, validateEndpointUrl, transcriptionUrl, serverBaseUrl };

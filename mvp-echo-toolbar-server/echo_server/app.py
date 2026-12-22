@@ -196,10 +196,11 @@ def create_app(cfg: Config, *, engine: Optional[Engine] = None, spec: Optional[M
     @app.get("/v1/models")
     def models():
         sp = app.state.spec
-        label = sp.label if sp else cfg.model
+        if sp is None:   # nothing to name yet: the toolbar asks again
+            return {"object": "list", "data": []}
         # The toolbar routes by id prefix: "local-" and "webgpu-" mean the user's own PC, so never send those.
-        return {"object": "list", "data": [{"id": "server-" + model_id().removeprefix("local-"), "label": label,
-                                            "group": sp.group if sp else "gpu", "active": True}]}
+        return {"object": "list", "data": [{"id": "server-" + sp.id.removeprefix("local-"), "label": sp.label,
+                                            "group": sp.group, "active": True}]}
 
     def not_ready():
         snap = state.snapshot()

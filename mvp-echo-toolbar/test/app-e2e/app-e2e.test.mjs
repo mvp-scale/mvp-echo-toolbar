@@ -35,7 +35,7 @@ const HIDDEN_DEFAULT = ['local-cohere-nano', 'local-fluid-speech-pro', 'local-pa
 const SELECTABLE = ROWS.filter((id) => !BLOCKED.includes(id));
 /** ONE selected model serves both modes: every selectable row is listed in both, and the switch moves no row. */
 const listedIn = () => SELECTABLE;
-/** Rows on a fresh card: the visible models and "Server URL…". */
+/** Rows on a fresh card: the visible models and "Server settings". */
 const FRESH_ROWS = listedIn().filter((id) => !HIDDEN_DEFAULT.includes(id)).length + 1;
 const sorted = (a) => [...a].sort();
 // The only rows whose load proof can pass on this box: Whistle through the (fake) Cactus runner.

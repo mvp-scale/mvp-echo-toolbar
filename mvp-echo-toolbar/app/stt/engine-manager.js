@@ -1174,6 +1174,7 @@ class EngineManager {
         status: result.status ?? 200,
         error: null,
         modelCount: result.modelCount ?? null,
+        modelNames: result.modelNames ?? [],
         health,
       };
     });
