@@ -43,21 +43,19 @@ export function modelNameFor(
 export interface FooterName { id: string; short?: string | null; label?: string | null; group?: string }
 
 export interface FooterLine {
-  /** `Ready · Redux · GPU`: state, the selected model, where it runs. */
+  /** `Ready · Redux` on this PC, `Ready · Parakeet v2 · External` on a server. */
   text: string;
   tone: StatusTone;
 }
 
-const GROUP_NAMES: Record<string, string> = { cpu: 'CPU', webgpu: 'GPU', server: 'Server' };
-
-/** `name · where` for the selected model. A local or GPU id is never shown raw. */
+/** The selected model's name; only a server says where it runs, this PC is assumed. A local or GPU id is never shown raw. */
 function footerChoice(modelId: string | undefined, entries: ReadonlyArray<FooterName> | null | undefined): string {
   if (!modelId) return '…';
   const group = (entries ?? []).find((e) => e.id === modelId)?.group
     ?? (modelId.startsWith('webgpu-') ? 'webgpu' : modelId.startsWith('local-') ? 'cpu' : 'server');
   const engine = group === 'server' ? 'remote' : group;
   const name = modelNameFor({ engine, modelId }, entries) ?? '…';
-  return `${name} · ${GROUP_NAMES[group] ?? group}`;
+  return group === 'server' ? `${name} · External` : name;
 }
 
 /** The state in one word, as the engine record has it. */
@@ -77,7 +75,7 @@ function stateWord(state: EngineStateRecord): string {
 }
 
 /**
- * The popup footer: always one line, `Ready · Redux · GPU` (state word, the one selected model, where it runs).
+ * The popup footer: always one line, `Ready · Redux` (state word, the one selected model; a server adds `External`).
  * Recorded and Live use the same model, so the line does not depend on which view is open.
  */
 export function footerLine(

@@ -196,8 +196,9 @@ def create_app(cfg: Config, *, engine: Optional[Engine] = None, spec: Optional[M
     @app.get("/v1/models")
     def models():
         sp = app.state.spec
-        label = (sp.label if sp else cfg.model) + " (server)"
-        return {"object": "list", "data": [{"id": model_id(), "label": label,
+        label = sp.label if sp else cfg.model
+        # The toolbar routes by id prefix: "local-" and "webgpu-" mean the user's own PC, so never send those.
+        return {"object": "list", "data": [{"id": "server-" + model_id().removeprefix("local-"), "label": label,
                                             "group": sp.group if sp else "gpu", "active": True}]}
 
     def not_ready():
@@ -213,6 +214,9 @@ def create_app(cfg: Config, *, engine: Optional[Engine] = None, spec: Optional[M
         eng = app.state.engine
         if eng is None or state.snapshot()["state"] != "loaded":
             return not_ready()
+        if int(request.headers.get("content-length") or 0) > cfg.max_upload_mb << 20:
+            return JSONResponse({"error": f"the upload is larger than the {cfg.max_upload_mb} MB limit"},
+                                status_code=413)
         form = await request.form()
         upload = form.get("file")
         if upload is None or not hasattr(upload, "read"):
@@ -237,7 +241,7 @@ def create_app(cfg: Config, *, engine: Optional[Engine] = None, spec: Optional[M
         def run(job: Job):
             try:
                 t0 = time.monotonic()
-                pcm = decode_audio_file(path)
+                pcm = decode_audio_file(path, max_seconds=cfg.max_audio_s)
                 res = transcribe_long(eng, pcm, limits, should_stop=job.cancelled.is_set)
                 ms = int((time.monotonic() - t0) * 1000)
                 log.info("transcribed: key=%s audio=%s s, decode=%d ms", key_name or "none",
@@ -266,6 +270,9 @@ def create_app(cfg: Config, *, engine: Optional[Engine] = None, spec: Optional[M
         except AudioDecodeError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         except Exception as e:  # engine fault
+            if job.cancelled.is_set():  # the client hung up mid-decode: not a fault
+                log.info("client went away, decoding stopped: key=%s", key_name or "none")
+                return PlainTextResponse("", status_code=499)
             log.exception("decode failed")
             return JSONResponse({"error": f"engine error: {e}"}, status_code=500)
         finally:

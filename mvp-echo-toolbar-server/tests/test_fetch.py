@@ -139,9 +139,33 @@ def test_partial_download_is_resumed_and_verified(tmp_path):
     assert dest.read_bytes() == data and web.calls[0][1]["Range"] == "bytes=1000-"
 
 
+def test_body_cut_short_is_retried_with_range_and_verified(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
+    data = os.urandom(3000)
+    web = FakeWeb({"http://hf/f.bin": data})
+
+    def cut_once(url, headers):
+        resp = web(url, headers)
+        return FakeResp(data[:1000]) if len(web.calls) == 1 else resp
+
+    dest = tmp_path / "f.bin.part"
+    fetch.download("http://hf/f.bin", dest, len(data), sha(data), cfg(tmp_path), cut_once)
+    assert dest.read_bytes() == data and len(web.calls) == 2
+    assert web.calls[1][1]["Range"] == "bytes=1000-"
+
+
+def test_full_size_partial_is_fetched_again_without_range(tmp_path):
+    data = os.urandom(3000)
+    dest = tmp_path / "f.bin.part"
+    dest.write_bytes(data)
+    web = FakeWeb({"http://hf/f.bin": data})
+    fetch.download("http://hf/f.bin", dest, len(data), sha(data), cfg(tmp_path), web)
+    assert "Range" not in web.calls[0][1] and dest.read_bytes() == data
+
+
 def test_wrong_size_refused(tmp_path):
     with pytest.raises(ModelError, match="wrong size"):
-        fetch.download("http://hf/f", tmp_path / "f.part", 10, None, cfg(tmp_path), FakeWeb({"http://hf/f": b"short"}))
+        fetch.download("http://hf/f", tmp_path / "f.part", 10, None, cfg(tmp_path), FakeWeb({"http://hf/f": b"longer than ten bytes"}))
 
 
 def test_stamp_invalidated_when_file_changes_size_or_spec_changes(tmp_path):

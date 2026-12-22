@@ -25,6 +25,17 @@ def test_v2_uses_row_archive_and_registry_facts():
     assert (s.limits.single_pass_max_s, s.limits.chunk_s, s.limits.context_s, s.limits.batch) == (90, 30, 2, 1)
 
 
+def test_v2_fp16_comes_from_overlay_and_int8_stays_the_default():
+    s = resolve(cfg("local-parakeet-v2", VARIANT="fp16"))
+    name = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-fp16"
+    assert s.archive and s.archive.url.endswith("/asr-models/%s.tar.bz2" % name) and s.archive.root == name
+    assert s.archive.bytes == 1120982957 and s.archive.sha256.startswith("37f67a1a")
+    assert [(f.name, f.arg) for f in s.files] == [("encoder.fp16.onnx", "--encoder"), ("decoder.fp16.onnx", "--decoder"),
+                                                  ("joiner.fp16.onnx", "--joiner"), ("tokens.txt", "--tokens")]
+    assert s.archive.files == [f.name for f in s.files]
+    assert resolve(cfg("local-parakeet-v2")).variant == "int8"
+
+
 def test_local_fast_archive_comes_from_overlay():
     s = resolve(cfg("local-fast"))
     assert s.engine == "sherpa-nemo-ctc" and s.archive.bytes == 104337827

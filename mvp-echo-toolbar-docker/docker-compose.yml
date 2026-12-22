@@ -23,8 +23,13 @@ services:
       NUM_THREADS: ${NUM_THREADS:-4}
       QUEUE_MAX: ${QUEUE_MAX:-8}
       HF_TOKEN: ${HF_TOKEN:-}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-200}
+      MAX_AUDIO_S: ${MAX_AUDIO_S:-1800}
     ports:
-      - "${HOST_PORT:-20300}:8000"
+      # This machine only, unless .env sets HOST_BIND (see .env.example).
+      - "${HOST_BIND:-127.0.0.1}:${HOST_PORT:-20300}:8000"
+    # Uploads are written to /tmp; in memory, so they die with the container.
+    tmpfs: ["/tmp:size=2g"]
     volumes:
       # Fixed name: a second project on another GPU shares the same downloads.
       - mvp-echo-models:/models

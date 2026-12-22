@@ -217,7 +217,7 @@ describe('the compact model name in the footer', () => {
   test('before the catalog has answered a local id is left out, not shown raw', () => {
     const state = rec({ engine: 'local', modelId: 'local-fast' });
     assert.strictEqual(modelNameFor(state, []), null);
-    assert.strictEqual(footerLine(state, []).text, 'Ready · … · CPU');
+    assert.strictEqual(footerLine(state, []).text, 'Ready · …');
   });
 
   test('the state is one short word, as the state machine has it', () => {

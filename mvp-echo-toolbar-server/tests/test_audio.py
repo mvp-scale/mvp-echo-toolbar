@@ -40,3 +40,18 @@ def test_empty_file_is_a_decode_error(tmp_path):
     p.write_bytes(b"")
     with pytest.raises(AudioDecodeError):
         decode_audio_file(p)
+
+
+def test_longer_than_max_seconds_is_refused(tmp_path):
+    p = make(tmp_path, "a.wav", [])
+    with pytest.raises(AudioDecodeError, match="longer than the 1 s limit"):
+        decode_audio_file(p, max_seconds=1)
+    assert abs(len(decode_audio_file(p, max_seconds=2)) - 32000) < 100
+
+
+def test_ffmpeg_timeout_is_a_decode_error(monkeypatch):
+    def run(args, **kw):
+        raise subprocess.TimeoutExpired(args, kw["timeout"])
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(AudioDecodeError, match="60 s"):
+        decode_audio_file("a.wav")

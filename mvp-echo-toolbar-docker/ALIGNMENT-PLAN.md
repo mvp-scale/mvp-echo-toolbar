@@ -1,3 +1,4 @@
+**Superseded:** the current plan is [BUILD-PLAN.md](BUILD-PLAN.md).
 # Aligning this Docker server with the current toolbar
 
 The toolbar (3.2.15) does **not** change. This server is the part that is out of date (Feb to Mar 2026). This plan brings it up to what the toolbar already sends and expects. Plan only, no code. Tags: **[V]** read in the code, **[U]** unknown until a real run.

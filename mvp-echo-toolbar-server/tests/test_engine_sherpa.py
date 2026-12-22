@@ -43,6 +43,7 @@ def test_load_without_model_dir_is_a_model_error():
 
 
 def test_load_missing_file_is_a_model_error(tmp_path):
+    pytest.importorskip("sherpa_onnx")
     s = spec("sherpa-transducer")
     s.model_dir = tmp_path
     s.files = [FileSpec(name="encoder.onnx", arg="--encoder")]
@@ -64,6 +65,23 @@ def test_words_none_when_lengths_differ_or_empty():
 def test_words_first_token_without_space_still_starts_a_word():
     w = words_from_result("hi", ["hi"], [0.2])
     assert [x.text for x in w] == ["hi"]
+
+
+def test_unk_is_removed_from_text_and_words():
+    from types import SimpleNamespace
+    result = SimpleNamespace(
+        text=" a<unk> <unk>b c<unk>d <unk> e<unk>",
+        tokens=[" a", "<unk>", " ", "<unk>", "b", " c", "<unk>", "d", " ", "<unk>", " e", "<unk>"],
+        timestamps=[0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1])
+    e = Transducer()
+    e._rec = SimpleNamespace(
+        create_stream=lambda: SimpleNamespace(result=result, accept_waveform=lambda rate, pcm: None),
+        decode_stream=lambda s: None)
+    r = e.decode(np.zeros(16000, dtype=np.float32), True)
+    assert r.text == "a b cd e"
+    assert [w.text for w in r.words] == ["a", "b", "cd", "e"]
+    assert [w.start_time for w in r.words] == [0.0, 0.4, 0.5, 1.0]
+    assert [w.end_time for w in r.words] == pytest.approx([0.08, 0.48, 0.78, 1.08])
 
 
 def test_unloaded_engine_decode_is_an_engine_fault():

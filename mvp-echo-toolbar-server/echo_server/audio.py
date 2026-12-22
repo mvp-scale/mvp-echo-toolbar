@@ -6,9 +6,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .types import AudioDecodeError
+from .types import SAMPLE_RATE, AudioDecodeError
 
 FFMPEG = "ffmpeg"
+TIMEOUT_S = 60
 
 
 def _args(src: str) -> list[str]:
@@ -26,12 +27,20 @@ def _finish(proc: subprocess.CompletedProcess) -> np.ndarray:
     return np.frombuffer(data[: len(data) - len(data) % 4], dtype="<f4").astype(np.float32, copy=True)
 
 
-def decode_audio_file(path: str | Path) -> np.ndarray:
+def decode_audio_file(path: str | Path, max_seconds: float | None = None) -> np.ndarray:
+    args = _args(str(path))
+    if max_seconds is not None:
+        args[-1:-1] = ["-t", str(max_seconds + 1)]   # output option: stop just past the limit
     try:
-        proc = subprocess.run(_args(str(path)), stdin=subprocess.DEVNULL, capture_output=True)
+        proc = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT_S)
     except FileNotFoundError:
         raise AudioDecodeError("ffmpeg is not installed on the server") from None
-    return _finish(proc)
+    except subprocess.TimeoutExpired:
+        raise AudioDecodeError(f"ffmpeg did not finish within {TIMEOUT_S} s") from None
+    pcm = _finish(proc)
+    if max_seconds is not None and len(pcm) > max_seconds * SAMPLE_RATE:
+        raise AudioDecodeError(f"the audio is longer than the {max_seconds} s limit")
+    return pcm
 
 
 def decode_audio_bytes(data: bytes) -> np.ndarray:

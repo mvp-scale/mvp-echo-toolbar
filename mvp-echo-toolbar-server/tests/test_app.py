@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import socket
 import threading
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from echo_server import app as app_mod
 from echo_server.config import Config
+from echo_server.longaudio import Cancelled
 from echo_server.types import (AudioDecodeError, DecodeResult, EngineFault, EngineState,
                                LongResult, ModelSpec)
 
@@ -39,8 +41,9 @@ def cfg(tmp_path, **env):
 @pytest.fixture(autouse=True)
 def fake_audio(monkeypatch):
     seen = {"paths": []}
-    def decode(path):
+    def decode(path, max_seconds=None):
         seen["paths"].append(path)
+        seen["max_seconds"] = max_seconds
         assert os.path.exists(path)
         return np.zeros(16000 * 3, dtype=np.float32)
     def long(engine, pcm, limits, should_stop=None):
@@ -67,7 +70,7 @@ def test_health_models_and_switch(tmp_path):
     assert h["status"] == "ok" and h["engine"]["state"] == "loaded"
     assert h["engine"]["model_id"] == "local-fast" and h["engine"]["provider"] == "cpu"
     m = c.get("/v1/models").json()
-    assert m == {"object": "list", "data": [{"id": "local-fast", "label": "Parakeet 110M (server)",
+    assert m == {"object": "list", "data": [{"id": "server-fast", "label": "Parakeet 110M",
                                              "group": "gpu", "active": True}]}
     r = c.post("/v1/models/switch", json={"model": "x"})
     assert r.status_code == 404 and r.json() == {"detail": "Not Found"}
@@ -90,10 +93,28 @@ def test_temp_file_removed_on_success_and_error(tmp_path, fake_audio, monkeypatc
     assert post(c).status_code == 200
     assert not os.path.exists(fake_audio["paths"][-1])
     def bad(path): raise AudioDecodeError("cannot read this audio")
-    monkeypatch.setattr(app_mod, "decode_audio_file", lambda p: (fake_audio["paths"].append(p), bad(p)))
+    monkeypatch.setattr(app_mod, "decode_audio_file",
+                        lambda p, max_seconds=None: (fake_audio["paths"].append(p), bad(p)))
     r = post(c)
     assert r.status_code == 400 and "cannot read" in r.json()["error"]
     assert not os.path.exists(fake_audio["paths"][-1])
+
+
+def test_upload_over_the_limit_is_413(tmp_path, fake_audio):
+    import glob, tempfile
+    before = set(glob.glob(tempfile.gettempdir() + "/echo-*.audio"))
+    c = TestClient(app_mod.create_app(cfg(tmp_path, MAX_UPLOAD_MB="1"), engine=FakeEngine(), spec=SPEC))
+    r = c.post("/v1/audio/transcriptions", files={"file": ("a.wav", b"x" * (3 << 19))})
+    assert r.status_code == 413 and "1 MB" in r.json()["error"]
+    assert fake_audio["paths"] == []
+    assert set(glob.glob(tempfile.gettempdir() + "/echo-*.audio")) == before
+    assert post(c).status_code == 200
+
+
+def test_decoder_gets_the_audio_limit(tmp_path, fake_audio):
+    c = TestClient(app_mod.create_app(cfg(tmp_path, MAX_AUDIO_S="7"), engine=FakeEngine(), spec=SPEC))
+    assert post(c).status_code == 200
+    assert fake_audio["max_seconds"] == 7
 
 
 def test_engine_fault_is_500_other_errors_too(tmp_path, monkeypatch):
@@ -259,3 +280,32 @@ def test_gone_client_is_skipped(live, monkeypatch):
     time.sleep(0.5)
     assert len(decoded) == 1, "the request whose client left must not be decoded"
     assert set(glob.glob(tempfile.gettempdir() + "/echo-*.audio")) == before, "skipped upload left a temp file"
+
+
+def test_hang_up_while_decoding_is_not_an_error(live, monkeypatch, caplog):
+    decoding = threading.Event()
+    def long(engine, pcm, limits, should_stop=None):
+        decoding.set()
+        for _ in range(200):
+            if should_stop():
+                raise Cancelled("the client went away; decoding stopped")
+            time.sleep(0.05)
+        return LongResult("t", 3.0)
+    monkeypatch.setattr(app_mod, "transcribe_long", long)
+    caplog.set_level(logging.INFO, logger="echo_server")
+    app, base, port = live()
+    body = (b"--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n"
+            b"Content-Type: audio/wav\r\n\r\nxx\r\n--B--\r\n")
+    s = socket.create_connection(("127.0.0.1", port))
+    s.sendall(b"POST /v1/audio/transcriptions HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=B\r\n"
+              + b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    assert decoding.wait(10)
+    s.close()
+    def logged():
+        return [r for r in caplog.records if r.name == "echo_server"]
+    for _ in range(100):
+        if logged():
+            break
+        time.sleep(0.05)
+    assert [r.levelname for r in logged()] == ["INFO"]
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

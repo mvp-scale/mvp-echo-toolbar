@@ -233,7 +233,7 @@ describe('footer: always one line, the same in Recorded and Live', () => {
   for (const row of registry.list()) {
     test(row.id, () => {
       const line = footerLine({ rev: 1, engine: engineForModel(row.id), modelId: row.id, status: 'ready' }, names);
-      assert.strictEqual(line.text, `Ready · ${row.short} · ${row.engine === 'local' ? 'CPU' : 'GPU'}`);
+      assert.strictEqual(line.text, `Ready · ${row.short}`);
       assert.ok(!/\n/.test(line.text));
     });
   }
@@ -243,6 +243,6 @@ describe('footer: always one line, the same in Recorded and Live', () => {
     const word = (o) => footerLine(rec(o), names).text.split(' · ')[0];
     assert.deepStrictEqual([word({}), word({ status: 'loading' }), word({ status: 'failed' }), word({ status: 'unusable' }), word({ status: 'unknown' }),
       word({ status: 'downloading', progress: { pct: 40 } })], ['Ready', 'Loading', 'Failed', 'Unavailable', 'Starting', 'Downloading 40%']);
-    assert.strictEqual(footerLine(rec({ engine: 'local', modelId: 'local-fast', status: 'unknown' }), names).text, 'Ready · Parakeet 110M · CPU');
+    assert.strictEqual(footerLine(rec({ engine: 'local', modelId: 'local-fast', status: 'unknown' }), names).text, 'Ready · Parakeet 110M');
   });
 });

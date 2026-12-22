@@ -50,6 +50,8 @@ class Config:
     overlay_path: str = str(_DEV_OVERLAY)
     keys_file: str = "/keys/api-keys.json"
     queue_max: int = 8
+    max_upload_mb: int = 200
+    max_audio_s: int = 1800              # the toolbar stops recording at 600 s
     port: int = 8000
     host: str = "0.0.0.0"
     hf_token: str = ""
@@ -77,6 +79,8 @@ class Config:
             overlay_path=_abs(e.get("OVERLAY_PATH") or d.overlay_path),
             keys_file=_abs(e.get("KEYS_FILE") or d.keys_file),
             queue_max=_int(e, "QUEUE_MAX", d.queue_max, lo=0),
+            max_upload_mb=_int(e, "MAX_UPLOAD_MB", d.max_upload_mb),
+            max_audio_s=_int(e, "MAX_AUDIO_S", d.max_audio_s),
             port=_int(e, "PORT", d.port),
             host=e.get("HOST") or d.host,
             hf_token=e.get("HF_TOKEN") or "",

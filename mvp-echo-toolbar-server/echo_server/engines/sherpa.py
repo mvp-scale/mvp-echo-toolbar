@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 import tempfile
 import time
@@ -18,6 +19,7 @@ log = logging.getLogger("echo.sherpa")
 
 FRAME_S = 0.08         # one encoder frame; used for a word's end time
 MIN_SAMPLES = 1600     # under 0.1 s there is nothing to decode
+UNK = "<unk>"          # the fp16 files write it into real speech
 
 
 @contextmanager
@@ -77,16 +79,18 @@ def words_from_result(text: str, tokens: list[str], times: list[float]) -> Optio
     if not tokens or len(tokens) != len(times):
         return None
     words: list[list] = []   # [text, start, last_token_time]
+    space = False            # a word break seen, possibly on a token with no text of its own
     for tok, t in zip(tokens, times):
-        starts = tok[:1] in (" ", "\u2581") or not words
-        piece = tok.replace("\u2581", " ").strip()
-        if starts:
-            if not piece:
-                continue
+        space = space or tok[:1] in (" ", "\u2581")
+        piece = tok.replace("\u2581", " ").replace(UNK, "").strip()
+        if not piece:
+            continue
+        if space or not words:
             words.append([piece, float(t), float(t)])
-        elif words:
+        else:
             words[-1][0] += piece
             words[-1][2] = float(t)
+        space = False
     out = []
     for i, (w, s, last) in enumerate(words):
         end = last + FRAME_S
@@ -133,7 +137,7 @@ class _Sherpa:
 
     def _result(self, stream, words: bool) -> DecodeResult:
         r = stream.result
-        text = (r.text or "").strip()
+        text = re.sub(" {2,}", " ", (r.text or "").replace(UNK, "")).strip()
         w = None
         if words:
             try:

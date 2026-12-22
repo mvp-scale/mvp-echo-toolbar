@@ -84,17 +84,19 @@ describe('footerLine', () => {
   const state = { rev: 1, engine: 'webgpu', modelId: 'webgpu-a', status: 'ready' };
 
   test('always one line: state, the one selected model, where it runs', () => {
-    assert.deepStrictEqual(footerLine(state, names), { text: 'Ready · Fluid Mini · GPU', tone: 'ok' });
-    assert.strictEqual(footerLine({ ...state, engine: 'local', modelId: 'local-b' }, names).text, 'Ready · Parakeet v2 · CPU');
+    assert.deepStrictEqual(footerLine(state, names), { text: 'Ready · Fluid Mini', tone: 'ok' });
+    assert.strictEqual(footerLine({ ...state, engine: 'local', modelId: 'local-b' }, names).text, 'Ready · Parakeet v2');
   });
 
   test('a server model is its own name; a local id with no catalog row is never shown raw', () => {
-    assert.strictEqual(footerLine({ ...state, engine: 'remote', modelId: 'whisper-large' }, names).text, 'Ready · whisper-large · Server');
-    assert.strictEqual(footerLine({ ...state, engine: 'local', modelId: 'local-unknown' }, names).text, 'Ready · … · CPU');
+    assert.strictEqual(footerLine({ ...state, engine: 'remote', modelId: 'whisper-large' }, names).text, 'Ready · whisper-large · External');
+    const server = [{ id: 'server-parakeet-v2', label: 'Parakeet v2', group: 'server' }];
+    assert.strictEqual(footerLine({ ...state, engine: 'remote', modelId: 'server-parakeet-v2' }, server).text, 'Ready · Parakeet v2 · External');
+    assert.strictEqual(footerLine({ ...state, engine: 'local', modelId: 'local-unknown' }, names).text, 'Ready · …');
   });
 
   test('the state word follows the engine record', () => {
-    assert.strictEqual(footerLine({ ...state, status: 'loading' }, names).text, 'Loading · Fluid Mini · GPU');
+    assert.strictEqual(footerLine({ ...state, status: 'loading' }, names).text, 'Loading · Fluid Mini');
     assert.strictEqual(footerLine({ ...state, status: 'failed' }, names).tone, 'error');
   });
 

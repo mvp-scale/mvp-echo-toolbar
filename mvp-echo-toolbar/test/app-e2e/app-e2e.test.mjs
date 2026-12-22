@@ -551,7 +551,7 @@ describe('app check: card views, ONE model for both modes across a restart, dict
     for (const mode of ['live', 'recorded', 'live', 'recorded']) {
       assert.ok(await L.setMode(app, mode), `${mode} switch`);
       assert.strictEqual(await checkedRow(), 'local-whistle', `the same radio in ${mode}`);
-      assert.match(await inPopup(`document.querySelector('.foot .l').textContent`), /^Ready · Whistle · CPU$/, `the footer in ${mode}`);
+      assert.match(await inPopup(`document.querySelector('.foot .l').textContent`), /^Ready · Whistle$/, `the footer in ${mode}`);
     }
     assert.deepStrictEqual(app.log().slice(mark).split('\n').filter((l) => MODEL_WORK.test(l) || REFUSED.test(l)), [], 'the switch caused no model work and no refusal');
     assert.strictEqual((await inPopup('window.electron.model.selection()')).rev, rev, 'main did not even push a new selection');

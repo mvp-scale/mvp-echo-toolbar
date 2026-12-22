@@ -13,6 +13,27 @@
     "webgpu-phonon-2.5-en": "local-phonon-2.5-en"
   },
   "models": {
+    "local-parakeet-v2": {
+      "variants": {
+        "fp16": {
+          "archive": {
+            "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-fp16.tar.bz2",
+            "bytes": 1120982957,
+            "sha256": "37f67a1a6c942dae27d345ee395fbd19e25ee48996faf70fca25779026054cf0",
+            "format": "tar.bz2",
+            "strip": 1,
+            "root": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-fp16",
+            "files": ["encoder.fp16.onnx", "decoder.fp16.onnx", "joiner.fp16.onnx", "tokens.txt"]
+          },
+          "files": [
+            {"name": "encoder.fp16.onnx", "arg": "--encoder"},
+            {"name": "decoder.fp16.onnx", "arg": "--decoder"},
+            {"name": "joiner.fp16.onnx", "arg": "--joiner"},
+            {"name": "tokens.txt", "arg": "--tokens"}
+          ]
+        }
+      }
+    },
     "local-fast": {
       "variants": {
         "int8": {

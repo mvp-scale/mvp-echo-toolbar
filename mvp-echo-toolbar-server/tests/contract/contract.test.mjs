@@ -3,7 +3,7 @@
  *
  * Env: ECHO_SERVER_URL (base URL, e.g. http://127.0.0.1:8000; unset = built-in stub server)
  *      ECHO_API_KEY (bearer key) and ECHO_KEYS_ENFORCED=1 (server has keys on: also test 401s)
- *      ECHO_MODEL (expected loaded model id; default = whatever /v1/models says)
+ *      ECHO_MODEL (expected loaded model id; default = whatever /health says)
  *      ECHO_FIXTURES (default <server>/.cache/fixtures; make with make_fixtures.py)
  *      ECHO_STUB_KEY (stub mode only: make the stub enforce this key)
  */
@@ -24,6 +24,7 @@ const { installElectronStub, silenceLogger } = require(join(TOOLBAR, 'testkit', 
 installElectronStub();
 silenceLogger();
 const RemoteAdapter = require(join(TOOLBAR, 'app', 'stt', 'adapters', 'remote-adapter.js'));
+const { engineForModel } = require(join(TOOLBAR, 'app', 'stt', 'engine-state.js'));
 const E = await import(pathToFileURL(join(TOOLBAR, 'scripts', 'eval-models.mjs')).href);
 const { startStub } = await import('./stub-server.mjs');
 
@@ -53,7 +54,7 @@ before(async () => {
     if (process.env.ECHO_STUB_KEY) { API_KEY = process.env.ECHO_STUB_KEY; ENFORCED = true; }
     console.log(`# no ECHO_SERVER_URL: using the built-in stub at ${URL_BASE}`);
   }
-  if (!MODEL) MODEL = (await adapter().listModels())[0]?.id || '';
+  if (!MODEL) MODEL = (await adapter().getHealth()).model || '';
 });
 after(() => stub?.close());
 
@@ -71,7 +72,9 @@ describe('toolbar contract', () => {
     assert.strictEqual(models.length, 1);
     assert.strictEqual(models[0].state, 'loaded');
     assert.strictEqual(models[0].group, 'gpu');
-    assert.ok(models[0].label.endsWith('(server)'), models[0].label);
+    // The toolbar routes by id: a 'local-' or 'webgpu-' id would run on the PC, not here.
+    assert.strictEqual(engineForModel(models[0].id), 'remote', `${models[0].id} would not be sent to the server`);
+    assert.ok(models[0].label && !/server/i.test(models[0].label), models[0].label);   // the toolbar adds where it runs
   });
 
   test('switchModel: the server has no switch route, the toolbar reads "unsupported"', async () => {

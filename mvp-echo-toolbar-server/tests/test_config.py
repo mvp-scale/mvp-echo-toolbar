@@ -21,6 +21,20 @@ def test_bad_values_refused(env):
         Config.from_env(env)
 
 
+def test_upload_and_audio_limits():
+    d = Config.from_env({})
+    assert (d.max_upload_mb, d.max_audio_s) == (200, 1800)
+    c = Config.from_env({"MAX_UPLOAD_MB": "5", "MAX_AUDIO_S": "90"})
+    assert (c.max_upload_mb, c.max_audio_s) == (5, 90)
+
+
+@pytest.mark.parametrize("env", [{"MAX_UPLOAD_MB": "0"}, {"MAX_UPLOAD_MB": "big"},
+                                 {"MAX_AUDIO_S": "0"}, {"MAX_AUDIO_S": "1.5"}])
+def test_bad_limits_refused(env):
+    with pytest.raises(ModelError):
+        Config.from_env(env)
+
+
 def test_paths_are_made_absolute():
     c = Config.from_env({"MODEL_DIR": ".cache/models", "KEYS_FILE": "k/api-keys.json"})
     assert c.model_dir.startswith("/") and c.keys_file.startswith("/")

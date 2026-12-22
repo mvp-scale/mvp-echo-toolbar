@@ -19,7 +19,7 @@ export async function startStub({ key = '', model = 'local-stub' } = {}) {
       if (path === '/health') return json(200, { status: 'ok', engine: { state: 'loaded', model_id: model, variant: 'int8', provider: 'cpu' } });
       if (key && req.headers.authorization !== `Bearer ${key}`) return json(401, { error: 'Invalid or missing API key' });
       if (path === '/v1/models' && req.method === 'GET') {
-        return json(200, { object: 'list', data: [{ id: model, label: 'Stub (server)', group: 'gpu', active: true }] });
+        return json(200, { object: 'list', data: [{ id: model.replace(/^local-/, 'server-'), label: 'Stub', group: 'gpu', active: true }] });
       }
       if (path === '/v1/audio/transcriptions' && req.method === 'POST') {
         const body = Buffer.concat(chunks).toString('latin1');

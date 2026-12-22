@@ -92,16 +92,16 @@ describe('PopupApp — footer', () => {
     clock(t);
     const { ui } = await render(PopupApp, { ipc: { 'engine:get-state': () => state } });
     const button = (name) => ui.one((n) => n.tag === 'button' && ui.text(n) === name, name);
-    assert.strictEqual(footer(ui), 'Ready · CPU English · CPU');
+    assert.strictEqual(footer(ui), 'Ready · CPU English');
     assert.strictEqual(ui.all((n) => n.tag === 'br').length, 0);
     await ui.click(button('Settings'));
-    assert.strictEqual(footer(ui), 'Ready · CPU English · CPU');
+    assert.strictEqual(footer(ui), 'Ready · CPU English');
     await ui.click(ui.one((n) => n.props?.['data-mode'] === 'live', 'live tab'));
-    assert.strictEqual(footer(ui), 'Ready · CPU English · CPU', 'the Live tab changes the ratings only');
+    assert.strictEqual(footer(ui), 'Ready · CPU English', 'the Live tab changes the ratings only');
     await ui.click(ui.one((n) => n.props?.['data-mode'] === 'recorded', 'recorded tab'));
-    assert.strictEqual(footer(ui), 'Ready · CPU English · CPU');
+    assert.strictEqual(footer(ui), 'Ready · CPU English');
     await ui.click(button('Settings'));
-    assert.strictEqual(footer(ui), 'Ready · CPU English · CPU');
+    assert.strictEqual(footer(ui), 'Ready · CPU English');
   });
 });
 

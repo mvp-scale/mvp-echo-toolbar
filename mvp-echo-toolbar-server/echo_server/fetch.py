@@ -87,7 +87,7 @@ def download(url: str, dest: Path, nbytes: Optional[int], sha: Optional[str], cf
     for attempt in range(1, retries + 1):
         try:
             have = dest.stat().st_size if dest.exists() else 0
-            if nbytes is not None and have > nbytes:
+            if nbytes is not None and have >= nbytes:
                 dest.unlink()
                 have = 0
             hdr = _headers_for(url, cfg, {"Range": f"bytes={have}-"} if have else None)
@@ -113,6 +113,8 @@ def download(url: str, dest: Path, nbytes: Optional[int], sha: Optional[str], cf
                             if pct != shown:
                                 shown = pct
                                 state.set(detail=f"downloading {dest.name.removesuffix('.part')} {pct} percent")
+                if nbytes is not None and done < nbytes:   # closed early: read() just returns nothing
+                    raise EOFError(f"the connection closed after {done} of {nbytes} bytes")
             finally:
                 resp.close()
             _check(dest, dest.name.removesuffix(".part"), nbytes, sha, known_sha=h.hexdigest())
