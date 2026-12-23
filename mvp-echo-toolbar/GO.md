@@ -1,12 +1,12 @@
 # GO — MVP-Echo Toolbar
 
-_Saved 2026-12-23 · branch `dev` · 3.2.19 live line · 3.2.16 pushed (`de9b3da`), Windows test build done (GitHub run 51178277551, all tests green), exe in `dist/` · paths relative to this folder_
+_Saved 2026-12-23 · branch `dev` · 3.2.19 released, exe in `dist/` · paths relative to this folder_
 
 ## Mission
 A local, private voice-to-text toolbar for Windows that is the best in the industry for speed, reliability and ease of use on CPU and GPU. Why: dictate into any window (cmd, browser forms, Windows apps) with models that run on their own hardware.
 
 ## Now
-1. **3.2.19: the live line** (owner, 23 Dec: "the new enhancement works really well ... make this the latest version"). One thin line for both keys, anywhere on screen, the taskbar included. Release asked for on 23 Dec; check `gh release view v3.2.19 -R mvp-scale/mvp-echo-toolbar`.
+1. **3.2.19: the live line** (owner, 23 Dec: "the new enhancement works really well ... make this the latest version"). One thin line for both keys, anywhere on screen, the taskbar included. **Published 23 Dec as the latest release** (GitHub run 51359546952, built from `dev` `49119ec`; tag `v3.2.19` on `main` is the same code without the private files). The gate could not pass on `main` until `6b0bb48`; the next release builds with `--ref main`.
    - Intent and rules: `_review/full-scan/panel-v2/ONE-LINE-PLAN.md`; why the taskbar works as it does: `CONSENSUS.md` beside it.
    - Code: `app/main/live-panel-state.js` (what it says; `signal()` mirrors the toolbar icon), `panel-bounds.js` (places; height = lines of text), `live-panel-window.js` (`seat()` = staying on the taskbar), `inject/taskbar-win32.js`, `live-finish.js` (leftover words), `app/renderer/app/panel/`.
    - Local Windows test exe: `scripts/build-win-local.sh` (about 3 min). Real-window check here: `scripts/panel-check-main.js`.
