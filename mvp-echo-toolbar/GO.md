@@ -24,7 +24,6 @@ A local, private voice-to-text toolbar for Windows that is the best in the indus
 ## Open
 - First recording after the standby time (30 s) can still wait up to 2 s in a quiet room. The log now has `capture-ready ... firstSound=`; tune from the owner's logs, never blind (past bug: lost first words). Until then: Microphone standby 5-10 min.
 - A shorter standby time only applies after the current wait or the next recording.
-- `CLAUDE.md` and `.claude/docs/` still say "no cloud, Whisper"; the owner decides the wording.
 - Context7 rejects its API key; it needs renewing.
 - One test fails on this machine only: the bundled 110M model file is not here (CI has it).
 
