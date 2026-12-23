@@ -23,7 +23,9 @@ MVP-Echo sits in your system tray and turns speech into text with a single keybo
 5. Wait for the ding — your text is already in the clipboard
 6. **Ctrl+V** to paste anywhere
 
-That's it. The app is invisible during normal use. It lives in your notification area — the icon changes color as it records and processes. Click it to see your last transcription or adjust settings.
+That's it. While you talk, one thin line shows that it is listening, and then your words. When you are done it goes away by itself. The app lives in your notification area; click its icon to see your last transcription or adjust settings.
+
+**Type as you talk:** press **Ctrl+Alt+X** instead, and the words are typed into the app you are in while you speak. Click into another window and typing waits until you come back. The same key stops it.
 
 ## Why MVP-Echo
 
@@ -42,6 +44,7 @@ That's it. The app is invisible during normal use. It lives in your notification
 - **Model Switching** — Choose between English (GPU), Multilingual (GPU), or English CPU
 - **Auto-Clipboard** — Transcriptions are copied automatically with an audio confirmation
 - **Privacy Mode** — One-click toggle to disable the microphone entirely
+- **One Line** — See your words on a thin line you can put anywhere, the taskbar included. Pull its edges to resize it, Ctrl + scroll to change the text size
 - **System Tray** — Minimal footprint, always accessible, never in the way
 
 ## Tray Icon States
@@ -50,7 +53,7 @@ That's it. The app is invisible during normal use. It lives in your notification
 |-------|---------|
 | Blue | Ready |
 | Red | Recording |
-| Yellow | Processing |
+| Orange | Processing |
 | Green | Copied to clipboard |
 
 ## Models

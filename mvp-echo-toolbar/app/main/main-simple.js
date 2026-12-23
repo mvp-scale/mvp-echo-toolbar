@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, clipboard, net } = require('electron');
+const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, clipboard, net, nativeTheme } = require('electron');
 const path = require('path');
 const os = require('os');
 const fs = require('fs');
@@ -19,6 +19,10 @@ const { createInjector } = require('./inject/injector');
 const { createLiveTyper } = require('./live-type/live-typer');
 const { acceleratorVk, createHotkeyGate } = require('./live-type/hotkey');
 const { createLiveControl } = require('./live-type/live-control');
+const { createLiveFinish } = require('./live-finish');
+const { createLivePanel } = require('./live-panel-window');
+const { isShell } = require('./app-names');
+const { createTaskbar } = require('./inject/taskbar-win32');
 const { createModelServer } = require('./model-server');
 const { DEADLINES } = require('../stt/deadlines');
 const { waitForWindowReady } = require('./window-ready');
@@ -264,7 +268,13 @@ let hiddenWindow = null;
 let popupWindow = null;
 let shortcutActive = false;
 let countdownActive = false;
-/** True while a live session shows the popup: like a countdown, it must not hide on blur. */
+/** The countdown opened the popup, without focus: it cannot hide on blur, so the end of the countdown takes it away. */
+let countdownOpenedPopup = false;
+function countdownOver() {
+  if (countdownOpenedPopup && isAlive(popupWindow) && !popupWindow.isFocused()) popupWindow.hide();
+  countdownOpenedPopup = false;
+}
+/** True while a live session is on: its audio is in the capture window. */
 let liveActive = false;
 
 /** True once EngineManager has finished initializing. */
@@ -291,6 +301,9 @@ let liveIpc = null;
 let liveTyper = null;
 /** Owns "is live on, and how does it end": one press always stops (live-type/live-control.js). */
 let liveControl = null;
+/** The panel by the clock (live-panel-window.js), and what happens to words that reached no window (live-finish.js). */
+let livePanel = null;
+let liveFinish = null;
 /** Longest a clipboard write waits for the live typer's last words (above its 2 s modifier wait). */
 const LIVE_SETTLE_WAIT_MS = 3000;
 /** The live-typing injector (also used to read the foreground window at hotkey time) and the hotkey auto-repeat gate. */
@@ -310,6 +323,10 @@ engineManager.failedStateEnabled = switchOn('failedState');
 const rebuildBudget = createRebuildBudget();
 
 const isAlive = (win) => !!win && !win.isDestroyed();
+
+/** The toolbar's own windows, by process: also its renderers' and a second copy's. */
+const isOwnWindow = (fg) => !!fg && ((fg.pid && fg.pid === process.pid) ||
+  (typeof fg.processName === 'string' && fg.processName.toLowerCase() === path.basename(process.execPath).toLowerCase()));
 
 function getPreloadPath() {
   return path.resolve(__dirname, '../preload/preload.js');
@@ -559,11 +576,11 @@ function confirmPress(id) {
 function forgetCaptureRenderer() {
   // Its presses go with it; the loss has its own message.
   forgetPresses();
-  // Only that renderer could end a countdown; left set, it disables the popup's
-  // hide-on-blur for the rest of the session.
+  // Only that renderer could end a countdown.
   countdownActive = false;
   liveActive = false;
   if (liveIpc) liveIpc.reset();
+  livePanel?.lost();
   if (liveControl) { liveControl.rendererLost(); liveControl.stop('capture-lost').catch(() => {}); }
   else if (liveTyper) liveTyper.abort('error').catch(() => {});
   // A held recording lived in its memory.
@@ -616,7 +633,7 @@ function scheduleCaptureRetry() {
 function recoverCaptureWindow(why, { recreate = true } = {}) {
   if (quitting) return false;
   if (captureHoldsAudio()) notifyUser('MVP-Echo', 'The recording was lost: the audio capture process stopped.');
-  if (countdownActive && isAlive(popupWindow)) popupWindow.webContents.send('countdown-update', { active: false });
+  if (countdownActive && isAlive(popupWindow)) { popupWindow.webContents.send('countdown-update', { active: false }); countdownOver(); }
   forgetCaptureRenderer();
   discardCaptureWindow();
 
@@ -700,6 +717,7 @@ function watchSystemEvents() {
       log(`System ${reason}`);
       if (quitting) return;
       healthCheck(reason);
+      livePanel?.displaysChanged();
       // Only sleep makes the renderer rebuild its audio engine; a lock does not.
       if (reason === 'resume' && captureState === 'up' && isAlive(hiddenWindow)) {
         hiddenWindow.webContents.send('capture:system-resume', { reason });
@@ -822,6 +840,8 @@ function createPopupWindow() {
     frame: false,
     resizable: false,
     skipTaskbar: true,
+    // A tool window: one that Windows ties to a virtual desktop would pull the user to it when it takes the focus.
+    type: 'toolbar',
     alwaysOnTop: true,
     transparent: false,
     webPreferences: {
@@ -845,7 +865,7 @@ function createPopupWindow() {
 
   // Hide on blur (click outside) — but not during countdown
   popupWindow.on('blur', () => {
-    if (countdownActive || liveActive) return;
+    if (countdownActive) return;
     if (popupWindow && !popupWindow.isDestroyed()) {
       popupWindow.hide();
     }
@@ -862,7 +882,6 @@ function createPopupWindow() {
     if (popupWindow === win) {
       popupWindow = null;
       countdownActive = false;
-      liveActive = false;
     }
     if (!win.isDestroyed()) win.destroy();
   });
@@ -1081,8 +1100,10 @@ app.whenReady().then(async () => {
       };
     },
     // Our own windows (toolbar, popup) are never typed into: text is held until another window has the focus.
-    isOwn: (fg) => !!fg && ((fg.pid && fg.pid === process.pid) ||
-      (typeof fg.processName === 'string' && fg.processName.toLowerCase() === path.basename(process.execPath).toLowerCase())),
+    isOwn: isOwnWindow,
+    // With the panel there to show it, words go to one target window; without it they follow the focus.
+    pinWindow: () => !!livePanel && livePanel.usable(),
+    canTarget: (fg) => !isShell(fg),
     onFailed: (code) => { if (liveControl) liveControl.onTyperFailed(code); },
     onState: (s) => { try { trayManager.setLiveTyping(s === 'listening'); } catch (_e) { /* tray not built yet */ } },
     notify: (message) => {
@@ -1092,10 +1113,47 @@ app.whenReady().then(async () => {
     log,
   });
 
+  // Settled words that reached no window go to the clipboard when the session ends.
+  liveFinish = createLiveFinish({ typer: liveTyper, clipboard, onResult: (r) => livePanel.finished(r), log });
+
+  // The panel by the clock: live is on, which app gets the words, Stop (live-panel-window.js).
+  const panelFile = path.join(app.getPath('userData'), 'live-panel.json');
+  livePanel = createLivePanel({
+    BrowserWindow, screen,
+    nativeTheme: nativeTheme || {},
+    typer: liveTyper,
+    // The same as pressing the key that started it.
+    onStop: (session) => {
+      if (session === 'record') { if (hotkey) hotkey.handler(); return; }
+      liveControl.stop('panel').catch((e) => log(`Live stop failed: ${e && e.message}`));
+    },
+    onCopyAgain: () => liveFinish.retry(),
+    enabled: () => loadAppConfig().livePreviewWindow !== false,
+    preload: path.resolve(__dirname, '../preload/panel-preload.js'),
+    outlineFile: path.join(__dirname, 'panel-outline.html'),
+    loadPage: (win) => (shouldUseDevServer()
+      ? win.loadURL('http://localhost:5175/panel.html')
+      : win.loadFile(path.join(__dirname, '../../dist/renderer/panel.html'))),
+    prepare: (win) => { lockNavigation(win); forwardConsole(win, 'live panel'); watchResponsiveness(win, 'live panel'); },
+    waitReady: (win) => waitForWindowReady(win, DEADLINES.POPUP_READY_MS),
+    store: { read: () => readJsonWithBackup(panelFile).value, write: (r) => writeJsonAtomic(panelFile, r) },
+    icon: async (file) => { const i = await app.getFileIcon(file, { size: 'normal' }); return i.isEmpty() ? null : i.toDataURL(); },
+    isOwn: isOwnWindow,
+    stopKey: (session) => { const key = session === 'record' ? hotkey : liveHotkey; return key ? shortcutDisplayLabel(key.accelerator) : ''; },
+    taskbar: createTaskbar({ log }),
+    noFocus: switchOn('panelNoFocus'),
+    isQuitting: () => quitting,
+    log,
+  });
+  livePanel.register(ipcMain);
+  // The text of a recording (Ctrl+Alt+Z), whichever engine made it.
+  engineManager.onTranscription = (text) => livePanel.recorded(text);
+  for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on?.(event, () => livePanel.displaysChanged());
+
   liveControl = createLiveControl({
     typer: liveTyper,
     sendStop: () => { if (isAlive(hiddenWindow)) hiddenWindow.webContents.send(LIVE.STOP); },
-    setLiveActive: (active) => { liveActive = !!active; },
+    setLiveActive: (active) => { liveActive = !!active; if (!active) livePanel.stopRequested(); },
     gate: liveGate,
     setTyping: (on) => trayManager.setLiveTyping(on),
     log,
@@ -1104,36 +1162,17 @@ app.whenReady().then(async () => {
   // Live transcribe: `live:transcribe-chunk`, `live:update`, `live:support` (live-ipc.js).
   liveIpc = createLiveIpc({
     engine: engineManager,
-    ensurePopup: async () => {
-      let created = false;
-      if (!popupWindow || popupWindow.isDestroyed()) {
-        created = true;
-        createPopupWindow();
-        const ready = await waitForWindowReady(popupWindow, DEADLINES.POPUP_READY_MS);
-        if (!ready.ok) return { ok: false, reason: ready.reason };
-      }
-      return { ok: true, created };
-    },
-    showPopupInactive: () => {
-      if (!popupWindow || popupWindow.isDestroyed() || popupWindow.isVisible()) return;
-      positionPopup();
-      // Do not rely on the constructor's alwaysOnTop alone (Electron issue 25388, a user report: z-order on Windows).
-      try { popupWindow.setAlwaysOnTop(true, 'screen-saver'); } catch (_e) { /* best effort */ }
-      popupWindow.showInactive();
-      // Did our own window take the foreground? Log it 500 ms later (live-typing failure patterns, row 8).
-      setTimeout(() => logForeground('500 ms after the live popup was shown'), 500);
-    },
-    sendToPopup: (channel, data) => {
-      if (popupWindow && !popupWindow.isDestroyed()) popupWindow.webContents.send(channel, data);
-    },
     setLiveActive: (active) => { liveActive = !!active; },
     onLiveUpdate: (v) => {
       liveControl.onRendererUpdate(v);
-      liveTyper.onUpdate(v).catch((e) => log(`Live typing update failed: ${e && e.message}`));
+      if (v.active && v.seq === 0 && !v.committed) liveFinish.begin();
+      const typed = liveTyper.onUpdate(v).catch((e) => log(`Live typing update failed: ${e && e.message}`));
+      livePanel.update(v);
+      if (!v.active) liveFinish.end(v, typed);
+      else typed.then(() => livePanel.look());
     },
     isQuitting: () => quitting,
     foreground: () => (liveInjector ? liveInjector.foreground() : null),
-    previewEnabled: () => loadAppConfig().livePreviewWindow !== false,
     log,
   });
   liveIpc.register(ipcMain);
@@ -1491,6 +1530,7 @@ app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   // A pending live-typing clipboard restore would be lost with the process: put the user's text back now.
   try { if (liveInjector) liveInjector.restoreClipboardNow(); } catch (_e) { /* exiting anyway */ }
+  try { if (liveFinish) liveFinish.flushOnQuit(); } catch (_e) { /* exiting anyway */ }
   // Logging is async now, so anything queued during shutdown would be lost.
   flushSync();
 });
@@ -1529,6 +1569,7 @@ app.on('before-quit', () => {
 // Recording state tracking (for logging)
 ipcMain.handle('start-recording', async (_event, source = 'unknown') => {
   log(`Recording started via: ${source}`);
+  livePanel?.recordStarted();
   return { success: true };
 });
 
@@ -1543,7 +1584,10 @@ ipcMain.handle('stop-recording', async (_event, source = 'unknown') => {
 // return real success so the renderer only rings the bell on a confirmed copy.
 ipcMain.handle('copy-to-clipboard', async (_event, text) => {
   // Live's last words may still be going in (paste mode borrows the clipboard): write after them, bounded.
-  if (liveTyper) await Promise.race([liveTyper.settled(), new Promise((r) => setTimeout(r, LIVE_SETTLE_WAIT_MS))]);
+  if (liveTyper) {
+    await Promise.race([liveTyper.settled().then(() => liveFinish.settled()), new Promise((r) => setTimeout(r, LIVE_SETTLE_WAIT_MS))]);
+    if (isAlive(hiddenWindow) && _event && _event.sender === hiddenWindow.webContents) text = liveFinish.textFor(text);
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       clipboard.writeText(text);
@@ -1642,6 +1686,8 @@ ipcMain.handle('capture:retry-available', async (_event, available) => {
 ipcMain.handle('tray:update-state', async (_event, state, detail, isBaseline) => {
   if (isBaseline) trayManager.setBaseline(state, detail);
   else trayManager.setState(state, detail);
+  // The line says the same thing as the icon, always.
+  livePanel?.signal(state, typeof detail === 'string' ? detail : undefined, !!isBaseline);
   return { success: true };
 });
 
@@ -1716,8 +1762,8 @@ ipcMain.handle('countdown:update', async (_event, data) => {
   if (data.active && popupWindow && !popupWindow.isDestroyed()) {
     if (!popupWindow.isVisible()) {
       positionPopup();
-      popupWindow.show();
-      popupWindow.focus();
+      countdownOpenedPopup = true;
+      popupWindow.showInactive(); // it comes by itself: it must not take the focus from what the user is doing
     }
   }
 
@@ -1725,6 +1771,7 @@ ipcMain.handle('countdown:update', async (_event, data) => {
   if (popupWindow && !popupWindow.isDestroyed()) {
     popupWindow.webContents.send('countdown-update', data);
   }
+  if (!data.active) countdownOver();
 
   return { success: true };
 });
@@ -1809,6 +1856,7 @@ ipcMain.handle('app-config:set', async (_event, updates) => {
     const next = { ...current, ...updates };
     writeJsonAtomic(configPath, next);
     log('App config updated: ' + JSON.stringify(next));
+    if (Object.hasOwn(updates, 'livePreviewWindow')) livePanel?.settingChanged();
     return { success: true };
   } catch (e) {
     log('Failed to write app-config.json: ' + (e && e.message ? e.message : e));

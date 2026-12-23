@@ -53,7 +53,8 @@ export interface LiveApi {
   liveTranscribeChunk(buf: ArrayBuffer, opts: { model?: string; language?: string; seq?: number }): Promise<LiveChunkReply>;
   liveUpdate(view: LiveView): Promise<{ success?: boolean } | void>;
   liveSupport(modelId?: string): Promise<LiveSupportReply>;
-  onLivePartial(cb: (view: LiveView) => void): (() => void) | void;
+  /** The microphone level, 0..1, for the live panel's meter. */
+  liveLevel(value: number): Promise<unknown> | void;
   getLiveHotkeyStatus(): Promise<LiveHotkeyStatus>;
 }
 

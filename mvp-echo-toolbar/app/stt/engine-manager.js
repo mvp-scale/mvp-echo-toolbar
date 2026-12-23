@@ -1292,6 +1292,7 @@ class EngineManager {
    * Notify the popup window of a new transcription, if it exists and is not destroyed.
    */
   _notifyPopup() {
+    try { this.onTranscription?.(this.lastTranscription); } catch (_e) { /* the line on screen is best effort */ }
     try {
       const popup = this._getPopupWindow ? this._getPopupWindow() : null;
       if (popup && !popup.isDestroyed()) {

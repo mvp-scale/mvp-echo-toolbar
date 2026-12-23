@@ -1,7 +1,7 @@
 /**
  * Live transcribe, main side (app/main/live-ipc.js and EngineManager.processPcm):
  * input validation, the WAV the engine path receives, routing by model id, temp
- * file cleanup, structured refusals, sizes-only logs, and live:update to the popup.
+ * file cleanup, structured refusals, sizes-only logs, and live:update.
  */
 const { test, describe, after } = require('node:test');
 const assert = require('node:assert');
@@ -56,17 +56,15 @@ function engineWith({ local, remote } = {}) {
 }
 
 function liveWith(engine, extra = {}) {
-  const popup = { sent: [], shown: 0, created: 0, live: [] };
+  const seen = { updates: [], live: [] };
   const ipc = createLiveIpc({
     engine,
-    ensurePopup: async () => ({ ok: true, created: popup.created++ === 0 }),
-    showPopupInactive: () => { popup.shown++; },
-    sendToPopup: (c, d) => popup.sent.push([c, d]),
-    setLiveActive: (a) => popup.live.push(a),
+    onLiveUpdate: (v) => { seen.updates.push(v); },
+    setLiveActive: (a) => seen.live.push(a),
     log: (l) => logged.push(l),
     ...extra,
   });
-  return { ipc, popup };
+  return { ipc, seen };
 }
 
 describe('live:transcribe-chunk validation', () => {
@@ -235,47 +233,37 @@ describe('live:support', () => {
 });
 
 describe('live:update', () => {
-  test('the first active update shows the popup once, without focus; every update is forwarded', async () => {
-    const { ipc, popup } = liveWith(new EngineManager());
+  test('every valid update is passed on; the session is marked once at its start and its end', async () => {
+    const { ipc, seen } = liveWith(new EngineManager());
     const a = { active: true, committed: 'a', tentative: 'b', seq: 1 };
     assert.deepStrictEqual(await ipc.update({}, a), { success: true });
     await ipc.update({}, { ...a, seq: 2 });
-    await ipc.update({}, { ...a, seq: 3 });
-    assert.strictEqual(popup.shown, 1, 'showInactive once per session');
-    assert.deepStrictEqual(popup.live, [true], 'hide-on-blur suspended once');
-    assert.deepStrictEqual(popup.sent.map(([c, d]) => [c, d.seq]), [['live:partial', 1], ['live:partial', 2], ['live:partial', 3]]);
-    assert.deepStrictEqual(popup.sent[0][1], a);
     await ipc.update({}, { active: false, committed: 'ab', tentative: '', seq: 4 });
-    assert.deepStrictEqual(popup.live, [true, false]);
-    assert.strictEqual(popup.sent.at(-1)[1].active, false);
+    assert.deepStrictEqual(seen.updates.map((v) => v.seq), [1, 2, 4]);
+    assert.deepStrictEqual(seen.updates[0], a);
+    assert.deepStrictEqual(seen.live, [true, false]);
   });
 
-  test('a second session shows the popup again', async () => {
-    const { ipc, popup } = liveWith(new EngineManager(), { ensurePopup: async () => ({ ok: true, created: false }) });
-    for (let i = 0; i < 2; i++) {
-      await ipc.update({}, { active: true, committed: '', tentative: '', seq: 0 });
-      await ipc.update({}, { active: false, committed: '', tentative: '', seq: 1 });
+  test('a listener that throws or rejects does not fail the update', async () => {
+    for (const onLiveUpdate of [() => { throw new Error('x'); }, async () => { throw new Error('x'); }]) {
+      const { ipc } = liveWith(new EngineManager(), { onLiveUpdate });
+      assert.deepStrictEqual(await ipc.update({}, { active: true, committed: '', tentative: '', seq: 0 }), { success: true });
     }
-    assert.strictEqual(popup.shown, 2);
   });
 
-  test('a popup that cannot be built fails the update and leaves hide-on-blur alone', async () => {
-    const { ipc, popup } = liveWith(new EngineManager(), { ensurePopup: async () => ({ ok: false, reason: 'timeout' }) });
-    const r = await ipc.update({}, { active: true, committed: '', tentative: '', seq: 0 });
-    assert.deepStrictEqual(r, { success: false, error: 'timeout' });
-    assert.deepStrictEqual(popup.live, [true, false]);
-    assert.strictEqual(popup.shown, 0);
-  });
-
-  test('invalid payloads are refused; a lost capture window ends the session', async () => {
-    const { ipc, popup } = liveWith(new EngineManager());
+  test('invalid payloads are refused; a lost capture window ends the session with a blank report, once', async () => {
+    const { ipc, seen } = liveWith(new EngineManager());
     for (const bad of [null, 'x', [], { active: 'yes' }, { active: true, committed: 5 }, { active: true, seq: -1 }, { active: true, committed: 'x'.repeat(500001) }]) {
       assert.strictEqual((await ipc.update({}, bad)).success, false);
     }
-    assert.strictEqual(popup.sent.length, 0);
-    await ipc.update({}, { active: true, committed: '', tentative: '', seq: 0 });
+    assert.strictEqual(seen.updates.length, 0);
     ipc.reset();
-    assert.deepStrictEqual(popup.live, [true, false]);
+    assert.strictEqual(seen.updates.length, 0, 'no session: nothing to end');
+    await ipc.update({}, { active: true, committed: '', tentative: '', seq: 0 });
+    ipc.reset(); ipc.reset();
+    assert.deepStrictEqual(seen.live, [true, false]);
+    assert.deepStrictEqual(seen.updates.at(-1), { active: false, committed: '', tentative: '', seq: 0 });
+    assert.strictEqual(seen.updates.length, 2);
   });
 
   test('quitting refuses everything', async () => {

@@ -6,7 +6,7 @@
 const { test, describe } = require('node:test');
 const assert = require('node:assert');
 const { createLiveTyper } = require('../app/main/live-type/live-typer');
-const { createLiveControl, START_PENDING_MS, FINISHING_MS } = require('../app/main/live-type/live-control');
+const { createLiveControl, START_PENDING_MS, FINISHING_MS, LATE_MS } = require('../app/main/live-type/live-control');
 const { createHotkeyGate } = require('../app/main/live-type/hotkey');
 const { FakeClock, createFakeInjector, flush } = require('./helpers/live-fake');
 
@@ -94,14 +94,15 @@ describe('one press always stops', () => {
     assert.strictEqual(r.typer.state(), 'listening');
   });
 
-  test('draining is bounded: no final update within FINISHING_MS ends it', async () => {
+  test('draining is bounded: no final update within FINISHING_MS ends the typing, not the wait for the words', async () => {
     const r = await typing();
     await press(r);
     await r.clock.advance(FINISHING_MS + 50);
     assert.strictEqual(r.typer.state(), 'idle');
-    assert.ok(!r.control.exists());
+    assert.ok(r.control.exists());
     await report(r, 'hello world', false); await flush();
     assert.strictEqual(r.inj.buf(), 'hello');
+    assert.ok(!r.control.exists());
   });
 
   test('draining: a lost capture window ends it', async () => {
@@ -216,6 +217,8 @@ describe('one press always stops', () => {
     r2.control.onRendererUpdate(upd('x'));
     await r2.control.stop('hotkey');
     await r2.clock.advance(FINISHING_MS + 50);
+    assert.ok(r2.control.exists(), 'a slow model may still be at it');
+    r2.clock.t += LATE_MS; await r2.clock.advance(20);
     assert.ok(!r2.control.exists());
   });
 

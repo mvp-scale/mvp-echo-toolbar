@@ -32,6 +32,7 @@ import { ipcDeadlineMs, settleOrLate, CLIPBOARD_DEADLINE_MS } from './ipc-deadli
 import { probeBackend, type BackendChoice } from './webgpu/backend-probe';
 import { logTiming } from './timing';
 import { AudioCapture, captureRecoveryOptedIn, resampleTo16k } from './audio/AudioCapture';
+import { createPcmMeter, createSpectrumMeter } from './audio/level-meter';
 import { switchOn } from './switches';
 import { playCompletionSound } from './audio/completion-sound';
 import { playWarningSound } from './audio/warning-sound';
@@ -642,6 +643,8 @@ export default function CaptureApp() {
     // flip just means "press received"; THIS tone is the signal to start speaking,
     // so early speech no longer lands in the device's unmute/warm-up dead window.
     audioCapture.current.onCaptureReady = (latencyMs: number) => {
+      // The line on screen says "Listening" at this moment and no sooner.
+      if (live.isBusy() || isRecordingRef.current) Promise.resolve(api.micReady?.()).catch(() => {});
       if (live.handleReady(latencyMs)) return; // a live session owns this capture
       if (!isRecordingRef.current) return; // ignore a late fire after stop/reset
       signalRef.current(EVENT_SIGNALS.micLive); // the cue, and the live colour re-asserted
@@ -925,6 +928,7 @@ export default function CaptureApp() {
 
       const stoppedAt = performance.now(); // t_text start (hotkey or auto-stop)
       const wasRawPcm = rawPcmActiveRef.current;
+      audioCapture.current.onPcmProgress = undefined;
       console.log(`CaptureApp: Stopping recording (mode=${wasRawPcm ? 'raw-pcm' : 'webm'})`);
       isRecordingRef.current = false;
       isProcessingRef.current = true;
@@ -1196,9 +1200,10 @@ export default function CaptureApp() {
         const startGen = ++startGenRef.current;
         // After a reset, this start's outcome must not touch a newer recording.
         const superseded = () => startGen !== startGenRef.current;
-        const startFn = useRawPcm
-          ? audioCapture.current.startRawRecording()
-          : audioCapture.current.startRecording();
+        const sendLevel = (v: number) => api.liveLevel?.(v);
+        const capture = audioCapture.current;
+        if (useRawPcm) capture.onPcmProgress = createPcmMeter((a, b) => capture.readRaw(a, b), sendLevel);
+        const startFn = useRawPcm ? capture.startRawRecording() : capture.startRecording(createSpectrumMeter(sendLevel));
 
         // Start watchdog: if the start never settles (e.g. getUserMedia hangs on
         // a flaky audio device after long idle), force a reset so the in-flight

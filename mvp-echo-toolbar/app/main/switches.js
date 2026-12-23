@@ -73,6 +73,10 @@ const SWITCHES = Object.freeze({
     flag: '--no-press-warning', env: 'MVP_NO_PRESS_WARNING',
     off: 'No warning when the capture window does not confirm a hotkey press (MP-05).',
   },
+  panelNoFocus: {
+    flag: '--no-panel-no-focus', env: 'MVP_NO_PANEL_NO_FOCUS',
+    off: 'The live panel is an ordinary window: a click on it takes the focus, and typing waits until you click back into your app.',
+  },
 });
 
 const ALL_OFF = Object.freeze({ flag: '--no-automatic', env: 'MVP_NO_AUTOMATIC' });

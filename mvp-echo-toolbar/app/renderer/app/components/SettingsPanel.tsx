@@ -541,13 +541,21 @@ export default function SettingsPanel({ engineState = null }: {
 
       <div className="hd">Options</div>
       <div className="or">
-        <span>Live preview window</span>
+        <span>Show my words on screen</span>
+        <button
+          type="button"
+          className="reset"
+          title="Put the line back beside the clock"
+          onClick={() => { void (window as any).electronAPI?.resetLivePanel?.(); }}
+        >
+          Reset position
+        </button>
         <button
           type="button"
           className={`sw${livePreview ? ' on' : ''}`}
           role="switch"
           aria-checked={livePreview}
-          aria-label="Live preview window"
+          aria-label="Show my words on screen"
           onClick={toggleLivePreview}
         />
       </div>

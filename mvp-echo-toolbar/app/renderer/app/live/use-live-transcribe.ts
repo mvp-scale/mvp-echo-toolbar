@@ -28,6 +28,7 @@ import { CLIPBOARD_DEADLINE_MS } from '../ipc-deadlines';
 import { logTiming } from '../timing';
 import { ilog } from '../diag';
 import { resampleTo16k } from '../audio/AudioCapture';
+import { createPcmMeter } from '../audio/level-meter';
 import { liveConfigFor, LIVE_MAX_S, LIVE_WARN_S, type LiveConfig } from './live-config';
 import { createLiveSession, type ChunkResult, type LiveSession } from './live-session';
 import { createVad, type Vad } from './vad';
@@ -129,8 +130,10 @@ export function createLiveController(d: LiveDeps): LiveController {
   const log = (line: string) => { try { ilog(line); } catch { /* logging must not break live */ } };
 
   function sendView(v: LiveView) {
-    try { Promise.resolve(api().liveUpdate?.(v)).catch(() => {}); } catch { /* popup view is best-effort */ }
+    try { Promise.resolve(api().liveUpdate?.(v)).catch(() => {}); } catch { /* the panel is best-effort */ }
   }
+
+  let sendLevel = (_capturedS: number) => {};
 
   /** A press that will not become a session: say why, and tell main, which has already started the typer. */
   function refuse(signal: Signal) {
@@ -138,7 +141,7 @@ export function createLiveController(d: LiveDeps): LiveController {
     sendView({ active: false, committed: '', tentative: '', seq: 0 });
   }
 
-  /** Back to idle from any path. The popup is told live ended, whatever else failed. */
+  /** Back to idle from any path. Main is told live ended, whatever else failed. */
   function finish() {
     phase = 'idle';
     session = null;
@@ -256,6 +259,7 @@ export function createLiveController(d: LiveDeps): LiveController {
     warned = false;
     firstPartialLogged = false;
     terminalReason = null;
+    sendLevel = createPcmMeter((a, b) => d.audio.readRaw(a, b), (v) => api().liveLevel?.(v));
     d.signal(LIVE_SIGNALS.recording);
 
     const decided = await decide(p);
@@ -277,6 +281,7 @@ export function createLiveController(d: LiveDeps): LiveController {
       if (myGen !== gen || (phase !== 'live' && phase !== 'starting')) return;
       s.onAudio(capturedS);
       if (phase !== 'live') return;
+      sendLevel(capturedS);
       if (!warned && capturedS >= LIVE_WARN_S) {
         warned = true;
         d.signal(EVENT_SIGNALS.countdownWarning);

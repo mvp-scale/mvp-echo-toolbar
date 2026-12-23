@@ -5,7 +5,6 @@ import Footer from './components/Footer';
 import TitleBar from './components/TitleBar';
 import HelpView from './components/HelpView';
 import DebugView from './components/DebugView';
-import LiveTranscript, { type LivePartial } from './components/LiveTranscript';
 import type { EngineStateRecord } from './capture-plan';
 import { footerLine, type FooterName } from './engine-status-label';
 import { popupHeight, POPUP_MIN_HEIGHT } from './popup-height';
@@ -170,15 +169,6 @@ export default function PopupApp() {
   }, []);
   const liveBanner = liveHotkeyBanner(liveHotkey);
 
-  // A live session's partial text, pushed from main. Shown without taking focus.
-  const [livePartial, setLivePartial] = useState<LivePartial | null>(null);
-  useEffect(() => {
-    const api = (window as any).electronAPI;
-    if (!api?.onLivePartial) return;
-    const unsubscribe = api.onLivePartial((v: LivePartial) => setLivePartial(v?.active ? v : null));
-    return () => { if (typeof unsubscribe === 'function') unsubscribe(); };
-  }, []);
-
   // Load last transcription on mount
   useEffect(() => {
     const api = (window as any).electronAPI;
@@ -266,8 +256,8 @@ export default function PopupApp() {
     setView('help');
   };
 
-  // Countdown and live text take the body over, whatever view was open.
-  const shown: string = countdown?.active ? 'countdown' : livePartial?.active ? 'live' : view;
+  // The countdown takes the body over, whatever view was open.
+  const shown: string = countdown?.active ? 'countdown' : view;
   const card = CARDS.has(shown);
 
   // Tell main how tall the popup wants to be (it caps to the screen; the body scrolls).
@@ -329,8 +319,6 @@ export default function PopupApp() {
         <div ref={contentRef} className={card ? '' : 'h-full'}>
           {shown === 'countdown' ? (
             <CountdownDisplay remaining={countdown!.remaining} />
-          ) : shown === 'live' ? (
-            <LiveTranscript partial={livePartial!} />
           ) : shown === 'settings' ? (
             <SettingsPanel engineState={engineState} />
           ) : shown === 'help' ? (

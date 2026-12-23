@@ -17,12 +17,17 @@
  *  - Click and key presses do NOT pause or stop typing (3.2.7, from the maintainer's real run: with the marker off
  *    nothing is Backspaced, so there is nothing to protect). The old abort stays behind `settings().abortOnInput`
  *    (config `liveAbortOnInput`, default false).
- *  - Follow the focus: committed text goes to whatever window has the foreground, read again for every chunk
+ *  - Target window (`deps.pinWindow()` true: the live panel is there to show it): the window in front at the hotkey is
+ *    the target. While any other window is in front the text is HELD, listening goes on, and it is delivered when the
+ *    target is back or when the user moves the target here (`retarget`). Started in our own window, the taskbar or the
+ *    desktop there is no target yet: the first real window in front becomes it.
+ *  - Words still not typed when a session ends, however it ends, are handed over by `takeLeftover()`.
+ *  - Without a panel, follow the focus: committed text goes to whatever window has the foreground, read again for every chunk
  *    (no 'focus' abort). While the foreground is one of OUR windows, elevated, or unreadable, the text is HELD
  *    (the not-yet-typed part of `committed`, bounded to HOLD_MAX_CHARS, oldest dropped first) and delivered in
- *    order when a valid foreground returns. A hold ends with the session: it is discarded on stop. Lengths only in logs.
+ *    order when a valid foreground returns. A hold ends with the session: what is left goes to `takeLeftover()`. Lengths only in logs.
  *  - stop() is ONE idempotent function that works from every state: epoch bump, timers cleared, queue dropped,
- *    pending clipboard restore flushed, modifier wait cancelled, hold buffer discarded; a 400 ms watchdog forces
+ *    pending clipboard restore flushed, modifier wait cancelled, nothing held is typed any more; a 400 ms watchdog forces
  *    the same reset if the clean stop hangs. A failure that ends the typer by itself (modifier timeout, elevated
  *    at start, injector error) calls `deps.onFailed(code)` so the caller can end the whole live session.
  *  - An elevated foreground window at START: tell the user once, type nothing, end (`onFailed('elevated')`).
@@ -40,7 +45,8 @@ const { resolveMarkerMode, frame, markerPolicy, ANIMATE_MIN_INTERVAL_MS } = requ
 const { resolveInjectMode } = require('../inject/injector');
 
 const POLL_MS = 50;
-const HOLD_MAX_CHARS = 2000;
+/** More than a whole session (590 s) of speech: a pause for another window must not lose words. */
+const HOLD_MAX_CHARS = 20000;
 const STOP_WATCHDOG_MS = 400;
 /** At the end of a session: how long the last words wait for the stop hotkey's modifiers to come up. */
 const FINAL_MODIFIER_WAIT_MS = 2000;
@@ -67,6 +73,8 @@ const errText = (e) => (e && (e.message || e.code)) || String(e);
  * @param {Function} [deps.log]
  * @param {Function} [deps.notify]     (message) user-visible, once per event
  * @param {Function} [deps.isOwn]      (foregroundInfo) -> true when the foreground window belongs to this app
+ * @param {Function} [deps.pinWindow]  () -> true: type into the target window only
+ * @param {Function} [deps.canTarget]  (foregroundInfo) -> false for the desktop, the taskbar and the like
  * @param {Function} [deps.onFailed]   (code) the typer ended itself (modifier-timeout, elevated, error): end the live session too
  * @param {Function} [deps.onState]    (state) every state change (idle | starting | listening | paused)
  */
@@ -81,6 +89,8 @@ function createLiveTyper(deps) {
     log = () => {},
     notify = () => {},
     isOwn = () => false,
+    pinWindow = () => false,
+    canTarget = () => true,
     onFailed = () => {},
     onState = () => {},
     holdMaxChars = HOLD_MAX_CHARS,
@@ -93,7 +103,8 @@ function createLiveTyper(deps) {
   let queue = Promise.resolve();
   let timer = null;
   let pollQueued = false;
-  let snap = null; // foreground at start
+  let snap = null; // foreground at start; from then on the window typed into
+  let pinned = false; // `snap` is the target window (pinWindow only)
   let baseline = new Set();
   let mode = 'off'; // glyph set when drawing: 'ascii' | 'braille'; 'off' = never draw
   let policy = 'none'; // markerPolicy for this session's window
@@ -106,6 +117,7 @@ function createLiveTyper(deps) {
   let lastInjectAt = -Infinity;
   let typedSource = ''; // the `committed` string already typed (without our separators)
   let typedAny = false;
+  let midWord = false; // a short send landed inside a word: the rest follows without a space
   let lastCommitted = '';
   let rewrites = 0;
   let clipboardNoticed = false;
@@ -145,12 +157,16 @@ function createLiveTyper(deps) {
    * The window typing would go to right now: {ok, fg, why}. Not ok when it is ours, elevated, or unreadable
    * (nothing can or should be typed there: the text is held instead).
    */
-  async function targetWindow() {
+  async function targetWindow({ anyWindow = false } = {}) {
     const fg = await injector.foreground();
     if (!fg || fg.hwnd === '0' || fg.hwnd === undefined) return { ok: false, fg, why: 'unknown' };
     let own = false;
     try { own = !!isOwn(fg); } catch (_e) { own = false; }
     if (own) return { ok: false, fg, why: 'own-window' };
+    if (pinWindow()) {
+      if (pinned && !anyWindow && snap && fg.hwnd !== snap.hwnd) return { ok: false, fg, why: 'other-window' };
+      if (!canTarget(fg)) return { ok: false, fg, why: 'shell' };
+    }
     if (fg.elevated === true) return { ok: false, fg, why: 'elevated' };
     return { ok: true, fg };
   }
@@ -338,6 +354,7 @@ function createLiveTyper(deps) {
     if (cfg.enabled === false) return Promise.resolve({ ok: false, code: 'disabled' });
     if (state === 'listening' || state === 'starting') return Promise.resolve({ ok: true, already: true });
     setState('starting', given ? 'hotkey' : 'start');
+    typedSource = lastCommitted; // text from before this press is dropped; words that settle during the wait below are not
     epoch++;
     const myEpoch = epoch;
     return enqueue(async () => {
@@ -353,6 +370,7 @@ function createLiveTyper(deps) {
         return { ok: false, code: 'modifier-timeout' };
       }
       snap = given || await injector.foreground();
+      pinned = false;
       if (myEpoch !== epoch) return { ok: false, code: 'aborted' };
       abortOnInput = cfg.abortOnInput === true;
       const overrides = cfg.markerPolicyOverrides || {};
@@ -371,6 +389,7 @@ function createLiveTyper(deps) {
         `injectMode=${injectMode} (setting ${cfg.injectMode || 'auto'}) snapshot=${given ? 'hotkey' : 'late'}`);
       let ownStart = false;
       try { ownStart = !!(snap && isOwn(snap)); } catch (_e) { ownStart = false; }
+      pinned = !ownStart && !!snap && snap.hwnd !== '0' && snap.hwnd !== undefined && canTarget(snap);
       if (ownStart && policy !== 'none') { policy = 'none'; mode = 'off'; log('Live typing: started in our own window, marker off (words are held until another window has focus)'); }
       if (injectMode === 'paste' && policy !== 'none') { policy = 'none'; mode = 'off'; log('Live typing: paste mode, marker off (marker characters are never pasted)'); }
       if (snap && snap.elevated === true) {
@@ -390,7 +409,6 @@ function createLiveTyper(deps) {
       markerDrawn = 0;
       frameIdx = 0;
       rewrites = 0;
-      typedSource = lastCommitted; // text committed while paused is dropped, not re-typed
       typedAny = false;
       lastInjectAt = -Infinity;
       holding = false;
@@ -424,8 +442,8 @@ function createLiveTyper(deps) {
 
   /** The session's last report: type what is still missing (same window only), then end. */
   function finishSession(final) {
+    if (final) lastCommitted = final; // what is not typed below is what takeLeftover() answers
     if (!final || final === typedSource || (state !== 'listening' && state !== 'draining')) return stop('session-end');
-    lastCommitted = final;
     const myEpoch = epoch;
     return enqueue(async () => {
       try { await typeNew(myEpoch, true); } finally { if (myEpoch === epoch) stop('session-end'); }
@@ -467,6 +485,7 @@ function createLiveTyper(deps) {
       return;
     }
     adaptToWindow(t.fg);
+    pinned = true;
     if (await modifierHeld()) {
       if (!final) return; // retried on the next poll or update; never typed while held
       const w = await injector.waitModifiersReleased({ timeoutMs: FINAL_MODIFIER_WAIT_MS, isCancelled: () => myEpoch !== epoch });
@@ -478,13 +497,18 @@ function createLiveTyper(deps) {
     if (e.ok === false) { await failAbort('marker erase', e); return; }
     if (myEpoch !== epoch) return;
     if (policy === 'static') markerOff = true; // a static marker is drawn once at the start and never again
-    const out = (typedAny ? ' ' : '') + delta;
+    const out = (typedAny && !midWord ? ' ' : '') + delta;
     let r = await sendText(out);
     if (r && r.ok === false && r.code === 'partial') r = await recoverShortSend(out, r);
-    if (r && r.ok === false && r.code === 'modifier-held') { await drawMarker(); return; }
+    if (r && r.ok === false && r.code === 'modifier-held') {
+      if (r.rest) { typedSource = committed.slice(0, committed.length - r.rest); typedAny = true; midWord = /\S$/.test(typedSource) && !/^\s/.test(committed.slice(typedSource.length)); }
+      await drawMarker();
+      return;
+    }
     if (!r || r.ok === false) { await failAbort('typing', r); return; }
     typedSource = committed;
     typedAny = true;
+    midWord = false;
     if (holding) { holding = false; log(`Live typing: hold released, delivered ${delta.length} chars (peak ${heldPeak})`); heldPeak = 0; }
     if (r.typed === false && !clipboardNoticed) {
       clipboardNoticed = true;
@@ -512,6 +536,7 @@ function createLiveTyper(deps) {
       const w = await injector.waitModifiersReleased({ timeoutMs: 3000 });
       if (w && w.ok !== false) r = await sendText(rest, { paced: true });
     }
+    if (r && r.ok === false && r.code === 'modifier-held') return { ...r, rest: rest.length }; // what landed is not typed again
     if (!r || r.ok !== false || r.code !== 'partial') return r; // typed, or a failure the caller already handles
     const landed2 = Math.min(rest.length, Math.ceil((r.sent || 0) / 2));
     rest = rest.slice(landed2);
@@ -522,6 +547,52 @@ function createLiveTyper(deps) {
     log(`Live typing: still short after the paced retry (${landed + landed2} of ${out.length} chars typed); switching this session to paste for the remaining ${rest.length}`);
     notify(`Live typing switched to paste for this session: the window did not accept ${rest.length} of ${out.length} characters typed.`);
     return rest ? sendText(rest) : { ok: true, method: 'paste', typed: true, sent: 0 };
+  }
+
+  /**
+   * For the panel: is typing going on, into what, and if not, why. Also gives a session without a target its first one.
+   * -> {active: false} | {active: true, paused, why, typed: <chars of `committed` typed>, target, front, keyHeld}
+   */
+  function look() {
+    return enqueue(async () => {
+      const open = () => state === 'listening' || state === 'draining';
+      if (!open()) return { active: false };
+      let t;
+      try { t = await targetWindow(); } catch (_e) { t = { ok: false, fg: null, why: 'unknown' }; }
+      if (!open()) return { active: false };
+      if (t.ok && pinWindow() && !pinned) { adaptToWindow(t.fg); pinned = true; }
+      const keyHeld = t.ok && lastCommitted !== typedSource && await modifierHeld();
+      if (!open()) return { active: false };
+      return {
+        active: true, paused: !t.ok, why: t.ok ? null : t.why, typed: typedSource.length,
+        target: pinned ? snap : null, front: t.ok ? null : t.fg, keyHeld,
+      };
+    });
+  }
+
+  /** "Type in <app>": the window in front becomes the target and gets the waiting words. `hwnd` = the one the user was shown. */
+  function retarget(hwnd) {
+    const myEpoch = epoch;
+    return enqueue(async () => {
+      if (state !== 'listening' || myEpoch !== epoch) return { ok: false, code: 'not-listening' };
+      let t;
+      try { t = await targetWindow({ anyWindow: true }); } catch (e) { return { ok: false, code: 'error', error: errText(e) }; }
+      if (state !== 'listening' || myEpoch !== epoch) return { ok: false, code: 'not-listening' };
+      if (!t.ok) return { ok: false, code: t.why };
+      if (hwnd !== undefined && t.fg.hwnd !== hwnd) return { ok: false, code: 'window-changed' };
+      adaptToWindow(t.fg);
+      pinned = true;
+      typedAny = false; midWord = false; // nothing of ours is in front of the cursor there: no leading space
+      await typeNew(myEpoch);
+      return { ok: true };
+    });
+  }
+
+  /** After a session: the settled words that were not typed ('' = none). Answers once. */
+  function takeLeftover() {
+    const rest = lastCommitted.startsWith(typedSource) ? lastCommitted.slice(typedSource.length).trim() : '';
+    typedSource = lastCommitted;
+    return rest;
   }
 
   /** Pause (abortOnInput, error, hotkey in tests): erase the marker if focus is unchanged, then wait for start(). */
@@ -551,7 +622,7 @@ function createLiveTyper(deps) {
   /**
    * THE stop: idempotent, works from starting, listening, paused and idle. Synchronously: state to idle, epoch bump
    * (queued typing and late decode results become no-ops), timers cleared, modifier wait cancelled (its isCancelled
-   * sees the new epoch), hold buffer discarded, injector session ended, clipboard restore flushed now. Then the
+   * sees the new epoch), nothing held is typed any more, injector session ended, clipboard restore flushed now. Then the
    * marker (if any) is erased on the queue. If that has not finished in `stopWatchdogMs`, forceReset().
    * -> Promise<{forced: boolean}>
    */
@@ -576,7 +647,7 @@ function createLiveTyper(deps) {
   /** Resolves when everything queued so far (the final words included) has been sent. */
   const settled = () => queue;
 
-  return { start, onUpdate, drain, settled, abort, stop, state: () => state, held: () => (holding ? Math.max(0, lastCommitted.length - typedSource.length) : 0), _markerDrawn: () => markerDrawn, _session: () => ({ policy, mode, injectMode, pasteSwitched }) };
+  return { start, onUpdate, look, retarget, takeLeftover, drain, settled, abort, stop, state: () => state, held: () => (holding ? Math.max(0, lastCommitted.length - typedSource.length) : 0), _markerDrawn: () => markerDrawn, _session: () => ({ policy, mode, injectMode, pasteSwitched }) };
 }
 
 module.exports = { createLiveTyper, POLL_MS, INJECT_QUIET_MS, HOLD_MAX_CHARS, STOP_WATCHDOG_MS, VK };

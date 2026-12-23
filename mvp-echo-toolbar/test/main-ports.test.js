@@ -77,12 +77,8 @@ function live({ state, foreground, preview } = {}) {
   const calls = [];
   const ipc = createLiveIpc({
     engine: { state: state || { modelId: 'local-fast', engine: 'local' } },
-    ensurePopup: async () => { calls.push('ensure'); return { ok: true }; },
-    showPopupInactive: () => calls.push('show'),
-    sendToPopup: () => calls.push('send'),
     setLiveActive: (v) => calls.push(`active:${v}`),
     ...(foreground ? { foreground } : {}),
-    ...(preview ? { previewEnabled: preview } : {}),
   });
   const handlers = new Map();
   ipc.register({ handle: (c, fn) => handlers.set(c, fn) });
@@ -104,22 +100,5 @@ describe('live:support', () => {
     const r = await h.ask('some-server-model');
     assert.strictEqual(r.emit, 'balanced');
     assert.strictEqual(r.success, true);
-  });
-});
-
-describe('the live preview window switch', () => {
-  const on = { active: true, committed: 'a', tentative: '', seq: 1 };
-  test('off: the popup is not created or shown, partials still go to an open one', async () => {
-    const h = live({ preview: () => false });
-    assert.deepStrictEqual(await h.update(on), { success: true });
-    await h.update({ ...on, active: false });
-    assert.deepStrictEqual(h.calls, ['send', 'send']);
-  });
-  test('on: shown once, as before', async () => {
-    const h = live({ preview: () => true });
-    await h.update(on);
-    await h.update(on);
-    await h.update({ ...on, active: false });
-    assert.deepStrictEqual(h.calls, ['active:true', 'ensure', 'show', 'send', 'ensure', 'send', 'active:false', 'send']);
   });
 });

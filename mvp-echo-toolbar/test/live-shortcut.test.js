@@ -59,7 +59,7 @@ async function loadMain({ t, files = {}, register, boot = true } = {}) {
     focus() {}
     isVisible() { return this.visible; }
     getBounds() { return { x: 0, y: 0, width: 380, height: 300 }; }
-    setPosition() {}
+    setPosition() {} setBounds() {} setAlwaysOnTop() {}
   }
   class Tray {
     constructor() { this.tooltips = []; this.menu = []; h.tray = this; }
@@ -88,9 +88,9 @@ async function loadMain({ t, files = {}, register, boot = true } = {}) {
     Menu: { buildFromTemplate: (x) => x },
     nativeImage: { createFromPath: () => ({}) },
     ipcMain: { handle: (c, fn) => h.handlers.set(c, fn) },
-    screen: { getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }) },
+    screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }), getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }) },
     session: { defaultSession: { setPermissionRequestHandler() {}, webRequest: { onHeadersReceived() {} } } },
-    clipboard: { writeText() {}, readText: () => '' },
+    clipboard: { writeText(s) { h.clip = s; }, readText: () => h.clip || '' },
     net: { fetch: async () => { throw new Error('no network in tests'); } },
   };
   class EngineManager {
@@ -135,7 +135,8 @@ async function loadMain({ t, files = {}, register, boot = true } = {}) {
   const capture = () => h.windows.filter((w) => w.opts.width === 1).at(-1);
   Object.assign(h, {
     app, powerMonitor, capture,
-    popup: () => h.windows.filter((w) => w !== capture()).at(-1),
+    panel: () => h.windows.filter((w) => w.opts.title === 'MVP-Echo live typing').at(-1),
+    panelView: () => h.panel().webContents.sent.filter(([c]) => c === 'live-panel:state').at(-1)[1],
     tooltip: () => h.tray.tooltips.at(-1),
     invoke: (channel, ...args) => h.handlers.get(channel)({}, ...args),
     sent: (channel) => capture().webContents.sent.filter(([c]) => c === channel),
@@ -328,13 +329,12 @@ describe('presses', () => {
 
   test('a live session whose typer is idle (renderer still open) is stopped by the press', async (t) => {
     const h = await loadMain({ t, files: { 'app-config.json': JSON.stringify({ liveTypingEnabled: false }) } });
-    const p = h.invoke('live:update', { active: true, committed: '', tentative: '', seq: 0 });
-    await flush(); h.popup().emit('ready-to-show'); await p;
+    await h.invoke('live:update', { active: true, committed: '', tentative: '', seq: 0 });
+    await flush(); h.panel().emit('ready-to-show'); await flush();
     await h.press(LIVE);
     assert.strictEqual(h.sent('live-shortcut-stop').length, 1);
     assert.strictEqual(h.sent('live-shortcut-toggle').length, 0, 'a stop, not a start');
-    h.popup().visible = true; h.popup().emit('blur');
-    assert.ok(!h.popup().visible, 'liveActive was reset at the stop: hide-on-blur is back');
+    assert.strictEqual(h.panelView().icon, 'processing', 'the panel says so at once');
   });
 
   test('a stop works even when the capture window is not ready (no readiness check on the stop path)', async (t) => {
@@ -391,36 +391,46 @@ describe('presses', () => {
 });
 
 describe('live:update through the real main', () => {
-  test('shows the popup without focus once, keeps it through a blur, and forwards to it', async (t) => {
-    const h = await loadMain({ t });
-    const first = h.invoke('live:update', { active: true, committed: 'zebra', tentative: 'quartz', seq: 1 });
-    await flush();
-    const popup = h.popup();
-    popup.emit('ready-to-show');
-    assert.deepStrictEqual(await first, { success: true });
-    await h.invoke('live:update', { active: true, committed: 'zebra quartz', tentative: '', seq: 2 });
-    assert.strictEqual(popup.shownInactive, 1);
-    assert.ok(popup.visible);
-    popup.emit('blur');
-    assert.ok(popup.visible, 'live suspends hide-on-blur like a countdown');
-    assert.deepStrictEqual(popup.webContents.sent.filter(([c]) => c === 'live:partial').map(([, d]) => d.seq), [1, 2]);
-    await h.invoke('live:update', { active: false, committed: 'zebra quartz', tentative: '', seq: 3 });
-    popup.emit('blur');
-    assert.ok(!popup.visible, 'hide-on-blur is back after the session');
-    assert.ok(!h.logs.some((l) => /zebra|quartz/.test(l)), 'no dictated text in the log');
+  const v = (committed, seq, active = true) => ({ active, committed, tentative: '', seq });
+  async function onPanel(t) {
+    const h = await loadMain({ t, files: { 'app-config.json': JSON.stringify({ liveTypingEnabled: false }) } });
+    await h.invoke('live:update', v('', 0)); await flush();
+    h.panel().emit('ready-to-show'); await flush();
+    return h;
+  }
+
+  test('a session shows the panel without focus, once, and builds no popup; no dictated text in the log', async (t) => {
+    const h = await onPanel(t);
+    assert.deepStrictEqual(await h.invoke('live:update', v('zebra', 1)), { success: true });
+    await h.invoke('live:update', v('zebra quartz', 2)); await flush();
+    assert.strictEqual(h.panel().shownInactive, 1);
+    assert.strictEqual(h.panel().opts.focusable, false);
+    assert.strictEqual(h.windows.length, 2, 'capture window and panel');
+    assert.strictEqual(h.panelView().typed, 'zebra quartz');
+    assert.strictEqual(h.panelView().stopKey, 'Ctrl+Alt+X');
+    await h.invoke('live:update', v('zebra quartz', 3, false)); await flush();
+    assert.strictEqual(h.panelView().icon, 'done');
+    assert.ok(!h.logs.some((l) => /zebra|quartz/.test(l)));
   });
 
-  test('losing the capture window ends the session and gives hide-on-blur back', async (t) => {
-    const h = await loadMain({ t });
-    const p = h.invoke('live:update', { active: true, committed: '', tentative: '', seq: 0 });
-    await flush();
-    const popup = h.popup();
-    popup.emit('ready-to-show');
-    await p;
+  test('the panel\'s Stop ends the session in the capture window', async (t) => {
+    const h = await onPanel(t);
+    const r = await h.handlers.get('live-panel:action')({ sender: h.panel().webContents }, { type: 'stop' });
+    assert.deepStrictEqual(r, { success: true });
+    assert.strictEqual(h.sent('live-shortcut-stop').length, 1);
+  });
+
+  test('losing the capture window ends the session on the panel too', async (t) => {
+    const h = await onPanel(t);
+    await h.invoke('live:update', v('kept', 1));
     h.capture().webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 5 });
     await flush();
-    popup.visible = true;
-    popup.emit('blur');
-    assert.ok(!popup.visible);
+    assert.strictEqual(h.panelView().icon, 'done');
+  });
+
+  test('with the setting off no window is built', async (t) => {
+    const h = await loadMain({ t, files: { 'app-config.json': JSON.stringify({ livePreviewWindow: false }) } });
+    await h.invoke('live:update', v('', 0)); await flush();
+    assert.strictEqual(h.panel(), undefined);
   });
 });

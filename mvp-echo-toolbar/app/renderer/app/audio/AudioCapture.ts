@@ -98,7 +98,7 @@ export class AudioCapture {
   private analyser?: AnalyserNode;
   private dataArray?: Uint8Array<ArrayBuffer>;
   private onAudioLevel?: (level: number) => void;
-  private animationId?: number;
+  private animationId?: ReturnType<typeof setTimeout>;
   private sourceNode?: MediaStreamAudioSourceNode;
 
   // AudioWorklet PCM capture (WebGPU path)
@@ -350,9 +350,6 @@ export class AudioCapture {
     this.sourceNode = this.audioContext.createMediaStreamSource(this.stream);
     this.sourceNode.connect(this.analyser);
 
-    // Start monitoring audio levels
-    this.monitorAudioLevel();
-
     this.mediaRecorder.ondataavailable = (event) => {
       chunks.push(event.data);
       if (DEBUG_AUDIO) console.log(`[AudioCapture] Chunk received: ${event.data.size} bytes (total chunks: ${chunks.length})`);
@@ -368,6 +365,7 @@ export class AudioCapture {
 
     this.mediaRecorder.onstart = () => this.onFirstFrame?.('recorder-start');
     this.mediaRecorder.start();
+    this.monitorAudioLevel(); // after start(): it runs only while the recorder does
     console.log('[AudioCapture] Recording started');
 
     this.captureReadyFired = false;
@@ -454,7 +452,8 @@ export class AudioCapture {
       this.onAudioLevel(level);
 
       if (this.mediaRecorder && this.mediaRecorder.state === 'recording') {
-        this.animationId = requestAnimationFrame(updateLevel);
+        // A timer, not animation frames: this window is never shown.
+        this.animationId = setTimeout(updateLevel, 100);
       }
     };
 
@@ -513,7 +512,7 @@ export class AudioCapture {
   /** Drop one recorder's own parts and leave the mic warm, as stopRawRecording does. */
   private endRecorder(): void {
     this.recorderDone = undefined;
-    if (this.animationId !== undefined) { cancelAnimationFrame(this.animationId); this.animationId = undefined; }
+    if (this.animationId !== undefined) { clearTimeout(this.animationId); this.animationId = undefined; }
     if (this.sourceNode) { this.sourceNode.disconnect(); this.sourceNode = undefined; }
     if (this.audioContext && this.audioContext.state !== 'closed') this.audioContext.close().catch(() => {});
     this.audioContext = undefined;
@@ -1243,7 +1242,7 @@ export class AudioCapture {
     // stopRawRecording() — it would fire against the NEXT recording's stream.
     this.micReleasePending = false;
     if (this.animationId !== undefined) {
-      cancelAnimationFrame(this.animationId);
+      clearTimeout(this.animationId);
       this.animationId = undefined;
     }
 

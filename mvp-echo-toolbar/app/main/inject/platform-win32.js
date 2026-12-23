@@ -125,12 +125,13 @@ function createWin32Platform({ loadKoffi, log = () => {} }) {
 
   function imagePath(a, pid) {
     const h = a.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-    if (!h) return { name: '', elevated: null, probablyElevated: false, tokenError: 0 };
+    if (!h) return { name: '', file: '', elevated: null, probablyElevated: false, tokenError: 0 };
     try {
       let name = '';
+      let file = '';
       const buf = new Uint16Array(1024);
       const size = [1024];
-      if (a.QueryFullProcessImageNameW(h, 0, buf, size)) name = wstr(buf, size[0]).split('\\').pop().toLowerCase();
+      if (a.QueryFullProcessImageNameW(h, 0, buf, size)) { file = wstr(buf, size[0]); name = file.split('\\').pop().toLowerCase(); }
       let elevated = null;
       let probablyElevated = false;
       let tokenError = 0;
@@ -147,7 +148,7 @@ function createWin32Platform({ loadKoffi, log = () => {} }) {
         tokenError = Number(a.GetLastError());
         probablyElevated = true;
       }
-      return { name, elevated, probablyElevated, tokenError };
+      return { name, file, elevated, probablyElevated, tokenError };
     } finally { a.CloseHandle(h); }
   }
 
@@ -188,13 +189,13 @@ function createWin32Platform({ loadKoffi, log = () => {} }) {
     foreground() {
       const a = load();
       const h = a.GetForegroundWindow();
-      if (!h) return { hwnd: '0', pid: 0, processName: '', className: '', focusClassName: '', elevated: null, probablyElevated: false, tokenError: 0 };
+      if (!h) return { hwnd: '0', pid: 0, processName: '', processPath: '', className: '', focusClassName: '', elevated: null, probablyElevated: false, tokenError: 0 };
       const pid = [0];
       const tid = Number(a.GetWindowThreadProcessId(h, pid));
       const cls = new Uint16Array(256);
       const len = a.GetClassNameW(h, cls, 256);
-      const { name, elevated, probablyElevated, tokenError } = imagePath(a, pid[0]);
-      return { hwnd: BigInt(h).toString(16), pid: pid[0], processName: name, className: wstr(cls, len), focusClassName: focusClass(a, tid), elevated, probablyElevated, tokenError };
+      const { name, file, elevated, probablyElevated, tokenError } = imagePath(a, pid[0]);
+      return { hwnd: BigInt(h).toString(16), pid: pid[0], processName: name, processPath: file, className: wstr(cls, len), focusClassName: focusClass(a, tid), elevated, probablyElevated, tokenError };
     },
   };
 }

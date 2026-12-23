@@ -14,7 +14,7 @@
  *    nothing typing.
  *  - While a stopped renderer session is still finishing (its final decode), a press just repeats the stop: a new
  *    session never starts over the old one.
- *  - A hotkey stop of a listening session DRAINS: the typer waits (at most FINISHING_MS) for the final report and
+ *  - A hotkey stop (or the panel's Stop button) of a listening session DRAINS: the typer waits (at most FINISHING_MS) for the final report and
  *    types the rest into the unchanged target window. A second press, any other stop or the lapse ends the wait.
  *  - A start the capture window refuses (`active:false`) or never answers ends the typer as well.
  *
@@ -22,13 +22,14 @@
  */
 
 const START_PENDING_MS = 8000; // a start the renderer never answered (refused, busy) stops counting as a session
-const FINISHING_MS = 5000; // a stopped session that never reported `active:false` stops counting after this
+const FINISHING_MS = 5000; // how long the last words may still be typed into the window after a stop
+const LATE_MS = 180000; // a slow model may still be on the last sentence: until its report comes, no new session may start over it
 
 /**
  * @param {object} d
  * @param {object}   d.typer          live-typer: stop(reason), state()
  * @param {Function} d.sendStop       () tell the capture window to end its live session (and release the mic)
- * @param {Function} [d.setLiveActive] (bool) the popup's hide-on-blur suspension
+ * @param {Function} [d.setLiveActive] (bool) false: a stop was asked for (the line on screen says so)
  * @param {object}   [d.gate]         hotkey gate: reset()
  * @param {Function} [d.setTimer]
  * @param {Function} [d.clearTimer]
@@ -60,13 +61,15 @@ function createLiveControl(d) {
     timer = setTimer(() => {
       timer = null;
       if (draining) {
-        draining = null; rendererOpen = false; confirmed = false;
+        draining = null;
         log('Live: no final report in time; the rest is not typed');
         typer.stop('drain-timeout');
+        arm(LATE_MS, 'late');
         return;
       }
       if (rendererOpen && !confirmed) { stop('start-unanswered'); return; }
-      if (rendererOpen) { log(`Live: no end report from the capture window (${why}); treating the session as over`); }
+      if (rendererOpen && why !== 'late') { arm(LATE_MS, 'late'); return; } // still decoding: its words are to come
+      if (rendererOpen) { log('Live: no end report from the capture window; treating the session as over'); }
       rendererOpen = false; confirmed = false;
     }, ms);
   };
@@ -116,7 +119,7 @@ function createLiveControl(d) {
     if (stopping) { log(`Live: stop requested again (${reason}) while stopping`); return stopping; }
     const typerState = typer.state();
     log(`Live: stop (${reason}); typer=${typerState} renderer=${rendererOpen ? (confirmed ? 'active' : 'starting') : 'none'}`);
-    if (reason === 'hotkey' && confirmed && typer.drain()) {
+    if ((reason === 'hotkey' || reason === 'panel') && confirmed && typer.drain()) {
       try { sendStop(); } catch (e) { log(`Live: could not tell the capture window to stop (${e && e.message})`); }
       arm(FINISHING_MS, 'final decode');
       try { setLiveActive(false); } catch (_e) { /* popup gone */ }
@@ -147,4 +150,4 @@ function createLiveControl(d) {
   return { exists, start, requestStart, onRendererUpdate, rendererLost, stop, onTyperFailed, _renderer: () => ({ rendererOpen, confirmed }) };
 }
 
-module.exports = { createLiveControl, START_PENDING_MS, FINISHING_MS };
+module.exports = { createLiveControl, START_PENDING_MS, FINISHING_MS, LATE_MS };

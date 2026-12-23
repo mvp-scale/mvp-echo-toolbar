@@ -88,6 +88,8 @@
 .tb .or { display: flex; align-items: center; justify-content: space-between; height: 26px; padding: 0 10px; font-size: 12px; }
 .tb .or + .or { margin-bottom: 6px; }
 .tb .or .field { width: 170px; }
+.tb .or .reset { margin-left: auto; margin-right: 8px; border: 0; background: none; padding: 1px 4px; font-size: 10px; color: var(--blue); cursor: pointer; }
+.tb .or .reset:hover { text-decoration: underline; }
 .tb .or-note { padding: 0 10px; }
 .tb .field { border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; font-family: inherit; font-size: 10px; background: #fff; color: #000; max-width: 300px; }
 .tb .form input::placeholder { color: #757575; }

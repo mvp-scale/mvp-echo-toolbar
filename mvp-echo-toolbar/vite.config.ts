@@ -72,6 +72,7 @@ export default defineConfig(({ command }) => ({
         main: path.resolve(__dirname, 'app/renderer/index.html'),
         popup: path.resolve(__dirname, 'app/renderer/popup.html'),
         welcome: path.resolve(__dirname, 'app/renderer/welcome.html'),
+        panel: path.resolve(__dirname, 'app/renderer/panel.html'),
       },
       output: { assetFileNames: pinOrtWasm },
     },

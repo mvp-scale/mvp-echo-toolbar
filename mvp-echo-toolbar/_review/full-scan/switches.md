@@ -25,6 +25,7 @@ The capture window also logs `CaptureApp: switches off in this window: <names|no
 | `quitAbortDownloads` | `--no-quit-abort-downloads` | `MVP_NO_QUIT_ABORT_DOWNLOADS` | Quit does not abort downloads or remove their .part files. |
 | `forceHighPerformanceGpu` | `--no-force-high-performance-gpu` | `MVP_NO_FORCE_HIGH_PERFORMANCE_GPU` | Chromium's own GPU choice stands; on a hybrid laptop the integrated GPU may be picked (documented switch, untested for WebGPU in Electron 43). |
 | `pressWarning` | `--no-press-warning` | `MVP_NO_PRESS_WARNING` | No warning when the capture window does not confirm a hotkey press (MP-05). |
+| `panelNoFocus` | `--no-panel-no-focus` | `MVP_NO_PANEL_NO_FOCUS` | The live panel is an ordinary window: a click on it takes the focus, and typing waits until you click back into your app. |
 | master | `--no-automatic` | `MVP_NO_AUTOMATIC` | Every switch above is off. Opt-ins are not turned on or off by it. |
 
 ## Off is not always harmless

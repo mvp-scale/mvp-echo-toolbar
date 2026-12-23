@@ -1,0 +1,89 @@
+/* The live line. The page fills a real OS window; Windows only rounds its corners. The five tones are the toolbar icon's
+   (scripts/generate-tray-icons.js). */
+:root {
+  color-scheme: light;
+  --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", Selawik, "Noto Sans", system-ui, sans-serif;
+  --bg: #F9F9F9; --line: #00000038; --text: #000000E4; --text-2: #0000009E; --btn: #FFFFFF; --btn-hover: #EDEDED; --btn-down: #E2E2E2; --btn-line: #00000026; --warn: #A34700;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1F2124; --line: #FFFFFF38; --text: #FFFFFF; --text-2: #FFFFFFA8; --btn: #35383D; --btn-hover: #42464C; --btn-down: #2C2F33; --btn-line: #FFFFFF1F; --warn: #FF9A3C;
+}
+* { box-sizing: border-box; }
+html, body, #panel-root { height: 100%; margin: 0; overflow: hidden; }
+body { background: var(--bg); color: var(--text); font: 14px/20px var(--font); user-select: none; cursor: default; }
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; margin: 0; cursor: default; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+#panel { position: relative; height: 100%; overflow: hidden; background: var(--bg); touch-action: none; --tone: #ea4335; }
+#panel[data-icon="paused"], #panel[data-icon="processing"] { --tone: #f57c00; }
+#panel[data-icon="done"] { --tone: #34a853; }
+#panel[data-icon="error"] { --tone: #9aa0a6; }
+/* A thin line all round, so it shows on any background it is put on. */
+#panel::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--line); border-radius: 8px; pointer-events: none; z-index: 2; }
+#panel.docked::after { border-radius: 0; }
+#panel.inbar::after { border-radius: 4px; }
+
+.band { position: relative; height: 100%; display: flex; align-items: center; gap: 8px; padding: 0 4px 0 7px; white-space: nowrap; }
+.p-icon { flex: none; display: flex; }
+.state rect { transition: fill 167ms linear; }
+.p-app { flex: none; width: 16px; height: 16px; display: grid; place-items: center; border-radius: 3px; background: var(--btn); font-size: 10px; font-weight: 600; line-height: 1; }
+.p-app img { display: block; }
+.p-app:has(img) { background: none; }
+
+/* the words: everything that is left */
+.p-words { flex: 1 1 0; min-width: 0; font-size: var(--fs); line-height: var(--lh); max-height: calc(var(--lines) * var(--lh)); overflow: hidden auto; scrollbar-width: none; }
+.p-words::-webkit-scrollbar { display: none; }
+.p-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ten { color: var(--text-2); }
+.p-message { display: block; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; }
+[data-icon="error"] .p-message { color: var(--text); }
+/* one line: the newest words at the right end, older ones fade out at the left */
+[data-lines="one"] .p-words { display: flex; justify-content: flex-end; overflow: hidden; }
+[data-lines="one"] .p-text { flex: none; margin-right: auto; white-space: pre; }
+[data-lines="one"] .p-message { flex: 1 1 0; min-width: 0; }
+[data-lines="one"] .clip:has(.p-text) { -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 28px); mask-image: linear-gradient(90deg, transparent 0, #000 28px); }
+[data-lines="more"] .p-message { white-space: normal; }
+
+.p-fact { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+[data-icon="paused"] .p-fact { color: var(--warn); font-weight: 600; }
+.p-chip { flex: none; height: 20px; padding: 0 8px; border-radius: 10px; border: 1px solid var(--line); color: var(--text-2); font-size: 11px; line-height: 18px; }
+.btn {
+  height: 24px; flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 9px; border-radius: 4px;
+  border: 1px solid var(--btn-line); background: var(--btn); font-size: 12px; transition: background 83ms linear;
+}
+.btn:hover { background: var(--btn-hover); }
+.btn:active { background: var(--btn-down); }
+.btn.square { width: 28px; padding: 0; }
+.btn.quiet { border-color: transparent; background: transparent; color: var(--text-2); }
+.btn.quiet:hover { background: var(--btn-hover); }
+.btn .label { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+
+/* what gives way when it is narrow (PanelApp.tsx, DROPS) */
+.band[data-drop*="c"] .p-chip, .band[data-drop*="l"] .label, .band[data-drop*="f"] .p-fact, .band[data-drop*="h"] #p-here, .band[data-drop*="a"] .p-app { display: none; }
+.band[data-drop*="l"] #p-here { width: 28px; padding: 0; }
+
+/* the same parts, stacked: a text column at the side of the screen */
+[data-kind="column"] .band { flex-wrap: wrap; align-content: flex-start; align-items: center; padding: 6px 8px; row-gap: 6px; }
+[data-kind="column"] .p-words { order: 5; flex: 1 0 100%; height: calc(100% - 36px); max-height: none; padding: 2px 4px; }
+[data-kind="column"]:has(#p-here) .p-words { height: calc(100% - 66px); }
+[data-kind="column"] .p-fact { flex: 1 1 0; text-align: right; max-width: none; }
+[data-kind="column"] :is(#p-stop, #p-close) { margin-left: auto; }
+[data-kind="column"] .p-fact ~ :is(#p-stop, #p-close) { margin-left: 0; }
+[data-kind="column"] #p-here { order: 6; flex: 1 0 100%; }
+[data-kind="column"] .p-chip { display: none; }
+
+/* the voice, along the bottom edge: on the taskbar's own line when it sits there */
+.meter { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; pointer-events: none; z-index: 3; }
+.meter i { position: absolute; inset: 0; background: var(--tone); transform-origin: left; transform: scaleX(var(--lvl, 0)); transition: transform 90ms linear; }
+[data-icon="paused"] .meter i { background: repeating-linear-gradient(90deg, var(--tone) 0 6px, transparent 6px 12px); }
+
+.edge { position: absolute; z-index: 4; }
+.edge[data-edge="l"] { left: 0; top: 0; bottom: 0; width: 5px; cursor: ew-resize; }
+.edge[data-edge="r"] { right: 0; top: 0; bottom: 0; width: 5px; cursor: ew-resize; }
+.edge[data-edge="t"] { top: 0; left: 5px; right: 5px; height: 4px; cursor: ns-resize; }
+.edge[data-edge="b"] { bottom: 0; left: 5px; right: 5px; height: 4px; cursor: ns-resize; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}

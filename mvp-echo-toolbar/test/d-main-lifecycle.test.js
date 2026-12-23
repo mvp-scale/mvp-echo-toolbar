@@ -78,8 +78,10 @@ async function loadMain({ t, argv = [], gotLock = true, files = {}, register, tm
     destroy() { if (this.destroyed) return; this.destroyed = true; this.emit('closed'); }
     close() { this.destroy(); }
     show() { this.visible = true; }
-    hide() { this.visible = false; }
-    focus() {}
+    showInactive() { this.visible = true; }
+    hide() { this.visible = false; this.focused = false; }
+    focus() { this.focused = true; }
+    isFocused() { return !!this.focused; }
     isVisible() { return this.visible; }
     getBounds() { return { x: 0, y: 0, width: 380, height: 300 }; }
     setPosition() {}
@@ -521,6 +523,20 @@ describe('MP-12 — the failures that stop a tray app are observed', () => {
     await h.invoke('tray:update-state', 'ready');
     await h.tick(60_000);
     assert.strictEqual(win.webContents.forced, 1);
+  });
+
+  test('the countdown popup never takes the focus, and goes away with the countdown unless the user is in it', async (t) => {
+    const h = await loadMain({ t });
+    const asking = h.invoke('countdown:update', { active: true }); await flush();
+    const popup = h.windows.find((w) => w.opts.width === 380);
+    popup.emit('ready-to-show'); await asking;
+    assert.ok(popup.visible && !popup.focused);
+    assert.strictEqual(popup.opts.type, 'toolbar', 'a tool window: Windows does not tie it to one virtual desktop');
+    await h.invoke('countdown:update', { active: false });
+    assert.ok(!popup.visible);
+    await h.invoke('countdown:update', { active: true }); popup.focus();
+    await h.invoke('countdown:update', { active: false });
+    assert.ok(popup.visible);
   });
 
   test('a crashed popup is discarded and no longer blocks hide-on-blur', async (t) => {

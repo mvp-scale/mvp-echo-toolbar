@@ -39,7 +39,7 @@ const matchAll = (src, re) => [...src.matchAll(re)].map((m) => m[1]);
 // ── The three lists ────────────────────────────────────────────────────────
 
 const HANDLER_SOURCES = [
-  'app/main/main-simple.js', 'app/main/model-ipc.js', 'app/main/model-selection.js', 'app/main/live-ipc.js', 'app/main/gpu-record.js', 'app/stt/engine-manager.js',
+  'app/main/main-simple.js', 'app/main/model-ipc.js', 'app/main/model-selection.js', 'app/main/live-ipc.js', 'app/main/live-panel-window.js', 'app/main/gpu-record.js', 'app/stt/engine-manager.js',
 ];
 
 const handlers = new Set(
@@ -47,6 +47,8 @@ const handlers = new Set(
 );
 
 const preloadSrc = read('app/preload/preload.js');
+/** The live panel has a preload of its own, with nothing but its own channels. */
+const panelPreloadSrc = read('app/preload/panel-preload.js');
 
 /** The allowlist array in preload's `electron` bridge. */
 const allowlist = new Set(
@@ -57,7 +59,7 @@ const allowlist = new Set(
 );
 
 /** Channels preload itself invokes on the renderer's behalf (electronAPI bridge). */
-const preloadInvokes = new Set(matchAll(preloadSrc, /ipcRenderer\.invoke\(\s*['"]([^'"]+)['"]/g));
+const preloadInvokes = new Set([preloadSrc, panelPreloadSrc].flatMap((src) => matchAll(src, /ipcRenderer\.invoke\(\s*['"]([^'"]+)['"]/g)));
 
 /** Channels the renderer invokes directly through the allowlisted bridge. */
 const rendererInvokes = new Set(
@@ -143,6 +145,7 @@ describe('IPC contract — no handler without a caller', () => {
     const dead = [...handlers].filter((channel) =>
       !NO_CONTROL.channels.includes(channel)
       && !new RegExp(`['"\`]${channel}['"\`]`).test(sources)
+      && !panelPreloadSrc.includes(`invoke('${channel}'`)
       && !methods.some((m) => m.channels.includes(channel) && used(m.name)));
 
     assert.deepStrictEqual(dead, [], `handled but never invoked: ${dead.join(', ')}`);
@@ -264,10 +267,15 @@ describe('IPC contract - live transcribe', () => {
   });
 
   test('the pushes main sends are the ones preload listens for, and presses are acknowledged', () => {
-    assert.strictEqual(CHANNELS.PARTIAL, 'live:partial');
     assert.strictEqual(CHANNELS.TOGGLE, 'live-shortcut-toggle');
-    assert.match(preloadSrc, /onLivePartial[\s\S]*?ipcRenderer\.on\('live:partial'/);
     assert.match(preloadSrc, /onLiveShortcutToggle[\s\S]*?ipcRenderer\.on\('live-shortcut-toggle'[\s\S]*?capture:toggle-received/);
+  });
+
+  test('the live panel: its page can reach its own channels only, and main pushes what it listens for', () => {
+    const main = read('app/main/live-panel-window.js');
+    assert.deepStrictEqual([...new Set(matchAll(panelPreloadSrc, /'(live-panel[^']*)'/g))].sort(),
+      ['live-panel:action', 'live-panel:get-state', 'live-panel:level', 'live-panel:state']);
+    for (const c of ['live-panel:state', 'live-panel:level']) assert.ok(main.includes(`send('${c}'`), c);
   });
 
   test('the live stop push: main sends live-shortcut-stop, preload listens for exactly that channel', () => {

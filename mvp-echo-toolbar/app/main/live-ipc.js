@@ -24,10 +24,8 @@
  *           code?: string, reason?: string}
  *   liveUpdate(v)                capture -> main. Channel `live:update`.
  *       v = {active: boolean, committed: string, tentative: string, seq: integer}  -> {success}
- *       First `active: true` of a session shows the popup WITHOUT focus (showInactive) and
- *       suspends its hide-on-blur; `active: false` resumes it. Forwarded to the popup as
- *       `live:partial`. Text is never logged.
- *   onLivePartial(cb)            main -> popup. Channel `live:partial`, payload = v above. Returns unsubscribe.
+ *       Main shows it on the live panel (live-panel-window.js). Text is never logged.
+ *   liveLevel(value)             capture -> main. Channel `live:level`, 0..1, at most 10 per second: the panel's meter.
  *   getLiveHotkeyStatus()        popup -> main. Channel `hotkey:get-live-status`
  *       -> {label: string, registered: boolean, reason: string|null}
  *       (`hotkey:get-status` is unchanged.) Also on the `electron.ipcRenderer` allowlist.
@@ -61,7 +59,6 @@ const CHANNELS = Object.freeze({
   TRANSCRIBE_CHUNK: 'live:transcribe-chunk',
   UPDATE: 'live:update',
   SUPPORT: 'live:support',
-  PARTIAL: 'live:partial',
   TOGGLE: 'live-shortcut-toggle',
   STOP: 'live-shortcut-stop',
   HOTKEY_STATUS: 'hotkey:get-live-status',
@@ -120,28 +117,20 @@ function validateUpdate(data) {
  * @param {object}   deps.engine           EngineManager (or a stand-in): `processPcm`, `state`
  * @param {object}   [deps.registry]       default: the shipped registry (`get(id)`)
  * @param {Function} [deps.loadability]    (row) -> {ok, code?, reason?}; default: the registry's, record ignored
- * @param {Function} deps.ensurePopup      async () -> {ok: true, created?: boolean} | {ok: false, reason}
- * @param {Function} deps.showPopupInactive  () shows the popup without focus
- * @param {Function} deps.sendToPopup      (channel, payload)
- * @param {Function} [deps.setLiveActive]  (boolean) suspends / resumes the popup's hide-on-blur
+ * @param {Function} [deps.setLiveActive]  (boolean) a live session holds audio in the capture window
  * @param {Function} [deps.isQuitting]
  * @param {Function} [deps.onLiveUpdate]   (validatedUpdate) called after validation; errors swallowed, text never logged
  * @param {Function} [deps.foreground]       () -> the foreground window info (the injector's), may be async
- * @param {Function} [deps.previewEnabled]   () -> false: the popup does not show itself during live typing
  * @param {Function} [deps.log]
  */
 function createLiveIpc(deps) {
   const {
     engine,
     registry = require('../stt/model-registry'),
-    ensurePopup,
-    showPopupInactive,
-    sendToPopup,
     setLiveActive = () => {},
     isQuitting = () => false,
     onLiveUpdate = null,
     foreground = () => null,
-    previewEnabled = () => true,
     log = () => {},
   } = deps;
   if (!engine) throw new Error('createLiveIpc: engine is required');
@@ -153,8 +142,6 @@ function createLiveIpc(deps) {
   });
 
   let sessionOpen = false;
-  /** Whether this live session may show the popup (read once, at its start); null between sessions. */
-  let preview = null;
   let chunksInFlight = 0;
 
   /**
@@ -225,38 +212,24 @@ function createLiveIpc(deps) {
     if (isQuitting()) return { success: false, error: 'app is quitting' };
     const v = validateUpdate(data);
     if (!v) return { success: false, error: 'invalid live update' };
-    if (onLiveUpdate) {
-      try { Promise.resolve(onLiveUpdate(v)).catch(() => {}); } catch (_e) { /* typing is best-effort */ }
-    }
-
-    if (v.active && preview === null) preview = previewEnabled() !== false;
-    if (!v.active) preview = null;
-    if (v.active && preview) {
-      const first = !sessionOpen;
-      if (first) {
-        sessionOpen = true;
-        setLiveActive(true);
-        log('Live: session started');
-      }
-      // Every active update: a popup that was closed mid-session is rebuilt.
-      const ready = await ensurePopup();
-      if (!ready || !ready.ok) {
-        if (first) { sessionOpen = false; setLiveActive(false); }
-        const reason = (ready && ready.reason) || 'popup unavailable';
-        log(`Live: popup unavailable (${reason})`);
-        return { success: false, error: reason };
-      }
-      if (first || ready.created) {
-        try { showPopupInactive(); } catch (e) { log(`Live: could not show the popup: ${errText(e)}`); }
-      }
-    } else if (!v.active && sessionOpen) {
-      sessionOpen = false;
-      setLiveActive(false);
-      log('Live: session ended');
-    }
-
-    try { sendToPopup(CHANNELS.PARTIAL, v); } catch (_e) { /* popup going away */ }
+    if (v.active && !sessionOpen) {
+      sessionOpen = true;
+      setLiveActive(true);
+      log('Live: session started');
+    } else if (!v.active && sessionOpen) end();
+    tell(v);
     return { success: true };
+  }
+
+  function end() {
+    sessionOpen = false;
+    setLiveActive(false);
+    log('Live: session ended');
+  }
+
+  function tell(v) {
+    if (!onLiveUpdate) return;
+    try { Promise.resolve(onLiveUpdate(v)).catch(() => {}); } catch (_e) { /* typing and the panel are best-effort */ }
   }
 
   /** The registry's answer about how a model decodes (one code path: registry.capabilitiesFor). Pure: no I/O. */
@@ -285,8 +258,9 @@ function createLiveIpc(deps) {
 
   /** The capture window was lost: whatever session it held is over. */
   function reset() {
-    preview = null;
-    if (sessionOpen) { sessionOpen = false; setLiveActive(false); }
+    if (!sessionOpen) return;
+    end();
+    tell({ active: false, committed: '', tentative: '', seq: 0 }); // blank: what was settled so far is kept
   }
 
   function register(ipcMain) {

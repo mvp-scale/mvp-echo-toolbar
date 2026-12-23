@@ -380,7 +380,7 @@ describe('SettingsPanel — no volume control', () => {
 describe('SettingsPanel — options', () => {
   const CONFIG = (cfg) => ({ 'app-config:get': () => cfg, 'app-config:set': () => ({ success: true }) });
 
-  test('Live preview window is on unless config says otherwise, and saves the flip', async (t) => {
+  test('Show my words on screen is on unless config says otherwise, and saves the flip', async (t) => {
     clock(t);
     const on = await render(SettingsPanel, { ipc: CONFIG({}) });
     assert.strictEqual(liveSwitch(on.ui).props['aria-checked'], true);
@@ -483,29 +483,15 @@ describe('PopupApp — live transcribe', () => {
     }
   });
 
-  test('partial text replaces the transcript while live runs, settled and tentative apart, and goes away when it ends', async () => {
-    let push;
-    const { ui } = await render(PopupApp, {
-      ipc: live({ label: 'Ctrl+Alt+X', registered: true, reason: null }).ipc,
-      api: { onLivePartial: (cb) => { push = cb; return () => {}; } },
-    });
-    assert.strictEqual(ui.all((n) => n.props['data-testid'] === 'live-transcript').length, 0);
-    push({ active: true, committed: 'hello there', tentative: 'my fri', seq: 2 });
-    await settle();
-    const view = ui.one((n) => n.props['data-testid'] === 'live-transcript', 'live view');
-    assert.match(ui.text(view), /hello there my fri/);
-    const grey = ui.all((n) => n.tag === 'span' && ui.text(n) === 'my fri', view);
-    assert.strictEqual(grey.length, 1, 'the tentative words are their own element');
-    push({ active: false, committed: 'hello there my friend', tentative: '', seq: 3 });
-    await settle();
+  test('live text is not shown here: it has a panel of its own', async () => {
+    const { ui } = await render(PopupApp, { ipc: live({ label: 'Ctrl+Alt+X', registered: true, reason: null }).ipc });
     assert.strictEqual(ui.all((n) => n.props['data-testid'] === 'live-transcript').length, 0);
   });
+});
 
-  test('before any word, the live view says it is listening', async () => {
-    let push;
-    const { ui } = await render(PopupApp, { api: { onLivePartial: (cb) => { push = cb; return () => {}; } } });
-    push({ active: true, committed: '', tentative: '', seq: 0 });
-    await settle();
-    assert.match(ui.text(), /Listening/);
-  });
+test('Settings: "Reset position" puts the live panel back', async () => {
+  let resets = 0;
+  const { ui } = await render(SettingsPanel, { api: { resetLivePanel: async () => { resets++; } } });
+  ui.one((n) => n.tag === 'button' && ui.text(n) === 'Reset position', 'reset').props.onClick();
+  assert.strictEqual(resets, 1);
 });

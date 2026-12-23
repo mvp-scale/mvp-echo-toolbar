@@ -70,14 +70,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   liveSupport: (modelId) => ipcRenderer.invoke('live:support', modelId),
   // Recorded: how a model decodes a recording (registry data, no waiting on anything else).
   recordedCapabilities: (modelId) => ipcRenderer.invoke('recorded:capabilities', modelId),
-  // Capture -> main: session state and text for the popup (never logged).
+  // Capture -> main: session state and text for the live panel (never logged).
   liveUpdate: (update) => ipcRenderer.invoke('live:update', update),
-  // Main -> popup: the same object, forwarded.
-  onLivePartial: (callback) => {
-    ipcRenderer.removeAllListeners('live:partial');
-    ipcRenderer.on('live:partial', (_event, data) => callback(data));
-    return () => ipcRenderer.removeAllListeners('live:partial');
-  },
+  // Capture -> main: the microphone level, 0..1, for the live panel's meter.
+  liveLevel: (value) => ipcRenderer.invoke('live:level', value),
+  // Capture -> main: the microphone is live, the moment of the start sound (both keys).
+  micReady: () => ipcRenderer.invoke('capture:mic-ready'),
+  // Settings: the live panel goes back to its place by the clock.
+  resetLivePanel: () => ipcRenderer.invoke('live-panel:reset-position'),
   // Popup: is the live key registered?
   getLiveHotkeyStatus: () => ipcRenderer.invoke('hotkey:get-live-status'),
 

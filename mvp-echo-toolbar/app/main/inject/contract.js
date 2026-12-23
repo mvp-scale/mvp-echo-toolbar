@@ -19,7 +19,8 @@
  *     foreground()          // -> ForegroundInfo
  *   }
  *   ForegroundInfo = { hwnd: string (hex string, stable id for "same window"), pid: number, processName: string
- *                      (lowercase exe, e.g. windowsterminal.exe), className: string
+ *                      (lowercase exe, e.g. windowsterminal.exe), processPath: string (full path, for the icon; never
+ *                      logged), className: string
  *                      (ConsoleWindowClass = legacy conhost, CASCADIA_HOSTING_WINDOW_CLASS = Windows Terminal),
  *                      elevated: boolean | null (null = could not tell) }
  *
