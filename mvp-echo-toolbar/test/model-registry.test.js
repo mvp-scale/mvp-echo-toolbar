@@ -94,7 +94,9 @@ describe('shipped registry', () => {
   test('ship rule: every ready row (CPU or GPU) has a real-run record with a silence proof; every other shown row says it is unproven', () => {
     for (const r of reg.list().filter((x) => x.status === 'ready')) {
       const e = r.evidence;
-      const logs = e && e.kind === 'maintainer-logs' && fs.existsSync(path.join(__dirname, '..', e.source)) && /^real gpu/i.test(e.machine);
+      // The logs live in _review/, which the release to main leaves out: there the record itself has to do.
+      const reviewHere = fs.existsSync(path.join(__dirname, '../_review'));
+      const logs = e && e.kind === 'maintainer-logs' && (!reviewHere || fs.existsSync(path.join(__dirname, '..', e.source))) && /^real gpu/i.test(e.machine);
       // Evidence is produced by `npm run verify-rows` (the one ladder), not written by hand. The one documented
       // exception: a real-GPU run recorded only in the maintainer's logs, until verify-rows runs on a real GPU.
       assert.ok(logs || (e && e.producedBy === 'verify-rows' && typeof e.stamp === 'string' && e.stamp.startsWith('verify-rows-')),
