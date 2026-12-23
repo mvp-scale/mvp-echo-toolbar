@@ -9,6 +9,47 @@ and reports pointer gestures. Start and stop show and hide it; they never move i
 **Evidence.** I read the live path in main, both renderers, the preload, `atomic-json.js`, Electron issue 56379 and
 OpenWhispr PR 3058. MM3 runs are cited where used; the rest is my own reading. Context7 was unavailable.
 
+## 0. Agreed changes after review (these override the text below)
+
+Two independent reviewers, both "build with these changes" (22 Dec 2026). MM3-0027 named the gap left by MM3-0026: the
+unwritten contract, now item 3. MM3-0028 backs item 2 (gate unsure; settled by reading `live-session.ts`).
+
+1. **Any end ends it.** In `live` or `finishing`, every `active:false` ends the phase; a blank one keeps the settled
+   words. Blank ends are ignored only in `idle` and `stopped`. `stopRequested` does nothing unless the phase is `live`.
+2. **A start is `active:true` with `seq === 0`.** Any other active report is a late partial and never un-closes the
+   window. The 5 s rule (`FINISHING_MS`) is dropped from the preview.
+3. **Contract, fixed before packages 2 and 3 start:**
+   - `live-preview:state` (main to page) and `live-preview:get-state` (page asks): `{phase, committed, tentative}`,
+     phase one of `idle | live | finishing | stopped`. "Listening..." shows only in `live` with no words.
+   - `live-preview:gesture` (page to main): `{type: 'start'|'move'|'end', edge}`, edge one of
+     `'' n s e w ne nw se sw` (`''` = move the window). Main refuses anything else, and any other sender.
+   - `live-preview:close` (page to main); `live-preview:reset-bounds` (Settings to main).
+4. **A lost mouse release cannot leave a gesture open.** Start on button 0 only; `move` only while `buttons & 1`;
+   `end` on `pointerup`, `pointercancel`, `lostpointercapture`, or a move with `buttons === 0`.
+5. **Only a real move saves.** Save at the end only if the pointer moved more than 4 px, so a click never stores a
+   temporarily fitted place. A gesture ended by a start or a hide saves by the same rule; one ended by a display
+   change or a crash does not.
+6. **`fit()` runs on every move,** not only at the end, so nothing jumps on release.
+7. **Owner checks added:** quit and reopen, same place and size; and in check 3, flick an edge outward, let go outside
+   the window, move back over it: it must not follow. One missed first click is not a reason to use the fallback.
+8. **Small:** the x sits above the resize handles and the text is inset 6 px (handles covered the scrollbar); keep
+   `role="status"`; also update the `screen` stubs in `l3-main-harness.js:124`, `live-shortcut.test.js:91` and the test
+   at `live-shortcut.test.js:329-338`.
+
+9. **Anchoring (owner's request, 22 Dec).** Dropped within 24 px of an edge, a corner or the centre line, the window lines
+   up there with a 12 px margin and stays anchored: it follows that spot through start, stop, restart and a screen or
+   scaling change. Dragged past an edge counts as at the edge, so it snaps during the drag and
+   never jumps on release. Dropped anywhere else it stays free, as before. A thin blue line shows the anchor during a drag.
+   - Only `preview-bounds.js` does the maths: the record gains `ax` and `ay`, each `start | center | end | null`. `fit()`
+     places an anchored axis from the work area; `applyGesture` clears the anchors on a move and never snaps during a
+     resize. `sanitize` drops unknown anchors; `home()` is bottom centre (`center`, `end`). The page only draws the line.
+   - The screen is still the one holding most of the saved rectangle; never store `Display.id` (not stable over restarts).
+   - Tests: bottom right stays bottom right on a larger and a smaller area; dragging away releases; a resize never
+     moves the window; `fit(fit(r))` equals `fit(r)`. Package 3 saves `fit`'s result unchanged.
+   - Working reference: the mockup. MM3-0030 prefers snapping inside `fit()` (0.98), unsure that nothing else changes (0.52).
+   - Left out: a docked bar that reserves screen space (needs native Windows code, one screen edge, pushes other windows
+     aside), a menu of preset spots, following the text cursor.
+
 ## 1. Behaviour
 
 `=` no change. `n/a` cannot happen, with the reason. **Se** is not a resting state: the window hides at once. **P** = the
@@ -136,7 +177,7 @@ gate still fails on an unnamed gap rated medium (0.43), which was not drilled.
 - Auto-hide timer after stop.
 - Selecting or copying text in the preview: the final text is already on the clipboard and in the tray popup.
 - Bringing the preview back mid-session after x: it returns at the next start.
-- Snap to edges, per-screen memory, keyboard move and resize.
+- Per-screen memory, keyboard move and resize.
 - Handing focus back to the user's app in the fallback mode.
 - Any change to `live-control.js` or `live-typer.js`: held words and the untyped tail behave as today.
 - `liveAbortOnInput` on (default off): a press on the preview pauses typing, like any other press.
