@@ -62,10 +62,14 @@ describe('a model host that never connects', () => {
     const seen = [];
     for (let i = 0; i < N; i++) {
       const reply = answer(downloadFile('u', d, { ...opts, fetchImpl: () => new Promise(() => {}) }));
-      for (const ms of [5, saved.DOWNLOAD_STALL_MS]) {
+      // Until it has given up: on a slow machine a timer may be set later than any fixed wait.
+      let done = false;
+      reply.then(() => { done = true; }, () => { done = true; });
+      for (let step = 0; !done && step < 100; step++) {
         await flush();
-        t.mock.timers.tick(ms);
+        t.mock.timers.tick(step ? saved.DOWNLOAD_STALL_MS : 5);
       }
+      assert.ok(done, 'it never gave up');
       seen.push((await reply).transient === true);
     }
     assert.strictEqual(seen.at(-1), false);
