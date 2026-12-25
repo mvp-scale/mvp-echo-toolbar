@@ -126,6 +126,20 @@ describe('CPU path: an empty result keeps the last transcription (UX-03)', () =>
     assert.strictEqual(res.success, true);
     assert.strictEqual(m.getLastTranscription().text, 'previous words');
   });
+
+  test('"uh" and "um" are removed from English, in the reply and the popup; other languages are untouched', async () => {
+    const { m } = manager(S.createState());
+    m._needsWavConversion = () => false;
+    const say = async (text, language) => {
+      m._adapterForModel = () => ({ transcribe: async () => ({ text, language, processingTime: 1 }) });
+      return (await m.processAudio(new Uint8Array([1]), { model: 'local-fast' })).text;
+    };
+    assert.strictEqual(await say('Um, send the uh invoice.', 'en'), 'Send the invoice.');
+    assert.strictEqual(m.getLastTranscription().text, 'Send the invoice.');
+    assert.strictEqual(await say('Um.', undefined), '');
+    assert.strictEqual(m.getLastTranscription().text, 'Send the invoice.');
+    assert.strictEqual(await say('Wir treffen uns um acht.', 'de'), 'Wir treffen uns um acht.');
+  });
 });
 
 describe('webgpu:model-ready names the model that loaded (WP3)', () => {

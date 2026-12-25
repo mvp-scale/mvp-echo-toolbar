@@ -12,6 +12,7 @@
  *
  * Pure: no React, DOM or Electron. CaptureApp supplies the effects.
  */
+import { removeFillers } from '../../stt/filler-words.mjs';
 
 // ── Silence trimming (Parakeet is VAD-sensitive) ──
 // threshold kept BELOW the silent-capture gate (0.005) so a quiet-but-real
@@ -182,6 +183,8 @@ export async function runRecordingJob(job: RecordingJob, deps: JobDeps): Promise
         console.warn('CaptureApp: empty result for real audio — retrying once');
         result = await deps.transcribePcm(expendableCopy(job.pcm), rate);
       }
+      // After the retry check: a lone "um" is not a blank decode. (The engine path is cleaned in main.)
+      if (result.text) result = { ...result, text: removeFillers(result.text) };
     } else {
       result = await deps.processAudio(job.webm!, { model: job.plan.modelId, language: job.language });
     }

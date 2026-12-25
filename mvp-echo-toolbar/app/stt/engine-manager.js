@@ -685,6 +685,12 @@ class EngineManager {
         }
       }
 
+      // English only: a server may answer in another language, where "um" is a word.
+      if (result.text && /^en/i.test(result.language || 'en')) {
+        const { removeFillers } = await import('./filler-words.mjs');
+        result = { ...result, text: removeFillers(result.text) };
+      }
+
       // "Nothing heard" leaves the previous result recallable, like the clipboard.
       if (result.text?.trim()) {
         this.lastTranscription = result.text;

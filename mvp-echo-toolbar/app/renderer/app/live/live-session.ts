@@ -13,6 +13,7 @@
 import type { LiveConfig } from './live-config';
 import { createLiveEmitter } from './local-agreement';
 import { VAD_FRAME, VAD_RATE, type Vad } from './vad';
+import { removeFillers } from '../../../stt/filler-words.mjs';
 
 export type ChunkResult =
   | { ok: true; text: string }
@@ -60,6 +61,8 @@ function exactly(pcm: Float32Array, n: number): Float32Array {
 export function createLiveSession(d: LiveSessionDeps): LiveSession {
   const cfg = d.cfg;
   const emitter = createLiveEmitter(cfg.emit);
+  /** The released words without "uh" and "um". The emitter itself keeps them: it counts the model's words. */
+  const spoken = () => removeFillers(emitter.text(), { appendOnly: true });
   const speech: boolean[] = []; // one entry per VAD frame, from the start of the session
   let vadFed = 0; // samples handed to the VAD (including the partial frame held back)
   let held = new Float32Array(0);
@@ -85,8 +88,8 @@ export function createLiveSession(d: LiveSessionDeps): LiveSession {
   const safeLog = (line: string) => { try { d.log(line); } catch { /* logging must not break the session */ } };
 
   function publish(isActive: boolean) {
-    const tentative = isActive ? lastWords.slice(emitter.released()).join(' ') : '';
-    try { d.publish({ active: isActive, committed: emitter.text(), tentative, seq }); } catch { /* the view is best-effort */ }
+    const tentative = isActive ? removeFillers(lastWords.slice(emitter.released()).join(' ')) : '';
+    try { d.publish({ active: isActive, committed: spoken(), tentative, seq }); } catch { /* the view is best-effort */ }
   }
 
   const readLive: Read16k = async (fromS, toS) => {
@@ -294,7 +297,7 @@ export function createLiveSession(d: LiveSessionDeps): LiveSession {
     }
     if (!aborted && lastWords.length) { emitter.commit(lastWords); lastWords = []; }
     active = false;
-    const text = aborted ? '' : emitter.text();
+    const text = aborted ? '' : spoken();
     if (!aborted) publish(false);
     return { text, chunks, failedChunks: failed };
   }
@@ -308,7 +311,7 @@ export function createLiveSession(d: LiveSessionDeps): LiveSession {
     stop(f) {
       stopPromise ??= doStop(f).catch(() => {
         active = false;
-        return { text: aborted ? '' : emitter.text(), chunks, failedChunks: failed + 1 };
+        return { text: aborted ? '' : spoken(), chunks, failedChunks: failed + 1 };
       });
       return stopPromise;
     },

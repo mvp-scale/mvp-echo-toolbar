@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en" data-theme="light"><head><meta charset="utf-8"><title>Polish, simplified: mock-up</title>
+<style>
+:root{--page:#e9edf3;--ink:#1b1f27;--ink2:#5a6270;--bg:#fff;--bar:#fafafa;--fg:#252525;--mfg:#737373;--line:#e5e5e5;--hover:#f3f3f3;--blue:#1a4bff;--blue-t:#1a4bff;--ok:#15803d;--okbg:#dcfce7;--field:#fff;--seg:#e2e8f0;--segfg:#0f172a;--off:#cbd5e1;--lbg:#f9f9f9;--lline:#00000038;--ltext:#000000e4;--ltext2:#0000009e;--btn:#fff}
+[data-theme=dark]{--page:#11141a;--ink:#eef1f6;--ink2:#a2abba;--bg:#1f2124;--bar:#26292d;--fg:#f2f2f2;--mfg:#a3a8b0;--line:#3a3e44;--hover:#2b2e33;--blue:#3d66ff;--blue-t:#8ea6ff;--ok:#5fd68a;--okbg:#173a25;--field:#17191c;--seg:#3a4048;--segfg:#fff;--off:#555b64;--lbg:#1f2124;--lline:#ffffff38;--ltext:#fff;--ltext2:#ffffffa8;--btn:#35383d}
+*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--ink);font:14px/1.45 'Segoe UI',Selawik,'Noto Sans',system-ui,sans-serif}
+button{font:inherit;color:inherit;cursor:pointer}button:focus-visible,input:focus-visible{outline:2px solid var(--blue-t);outline-offset:1px}
+main{width:1240px;margin:0 auto;padding:26px 0 30px}
+header{display:flex;align-items:center}h1{font-size:22px;margin:0;font-weight:600}header button{margin-left:auto;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:6px;padding:5px 12px}
+.try{display:flex;align-items:center;gap:16px;margin:18px 0 24px}
+.key{flex:none;border:1px solid var(--line);border-bottom-width:3px;background:var(--bg);color:var(--fg);border-radius:8px;padding:9px 16px;font-weight:600;user-select:none;touch-action:none}
+.key.down{border-bottom-width:1px;transform:translateY(2px)}
+.key small{display:block;font-weight:400;font-size:11px;color:var(--mfg)}
+.lineb{position:relative;flex:1;height:36px;display:flex;align-items:center;gap:8px;padding:0 5px 0 8px;background:var(--lbg);color:var(--ltext);border:1px solid var(--lline);border-radius:8px;overflow:hidden;white-space:nowrap}
+.lineb .w{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}.lineb .q{color:var(--ltext2)}.lineb .f{font-size:12px;color:var(--ltext2)}
+.lineb .stop{height:24px;border:1px solid var(--lline);background:var(--btn);border-radius:4px;padding:0 10px;font-size:12px}
+.lineb::after{content:"";position:absolute;left:0;bottom:0;height:2px;width:var(--v,0);background:var(--tone);transition:width .1s}
+.grid{display:grid;grid-template-columns:repeat(3,380px);justify-content:space-between;align-items:start}
+h2{font-size:15px;margin:0;font-weight:600}.cap{margin:2px 0 10px;color:var(--ink2);font-size:13px;min-height:38px}
+.tb{width:380px;height:368px;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;overflow:hidden;font-size:12px;line-height:1.4;box-shadow:0 8px 24px #0000001f}
+.title{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);background:var(--bar);font-weight:600}
+.logo{width:16px;height:16px;border-radius:4px;background:var(--blue);display:grid;place-items:center}.logo svg{width:10px;fill:#fff}
+.title .hp{margin-left:auto;width:16px;height:16px;border:1px solid var(--mfg);border-radius:50%;color:var(--mfg);font-size:10px;line-height:14px;text-align:center}.title .cl{color:var(--mfg);font-weight:400}
+.body{flex:1;min-height:0;overflow:auto}
+.new{padding:11px 12px 9px;border-bottom:1px solid var(--line)}
+.txt{display:block;width:100%;text-align:left;border:0;background:none;padding:0;font-size:14px;line-height:1.5;user-select:text}
+.acts{display:flex;align-items:center;gap:14px;margin-top:7px;font-size:11px;min-height:18px}
+.lk{border:0;background:none;padding:0;color:var(--blue-t);font-size:11px}.lk:hover{text-decoration:underline}
+.hint{margin-left:auto;color:var(--mfg)}.done{margin-left:auto;background:var(--okbg);color:var(--ok);border-radius:9px;padding:1px 8px}
+.old{display:block;width:100%;border:0;background:none;text-align:left;padding:7px 12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--mfg);font-size:12px}.old:hover{background:var(--hover);color:var(--fg)}
+.fix{padding:10px 12px;background:var(--bar);border-bottom:1px solid var(--line)}
+.fix form{display:flex;align-items:end;gap:7px}.fix label{flex:1;min-width:0;font-size:10px;color:var(--mfg)}
+.fix input{display:block;width:100%;margin-top:2px;border:1px solid var(--line);background:var(--field);color:var(--fg);border-radius:4px;padding:4px 7px;font:12px 'Segoe UI',system-ui,sans-serif}
+.save{border:0;border-radius:4px;background:var(--blue);color:#fff;font-size:11px;font-weight:600;padding:6px 11px}
+.rules{margin-top:8px}.rule{display:flex;align-items:center;gap:7px;font-size:11px;padding:2px 0}.rule i{font-style:normal;color:var(--mfg)}.rule button{margin-left:auto;border:0;background:none;color:var(--mfg);padding:0 4px}
+.top{display:flex;align-items:center;justify-content:space-between;height:30px;padding:0 10px;border-bottom:1px solid var(--line)}
+.seg span{font-size:10px;color:var(--mfg);padding:2px 9px;border-radius:4px;margin-left:4px}.seg .on{background:var(--seg);color:var(--segfg)}
+.hd{padding:9px 10px 3px;color:var(--mfg);font-size:9px;text-transform:uppercase;letter-spacing:.06em}
+.mr{display:flex;align-items:center;gap:9px;padding:5px 10px}.rad{width:12px;height:12px;border-radius:50%;border:1.5px solid var(--blue-t);background:radial-gradient(var(--blue-t) 45%,transparent 50%)}
+.or{display:flex;align-items:center;justify-content:space-between;min-height:28px;padding:0 10px}.or small{display:block;color:var(--mfg);font-size:10px}.or.nw{padding-top:4px;padding-bottom:6px;box-shadow:inset 3px 0 var(--blue-t)}
+.fld{border:1px solid var(--line);background:var(--field);border-radius:4px;padding:1px 8px;font-size:10px}
+.sw{flex:none;width:28px;height:15px;border:0;border-radius:8px;background:var(--off);position:relative;padding:0}.sw::after{content:"";position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:#fff}.sw.on{background:var(--blue)}.sw.on::after{left:15px}
+.foot{display:flex;align-items:center;gap:5px;padding:6px 10px;border-top:1px solid var(--line);background:var(--bar);font-size:10px;color:var(--ok)}.foot b{width:6px;height:6px;border-radius:50%;background:#4ade80}.foot span{color:var(--mfg);margin-left:10px;padding:2px 6px;border-radius:4px}.foot span.r{margin-left:auto}.foot span.on{background:var(--seg);color:var(--segfg)}
+</style></head><body><main>
+<header><h1>Polish, simplified</h1><button id="theme">Dark</button></header>
+<div class="try"><button class="key" id="key">Ctrl+Alt+Z<small>Tap, or hold to talk</small></button><div class="lineb" id="line" role="status"></div></div>
+<div class="grid">
+<section><h2>1. Clean text</h2><p class="cap">Ums and stammers are gone. Click any text to copy it. “As spoken” gives your exact words back.</p><div class="tb" id="a"></div></section>
+<section><h2>2. My words</h2><p class="cap">“Fix a word” opens here. Fix a name once and it stays fixed.</p><div class="tb" id="b"></div></section>
+<section><h2>3. One new setting</h2><p class="cap">Clean up is on by default. Turn it off to always get your exact words.</p><div class="tb" id="c"></div></section>
+</div></main>
+<script>
+const SAY=["Um, so I I think we should uh send the the invoice to charge bee before Friday.","Can you um move the meeting to three? I I have a call with charge bee at two.","The the demo went well. Uh, they want to start in January."];
+const S={clean:true,rules:[["charge bee","ChargeBee"]],fixA:false,fixB:true,raw:{},copied:null,
+ texts:[SAY[0],"Please review the uh draft and send me your notes by noon.","I had had enough coffee, so we walked to the office.","Thanks, that was very, very helpful.","Book the the room for ten people."]};
+const $=id=>document.getElementById(id),esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// Demo rules only: the real ones need the test set first.
+const ALWAYS=/^(um+|uh+|uhm|erm)$/i,MID=/^(ah|er|hmm)$/i,TWICE=/^(i|the|a|an|and|we)$/i;
+function tidy(t){const out=[];let cap=false;for(const w of t.split(/\s+/).filter(Boolean)){
+  const m=w.match(/^(.*?)([.,!?;:]*)$/),core=m[1],p=m[2],prev=out[out.length-1],start=!prev||/[.!?]$/.test(prev);
+  const shout=core.length>1&&core===core.toUpperCase();
+  if(!shout&&(ALWAYS.test(core)||(MID.test(core)&&!start&&!/[.!?]/.test(p)))){if(/[.!?]/.test(p)&&prev&&!start)out[out.length-1]=prev.replace(/[,;:]$/,'')+p;if(start)cap=true;continue}
+  if(prev&&TWICE.test(core)&&prev.replace(/,$/,'').toLowerCase()===core.toLowerCase()){out[out.length-1]=prev.replace(/,$/,'')+p;continue}
+  out.push(cap?w[0].toUpperCase()+w.slice(1):w);cap=false}return out.join(' ')}
+function words(t){const r=[...S.rules].sort((a,b)=>b[0].length-a[0].length);if(!r.length)return t;
+  const re=new RegExp('(?<![\\w-])('+r.map(x=>x[0].replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')+')(?![\\w-])','gi');
+  return t.replace(re,m=>r.find(x=>x[0].toLowerCase()===m.toLowerCase())[1])}
+const show=t=>words(S.clean?tidy(t):t);
+const title=`<div class="title"><span class="logo"><svg viewBox="0 0 24 24"><path d="M12 2a2 2 0 0 0-2 2v8a2 2 0 0 0 4 0V4a2 2 0 0 0-2-2zM18 12a6 6 0 0 1-12 0H4a8 8 0 0 0 16 0z"/></svg></span>MVP-Echo Toolbar<span class="hp">?</span><span class="cl">✕</span></div>`;
+const foot=on=>`<div class="foot"><b></b>Ready · Parakeet v2 · CPU<span class="r">Debug</span><span class="${on?'on':''}" style="margin-left:2px">Settings</span></div>`;
+function mainView(id){const t=S.texts[0],raw=S.raw[t],changed=show(t)!==t,open=S['fix'+id];
+ return title+`<div class="body"><div class="new"><button class="txt" data-copy="0">${esc(raw?t:show(t))}</button><div class="acts">${changed?`<button class="lk" data-raw>${raw?'Cleaned up':'As spoken'}</button>`:''}<button class="lk" data-fix="${id}" aria-expanded="${open}">Fix a word</button>${S.copied===0?'<span class="done">Copied</span>':'<span class="hint">Click text to copy</span>'}</div></div>`
+ +(open?`<div class="fix"><form data-form><label>When it hears<input name="h" autocomplete="off" placeholder="charge bee"></label><label>Write<input name="w" autocomplete="off" placeholder="ChargeBee"></label><button class="save">Save</button></form><div class="rules">${S.rules.map((r,i)=>`<div class="rule">${esc(r[0])} <i>→</i> <b>${esc(r[1])}</b><button data-del="${i}" aria-label="Remove ${esc(r[0])}">✕</button></div>`).join('')}</div></div>`:'')
+ +S.texts.slice(1,5).map((x,i)=>`<button class="old" data-copy="${i+1}">${S.copied===i+1?'<span class="done" style="margin:0 6px 0 0">Copied</span>':''}${esc(show(x))}</button>`).join('')+`</div>`+foot(false)}
+function render(){$('a').innerHTML=mainView('A');$('b').innerHTML=mainView('B');
+ $('c').innerHTML=title+`<div class="body"><div class="top"><b>Model</b><div class="seg"><span class="on">CPU</span><span>GPU</span><span>Server</span></div></div><div class="hd">CPU</div><div class="mr"><span class="rad"></span>Parakeet v2</div><div class="hd">Options</div><div class="or nw"><span>Clean up my words<small>Removes um, uh and stammers. Never rewords.</small></span><button class="sw ${S.clean?'on':''}" role="switch" aria-checked="${S.clean}" aria-label="Clean up my words" data-clean></button></div><div class="or"><span>Show my words on screen</span><span class="sw on"></span></div><div class="or"><span>Microphone standby</span><span class="fld">30 seconds</span></div></div>`+foot(true)}
+let ct;document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if('copy' in d){S.copied=+d.copy;clearTimeout(ct);ct=setTimeout(()=>{S.copied=null;render()},1300)}
+ else if('raw' in d)S.raw[S.texts[0]]=!S.raw[S.texts[0]];else if('fix' in d)S['fix'+d.fix]=!S['fix'+d.fix];
+ else if('del' in d)S.rules.splice(+d.del,1);else if('clean' in d)S.clean=!S.clean;
+ else if(b.id==='theme'){const k=document.documentElement.dataset.theme!=='dark';document.documentElement.dataset.theme=k?'dark':'light';b.textContent=k?'Light':'Dark';return}else return;render()});
+document.addEventListener('submit',e=>{e.preventDefault();const f=e.target,h=f.h.value.trim(),w=f.w.value.trim();if(!h||!w)return;S.rules=S.rules.filter(r=>r[0].toLowerCase()!==h.toLowerCase());S.rules.push([h,w]);render()});
+// The record key: a press under 0.6 s is a tap, a longer one stops on release.
+let rec=null,downAt=0,n=1,skip=false;
+function line(tone,txt,q,fact,stop){const l=$('line');l.style.setProperty('--tone',tone);l.innerHTML=`<svg viewBox="0 0 24 24" width="20" height="20"><rect width="24" height="24" rx="6" fill="${tone}"/><path fill="#fff" d="M12 5C10.9 5 10 5.9 10 7V12C10 13.1 10.9 14 12 14C13.1 14 14 13.1 14 12V7C14 5.9 13.1 5 12 5ZM16.5 12C16.5 14.5 14.5 16.5 12 16.5C9.5 16.5 7.5 14.5 7.5 12H6C6 15.1 8.5 17.6 11.5 18V19.5H12.5V18C15.5 17.6 18 15.1 18 12H16.5Z"/></svg><span class="w ${q?'q':''}">${esc(txt)}</span><span class="f">${fact||''}</span>${stop?'<button class="stop" id="stop">■ Stop</button>':''}`}
+function start(){const w=SAY[n%SAY.length].split(' ');rec={w,i:0};const step=()=>{if(!rec)return;rec.i=Math.min(rec.i+1,w.length);line('#ea4335',w.slice(0,rec.i).join(' '),false,rec.held?'Let go to finish':'Tap to finish',true);$('line').style.setProperty('--v',20+Math.random()*60+'%')};rec.t=setInterval(step,170);step()}
+function stop(){if(!rec)return;clearInterval(rec.t);const t=rec.w.join(' ');rec=null;n++;S.texts=[t,...S.texts].slice(0,5);S.raw={};$('line').style.setProperty('--v','0');line('#34a853',show(t),false,'Copied');render()}
+const key=$('key');
+key.addEventListener('pointerdown',e=>{key.setPointerCapture(e.pointerId);key.classList.add('down');if(rec){skip=true;stop();return}skip=false;downAt=performance.now();start();setTimeout(()=>{if(rec&&key.classList.contains('down'))rec.held=true},600)});
+key.addEventListener('pointerup',()=>{key.classList.remove('down');if(!skip&&rec&&performance.now()-downAt>=600)stop()});
+key.addEventListener('pointercancel',()=>{key.classList.remove('down');stop()});
+$('line').addEventListener('click',e=>{if(e.target.closest('#stop'))stop()});
+line('#34a853',show(S.texts[0]),false,'Copied');render();
+</script></body></html>
