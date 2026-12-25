@@ -1,4 +1,0 @@
-{"note":"SwiftShader software adapter (Electron 43), NOT a Windows GPU. ort-web 1.30.0 webgpu bundle, 1 thread. Counts only.",
- "wasm":{"loadMs":6471,"ref":{"sec":6.625,"ms":9889,"rtf":1.49,"words":18,"werVsPython":0,"identical":true},"silence":{"words":0}},
- "gpu":{"eps":["webgpu","webgpu","wasm","wasm"],"webgpuDeviceSet":true,"shaderF16":false,"loadMs":5400,"ref":{"ms":589435,"rtf":88.97,"words":18,"werVsPython":0,"identical":true,"encoderMs":588983},"silence":{"words":0,"ms":231294}},
- "notRun":["65 s clip on GPU (split path; ~RTF 80 on software adapter, over an hour)","any real GPU","fp16 (adapter has no shader-f16)"]}
