@@ -1,6 +1,6 @@
 # GO — MVP-Echo Toolbar
 
-_Saved 2026-12-25 · branch `dev` · 3.2.19 released, exe in `dist/` · paths relative to this folder_
+_Saved 2026-12-25 · branch `dev` · 3.2.20 released, exe in `dist/` · paths relative to this folder_
 
 ## Mission
 A local, private voice-to-text toolbar for Windows that is the best in the industry for speed, reliability and ease of use on CPU and GPU. Why: dictate into any window (cmd, browser forms, Windows apps) with models that run on their own hardware.
@@ -10,7 +10,7 @@ A local, private voice-to-text toolbar for Windows that is the best in the indus
    - Intent and rules: `_review/full-scan/panel-v2/ONE-LINE-PLAN.md`; why the taskbar works as it does: `CONSENSUS.md` beside it.
    - Code: `app/main/live-panel-state.js` (what it says; `signal()` mirrors the toolbar icon), `panel-bounds.js` (places; height = lines of text), `live-panel-window.js` (`seat()` = staying on the taskbar), `inject/taskbar-win32.js`, `live-finish.js` (leftover words), `app/renderer/app/panel/`.
    - Local Windows test exe: `scripts/build-win-local.sh` (about 3 min). Real-window check here: `scripts/panel-check-main.js`.
-2. **After 3.2.19, on `dev`, not released: "uh" and "um" are removed everywhere, no setting** (`app/stt/filler-words.mjs`). The owner is testing `dist/MVP-Echo-Toolbar-3.2.19-local.exe`. Why this list, the 25 features users want, and two likely faults (held record key, wrong welcome text): `_review/research/dictation-features-2026-12.md`.
+2. **3.2.20: "uh" and "um" are removed everywhere, no setting** (`app/stt/filler-words.mjs`). **Published 25 Dec as the latest release** (GitHub run 51739028394, built from `main` `f863416`). Not yet confirmed by the owner on Windows with real speech. Why this list, the 25 features users want, and two likely faults (held record key, wrong welcome text): `_review/research/dictation-features-2026-12.md`.
 3. **Known limits, not bugs:** pausing sees windows, not browser tabs or fields; a window opened over the line's place in the taskbar is covered by it; the line is under Start and Search while they are open. Unproven: the owner's jump to another virtual desktop (the tray popup is now a tool window); 125 and 150 % scaling.
 4. **On hold, ask:** a Fable plan and review workflow for polish. **Do not open browsers or start page servers without asking.**
 5. `scripts/app-check.mjs` has 7 failures on this machine, the same on `f644f8a` (model rows).
